@@ -1,0 +1,46 @@
+# 手写 fixture：只锁定 measure-card.py 的解析契约，不含任何真实会话内容。
+# 每行都带 App 自己的前缀 "[ISO8601 带毫秒] t=+N.NNNs"；"#" 开头的行是注释。
+# 解析器会跳过一切没有前缀的行——devicectl 自己的输出也落在同一份原始日志里。
+#
+# 六族令牌（缺少任意一族都必须让解析器非零退出）：
+#   LINK hello ok ... dial= hello= / LINK state=live +<s.sss>s
+#   RECV bytes= res id= ... rtt= req= res=
+#   LINK watchdog: no frame for ... since=
+#   SYNC aligning start (...) / SYNC aligned (...) in <int>ms
+#   SYNC snapshot(...) ... fetch=<int>ms
+#
+# state=live 行里的 +0.470s 与它自己的 t=+0.512s 故意不同：那个令牌有自己的起点，
+# 解析器必须读行内令牌，不能拿前缀的 t=+N.NNNs 充数。
+#
+# 期望值写死在 measure-card.py 的自检里：握手 142/97 与 138/101、首次可用 +0.470s、
+# 看门狗 since=46.0s、对齐 231ms、基线抓取 318ms、rtt 样本 6 个（中位数 49.5，p90 120）、
+# 请求字节 640B、响应字节 4740B、SEND 692B/7 帧、RECV 4920B/7 帧。
+
+[2026-10-18T12:00:00.004Z] t=+0.004s APP Whale up, origin=ws://localhost:19395
+[2026-10-18T12:00:00.030Z] t=+0.030s LINK start ws://localhost:19395/ios/v1
+[2026-10-18T12:00:00.041Z] t=+0.041s LINK dial ws://localhost:19395/ios/v1 auth=bearer
+[2026-10-18T12:00:00.183Z] t=+0.183s LINK hello ok server=fixture-bridge minor=1 auth=paired resume=snapshot capabilities=board.v1,delta.v1 dial=142ms hello=97ms
+[2026-10-18T12:00:00.512Z] t=+0.512s LINK state=live +0.470s
+[2026-10-18T12:00:00.560Z] t=+0.560s SEND bytes=96 id=r1 m=session.list frame={"id":"r1","t":"req","m":"session.list"}
+[2026-10-18T12:00:00.600Z] t=+0.600s RECV bytes=312 res id=r1 ok=true rtt=40ms req=96B res=312B frame={"id":"r1","t":"res"}
+[2026-10-18T12:00:00.640Z] t=+0.640s SEND bytes=104 id=r2 m=session.snapshot frame={"id":"r2","t":"req","m":"session.snapshot"}
+[2026-10-18T12:00:00.695Z] t=+0.695s RECV bytes=640 res id=r2 ok=true rtt=55ms req=104B res=640B frame={"id":"r2","t":"res"}
+[2026-10-18T12:00:00.720Z] t=+0.720s SEND bytes=128 id=r3 m=session.history frame={"id":"r3","t":"req","m":"session.history"}
+[2026-10-18T12:00:00.840Z] t=+0.840s RECV bytes=2048 res id=r3 ok=true rtt=120ms req=128B res=2048B frame={"id":"r3","t":"res"}
+[2026-10-18T12:00:00.880Z] t=+0.880s SEND bytes=96 id=r4 m=session.send frame={"id":"r4","t":"req","m":"session.send"}
+[2026-10-18T12:00:00.918Z] t=+0.918s RECV bytes=312 res id=r4 ok=true rtt=38ms req=96B res=312B frame={"id":"r4","t":"res"}
+[2026-10-18T12:00:01.100Z] t=+1.100s SEND bytes=112 id=r5 m=session.history frame={"id":"r5","t":"req","m":"session.history"}
+[2026-10-18T12:00:01.144Z] t=+1.144s RECV bytes=448 res id=r5 ok=true rtt=44ms req=112B res=448B frame={"id":"r5","t":"res"}
+[2026-10-18T12:00:01.400Z] t=+1.400s RECV bytes=180 ev seq=7 frame={"t":"ev","m":"session.delta","seq":7}
+[2026-10-18T12:00:20.100Z] t=+20.100s SEND bytes=52 m=ping idle=20s frame={"t":"ping"}
+[2026-10-18T12:00:47.000Z] t=+47.000s LINK watchdog: no frame for 46.0s, dropping the socket since=46.0s
+[2026-10-18T12:00:47.020Z] t=+47.020s LINK state=reconnecting
+[2026-10-18T12:00:47.520Z] t=+47.520s LINK retry #1 in 0.50s (watchdog)
+[2026-10-18T12:00:48.000Z] t=+48.000s LINK dial ws://localhost:19395/ios/v1 auth=bearer
+[2026-10-18T12:00:48.140Z] t=+48.140s LINK hello ok server=fixture-bridge minor=1 auth=paired resume=snapshot capabilities=board.v1,delta.v1 dial=138ms hello=101ms
+[2026-10-18T12:00:48.160Z] t=+48.160s SYNC aligning start (reconnect)
+[2026-10-18T12:00:48.391Z] t=+48.391s SYNC aligned (reconnect) in 231ms
+[2026-10-18T12:00:48.450Z] t=+48.450s SEND bytes=104 id=r6 m=session.snapshot frame={"id":"r6","t":"req","m":"session.snapshot"}
+[2026-10-18T12:00:48.520Z] t=+48.520s SYNC snapshot(baseline) -> 12 rows, lastSeq=42, 3 turns in 320ms fetch=318ms
+[2026-10-18T12:00:48.581Z] t=+48.581s RECV bytes=980 res id=r6 ok=true rtt=61ms req=104B res=980B frame={"id":"r6","t":"res"}
+[2026-10-18T12:00:49.000Z] t=+49.000s LINK state=live +48.959s

@@ -1,0 +1,62 @@
+{
+  "guildId": "1565894382421286972",
+  "categories": [
+    { "name": "FEEDBACK", "existingId": "1565903263457611776", "channels": [
+      { "name": "bug-reports",        "type": "forum", "format": "bug",     "topic": "Post with the template: device and OS, Whale version, steps to reproduce, expected vs actual. With those I can usually pinpoint it on the first pass; a one-liner or a bare screenshot always costs three rounds of questions.", "tags": ["Pending","AI replied","Needs human","Fixed","Cannot reproduce"] },
+      { "name": "feature-requests",   "type": "forum", "format": "feature", "topic": "Post with the template: the scenario, the shape of the feature you want, and how you work around it today. 'Please add X' alone gives me nothing to judge.", "tags": ["Pending","AI replied","Needs human","Evaluating","Planned","Implemented","Not planned"] },
+      { "name": "help",               "type": "forum", "format": "help",    "topic": "Post with the template: what you are trying to do, exactly where you get stuck (paste the error text), and what you already tried. Those three usually get you an answer in one round.", "tags": ["Pending","AI replied","Needs human","Resolved"] }
+    ]},
+    { "name": "COMMUNITY", "existingId": "1565903271078527126", "channels": [
+      { "name": "announcements", "type": "text", "topic": "Read-only announcements." },
+      { "name": "changelog",     "type": "text", "topic": "Release notes, read-only." },
+      { "name": "general",       "type": "text", "topic": "Anything goes here. Bugs and feature requests belong in the FEEDBACK channels.", "existingId": "1565894383126188188" },
+      { "name": "bot-ops",       "type": "text", "topic": "Bot runtime logs and failures. Visible to the bot and server admins only." }
+    ]},
+    { "name": "VOICE", "channels": [
+      { "name": "Voice Lounge", "type": "voice", "existingId": "1565894383126188189" }
+    ], "existingId": "1565894383126188187" }
+  ],
+  "pruneEmptyCategories": ["1565894383126188185"],
+  "ackTag": "AI replied",
+  "escalationTag": "Needs human",
+  "botOpsChannel": "bot-ops",
+  "postFormats": {
+    "bug": {
+      "title": "How to post a bug report (read this first)",
+      "fields": [
+        { "key": "device_os",       "name": "Device / OS",             "required": true,  "hint": "e.g. iPhone 17 / iOS 27.1" },
+        { "key": "app_version",     "name": "Whale version",           "required": true,  "hint": "Last line of the Settings screen" },
+        { "key": "steps",           "name": "Steps to reproduce",      "required": true,  "hint": "1. 2. 3. one action per line, detailed enough that someone else can follow" },
+        { "key": "expected_actual", "name": "Expected vs actual",      "required": true,  "hint": "What you expected, what actually happened; paste the full error text if there is one" },
+        { "key": "evidence",        "name": "Screenshot or recording",  "required": false, "hint": "Attach it if you have one" },
+        { "key": "frequency",       "name": "How often",               "required": false, "hint": "Every time / occasionally / once" },
+        { "key": "pair_mode",       "name": "Pairing mode",            "required": false, "hint": "Local network or Tailscale" }
+      ],
+      "template": "[Device / OS]\n[Whale version]\n[Steps to reproduce]\n1.\n2.\n3.\n[Expected]\n[Actual]\n[Screenshot or recording]\n[How often]\n[Pairing mode]",
+      "example": "[Device / OS] iPhone 17 / iOS 27.1\n[Whale version] 0.9.3 (412)\n[Steps to reproduce]\n1. Open Whale and go to the pairing screen\n2. Enter the host port and tap Start measurement\n3. It spins for ten seconds and drops back to the home screen\n[Expected] The measurement screen opens with live readings\n[Actual] Endless spinner, then back to home with no message at all\n[Screenshot or recording] attached\n[How often] Every time\n[Pairing mode] Tailscale"
+    },
+    "feature": {
+      "title": "How to request a feature (read this first)",
+      "fields": [
+        { "key": "scenario",    "name": "Scenario",           "required": true,  "hint": "What you were doing when you wanted this" },
+        { "key": "expectation", "name": "Desired shape",      "required": true,  "hint": "What it looks like, how you would use it, where you would tap" },
+        { "key": "workaround",  "name": "Current workaround", "required": true,  "hint": "How you get by today" },
+        { "key": "importance",  "name": "How important",      "required": false, "hint": "Nice to have / needed often / blocks a core flow" }
+      ],
+      "template": "[Scenario]\n[Desired shape]\n[Current workaround]\n[How important]",
+      "example": "[Scenario] Checking the last reading one-handed on my commute without unlocking the phone\n[Desired shape] Show the latest reading in a Live Activity on the lock screen; tapping it opens the app\n[Current workaround] Screenshot it into the camera roll and scroll back later\n[How important] Needed often"
+    },
+    "help": {
+      "title": "How to ask for help (read this first)",
+      "fields": [
+        { "key": "goal",      "name": "Goal",                "required": true,  "hint": "One sentence: what you are trying to do" },
+        { "key": "blocker",   "name": "Where you get stuck", "required": true,  "hint": "The exact step, plus the error text verbatim" },
+        { "key": "tried",     "name": "Already tried",       "required": true,  "hint": "Reinstall, different network, restart: list what you did" },
+        { "key": "device_os", "name": "Device / OS",         "required": false, "hint": "e.g. iPhone 17 / iOS 27.1" }
+      ],
+      "template": "[Goal]\n[Where I get stuck]\n[Already tried]\n[Device / OS]",
+      "example": "[Goal] Connect Whale to my Mac at home and take a measurement\n[Where I get stuck] I type the port on the pairing screen and tap Confirm; it says \"pair failed: connection refused\"\n[Already tried] Restarted the app, restarted the host on the Mac, put both devices on the same Wi-Fi\n[Device / OS] iPhone 17 / iOS 27.1"
+    }
+  },
+  "followUpOnAuthorReply": true
+}

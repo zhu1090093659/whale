@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  The device token and the Secure Enclave key blob live in the Data
+	  Protection Keychain, scoped to this app's identity. Declaring the group
+	  explicitly is what makes that scoping real, and it is also what lets a
+	  simulator build touch the Keychain at all: without an entitlement the
+	  simulator answers errSecMissingEntitlement (-34018) for every operation.
+	-->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)dev.dsh.Whale</string>
+	</array>
+
+	<!--
+	  The container this app shares with its two extensions (they declare the same
+	  group). The app is the only writer: `SharedSnapshotStore.write` is what puts the
+	  roster, the open questions and the link state where a widget can read them.
+	-->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.dev.dsh.Whale</string>
+	</array>
+
+	<!--
+	  Push Notifications. Declared now because the capability is what the P4 milestone
+	  (plan §6) is built on, and because it is the one entitlement that changes which
+	  profile this bundle id can use at all — see the Agent Note for the wildcard-to-team
+	  switch this forced. Nothing sends a push yet: the host-side sender does not exist.
+	  `development` is what a Debug build signs with; the App Store profile overrides it
+	  at distribution time.
+	-->
+	<key>aps-environment</key>
+	<string>development</string>
+
+	<!--
+	  Sign in with Apple. The login wall has exactly one door (contract §1), and
+	  this entitlement is what makes it the system's own sheet rather than a
+	  password form: the app never sees a password, and Apple hands back an
+	  identity token the account service verifies against Apple's public keys.
+	  "Default" is the primary Apple ID option; this app has no grouped variant.
+	-->
+	<key>com.apple.developer.applesignin</key>
+	<array>
+		<string>Default</string>
+	</array>
+</dict>
+</plist>

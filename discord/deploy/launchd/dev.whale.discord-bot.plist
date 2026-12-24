@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.whale.discord-bot</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/zsh</string>
+		<string>-lc</string>
+		<string>if [ -f "$HOME/.config/whale-discord-bot/env" ]; then set -a; . "$HOME/.config/whale-discord-bot/env"; set +a; fi; exec node "/Users/zcl/code/whale/discord/bot/index.mjs"</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/zcl/code/whale/discord/bot</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>MAGPIE_BASE_URL</key>
+		<string>http://127.0.0.1:3425</string>
+		<key>LOG_LEVEL</key>
+		<string>info</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>/Users/zcl/code/whale/discord/bot/state/bot.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/zcl/code/whale/discord/bot/state/bot.err.log</string>
+</dict>
+</plist>

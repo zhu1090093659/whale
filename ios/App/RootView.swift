@@ -1,0 +1,570 @@
+import Iconoir
+import RemoteKit
+import SwiftUI
+struct RootView: View {
+  @Environment(AppModel.self) private var model
+  @State private var tab: AppTab = .launchDefault
+  @State private var sessionPath = NavigationPath()
+  @State private var shellWidth: CGFloat = 0
+  @State private var sessionsBranchIsCompact: Bool?
+  @State private var heldPush: String?
+  @State private var squadPath = NavigationPath()
+  @State private var teamPath = NavigationPath()
+  var body: some View {
+    TabView(selection: $tab) {
+      TabLayout(onBranch: { sessionsBranchIsCompact = $0 }) {
+        NavigationStack(path: $sessionPath) {
+          SessionListView(openSession: openSession)
+            .navigationDestination(for: String.self) { sessionID in
+              SessionDetailView(sessionID: sessionID)
+                .onAppear { model.log.write("NAV", "compact page appeared \(sessionID.prefix(8))") }
+            }
+        }
+      } columns: { sessionsColumns }
+      .readsWidthClass()
+      .tabItem { Label { Text(AppTab.sessions.title) } icon: { DSGlyph(AppTab.sessions.symbol, size: 24) } }
+      .tag(AppTab.sessions)
+      NavigationStack { TaskBoardView() }
+      .readsWidthClass()
+      .tabItem { Label { Text(AppTab.tasks.title) } icon: { DSGlyph(AppTab.tasks.symbol, size: 24) } }
+      .badge(model.boardRunningCount).tag(AppTab.tasks)
+      TabLayout {
+        NavigationStack(path: $squadPath) {
+          SquadsTabView(path: $squadPath)
+            .navigationDestination(for: SquadRoute.self) { route in
+              SquadDetailView(squadID: route.id)
+            }
+            .navigationDestination(for: TeamRoute.self) { route in
+              cardPage(route)
+            }
+        }
+      } columns: { agentsColumns }
+      .readsWidthClass()
+      .tabItem { Label { Text(AppTab.agents.title) } icon: { DSGlyph(AppTab.agents.symbol, size: 24) } }.tag(AppTab.agents)
+      NavigationStack(path: $teamPath) {
+        TeamInboxView(path: $teamPath)
+          .navigationDestination(for: TeamRoute.self) { route in
+            cardPage(route)
+          }
+      }
+      .readsWidthClass()
+      .tabItem { Label { Text(AppTab.team.title) } icon: { DSGlyph(AppTab.team.symbol, size: 24) } }.tag(AppTab.team)
+      NavigationStack { SettingsView() }
+      .readsWidthClass()
+      .tabItem { Label { Text(AppTab.settings.title) } icon: { DSGlyph(AppTab.settings.symbol, size: 24) } }
+      .tag(AppTab.settings)
+    }
+    .tint(DSColor.accent)
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { shellWidth = $0 }
+    .onChange(of: model.pendingSessionPush) { _, sessionID in
+      guard let sessionID, !sessionID.isEmpty else { return }
+      if tab != .sessions { sessionsBranchIsCompact = nil }
+      tab = .sessions
+      model.pendingSessionPush = nil
+      Task { await holdPush(sessionID) }
+    }
+    .onChange(of: sessionsBranchIsCompact) { _, _ in flushHeldPush() }
+    .onChange(of: shellWidth) { _, _ in flushHeldPush() }
+    .onChange(of: sessionPath.count) { old, new in
+      model.log.write("NAV", "path \(old) -> \(new)")
+    }
+    .onChange(of: model.pendingCreateSeed != nil) { _, pending in
+      guard pending else { return }
+      tab = .sessions
+      sessionPath = NavigationPath()
+    }
+    .onChange(of: model.team.pendingPush) { _, target in
+      guard target != nil else { return }
+      tab = .team
+    }
+    .onChange(of: model.deepLinkNotice) { _, notice in
+      guard notice != nil else { return }
+      tab = .sessions
+      sessionPath = NavigationPath()
+    }
+    .onChange(of: model.showRosterRequest) { _, requested in
+      guard requested else { return }
+      landOnRoster()
+    }
+    .onAppear {
+      guard model.showRosterRequest else { return }
+      landOnRoster()
+    }
+  }
+  private func holdPush(_ id: String) async {
+    if !model.store.sessions.contains(where: { $0.id == id }) {
+      await model.store.refreshSessions()
+      model.log.write(
+        "NAV",
+        "roster read before pushing \(id.prefix(8)): "
+          + "\(model.store.sessions.contains { $0.id == id } ? "holds" : "no")")
+    }
+    heldPush = id
+    flushHeldPush()
+  }
+  private func flushHeldPush() {
+    guard let sessionID = heldPush else { return }
+    let expectedCompact = WidthClass.classify(width: shellWidth) == .compact
+    guard let mountedCompact = sessionsBranchIsCompact, mountedCompact == expectedCompact else { return }
+    heldPush = nil
+    openSession(sessionID)
+    model.log.write(
+      "NAV",
+      "push \(sessionID.prefix(8)) branch=\(expectedCompact ? "compact" : "split") "
+        + "path=\(sessionPath.count) roster="
+        + "\(model.store.sessions.contains { $0.id == sessionID } ? "holds" : "no")"
+    )
+  }
+  private func openSession(_ id: String) {
+    let replaced = !sessionPath.isEmpty
+    sessionPath = NavigationPath([id])
+    if replaced {
+      model.log.write("NAV", "replaced the page under \(id.prefix(8)); stack=\(sessionPath.count)")
+    }
+  }
+  private func landOnRoster() {
+    model.showRosterRequest = false
+    tab = .sessions
+    sessionPath = NavigationPath()
+  }
+  private var sessionsColumns: some View {
+    NavigationSplitView {
+      SessionListView(openSession: openSession)
+        .readsWidthClass()
+    } detail: {
+      NavigationStack(path: $sessionPath) {
+        SplitPlaceholder(icon: .chatLines, title: "No session open", detail: "Pick a session in the roster to read it here.")
+        .onAppear {
+          model.log.write("NAV", "split root appeared path=\(sessionPath.count)")
+        }
+        .navigationDestination(for: String.self) { sessionID in
+          SessionDetailView(sessionID: sessionID, inSplitDetail: true)
+            .onAppear { model.log.write("NAV", "split page appeared \(sessionID.prefix(8))") }
+        }
+      }
+      .readsWidthClass()
+    }
+  }
+  @ViewBuilder private func cardPage(_ route: TeamRoute) -> some View {
+    switch route {
+    case .issue(let issueID): TeamIssueDetailView(issueID: issueID, team: model.team)
+    }
+  }
+  private var agentsColumns: some View {
+    NavigationSplitView {
+      SquadsTabView(path: $squadPath)
+        .readsWidthClass()
+    } detail: {
+      NavigationStack(path: $squadPath) {
+        SplitPlaceholder(icon: .group, title: "Nothing open", detail: "Pick an agent's card or a squad to read it here.")
+        .navigationDestination(for: SquadRoute.self) { route in
+          SquadDetailView(squadID: route.id)
+        }
+        .navigationDestination(for: TeamRoute.self) { route in
+          cardPage(route)
+        }
+      }
+      .readsWidthClass()
+    }
+  }
+}
+private struct TabLayout<Compact: View, Columns: View>: View {
+  @Environment(\.widthClass) private var widthClass
+  @Environment(AppModel.self) private var model
+  let compact: Compact
+  let columns: Columns
+  let onBranch: (Bool) -> Void
+  init(
+    onBranch: @escaping (Bool) -> Void = { _ in },
+    @ViewBuilder compact: () -> Compact,
+    @ViewBuilder columns: () -> Columns
+  ) {
+    self.compact = compact()
+    self.columns = columns()
+    self.onBranch = onBranch
+  }
+  var body: some View {
+    if widthClass == .compact {
+      compact
+        .onAppear { report(true) }
+    } else {
+      columns
+        .onAppear { report(false) }
+    }
+  }
+  private func report(_ isCompact: Bool) {
+    model.log.write("NAV", "branch \(isCompact ? "compact" : "split") mounted")
+    onBranch(isCompact)
+  }
+}
+private struct SplitPlaceholder: View {
+  let icon: Iconoir
+  let title: LocalizedStringKey
+  let detail: LocalizedStringKey
+  var body: some View {
+    ScrollView {
+      DSEmptyState(icon: icon, title: title, detail: detail)
+        .padding(.horizontal, DS.Metric.contentInset).padding(.vertical, DS.Space.l)
+    }
+    .dsCanvas()
+  }
+}
+enum AppTab: Hashable {
+  case sessions
+  case tasks
+  case agents
+  case team
+  case settings
+  var title: String {
+    switch self {
+    case .sessions: return String(localized: "Sessions")
+    case .tasks: return String(localized: "Tasks")
+    case .agents: return String(localized: "Squads")
+    case .team: return String(localized: "Team")
+    case .settings: return String(localized: "Settings")
+    }
+  }
+  var symbol: Iconoir {
+    switch self {
+    case .sessions: return .chatLines
+    case .tasks: return .taskList
+    case .agents: return .group
+    case .team: return .userCircle
+    case .settings: return .settings
+    }
+  }
+  static var launchDefault: AppTab {
+    #if DEBUG
+    return UserDefaults.standard.string(forKey: "WhaleTab").flatMap(AppTab.init(rawValue:)) ?? .sessions
+    #else
+    return .sessions
+    #endif
+  }
+  var rawValue: String {
+    switch self {
+    case .sessions: return "sessions"
+    case .tasks: return "tasks"
+    case .agents: return "agents"
+    case .team: return "team"
+    case .settings: return "settings"
+    }
+  }
+  init?(rawValue: String) {
+    guard let match = ([AppTab.sessions, .tasks, .agents, .team, .settings] as [AppTab])
+      .first(where: { $0.rawValue == rawValue }) else { return nil }
+    self = match
+  }
+}
+extension View {
+  func dshChrome(chrome: Chrome? = nil) -> some View { modifier(DSHChrome(injected: chrome)) }
+}
+@Observable
+final class Chrome {
+  var showingPairing = false
+  var showingLog = false
+  var showingOrigin = false
+  var showingStatus = false
+}
+private struct DSHChrome: ViewModifier {
+  var injected: Chrome?
+  @State private var own = Chrome()
+  private var chrome: Chrome { injected ?? own }
+  @Environment(AppModel.self) private var model
+  func body(content: Content) -> some View {
+    content
+      .environment(chrome).dsCanvas()
+      .toolbar {
+        if injected == nil {
+          ToolbarItem(placement: .topBarTrailing) { StatusDotControl(model: model, chrome: chrome) }
+        }
+      }
+      .sheet(isPresented: Bindable(chrome).showingStatus) { StatusSheet(chrome: chrome) }
+      #if DEBUG
+        .onAppear {
+          guard UserDefaults.standard.bool(forKey: "WhaleStatus") else { return }
+          Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(700))
+            chrome.showingStatus = true
+          }
+        }
+      #endif
+      .sheet(isPresented: Bindable(chrome).showingPairing) { PairingView() }
+      .sheet(isPresented: Bindable(chrome).showingLog) { LogView() }
+      .sheet(isPresented: Bindable(chrome).showingOrigin) { OriginView() }
+  }
+}
+struct StatusDotControl: View {
+  let model: AppModel
+  let chrome: Chrome
+  var body: some View {
+    let presentation = LinkPresentation(model.store)
+    Button {
+      chrome.showingStatus = true
+    } label: {
+      DSStatusDot(
+        role: presentation.role,
+        label: presentation.label,
+        showsLabel: false,
+        isSyncing: model.store.aligning,
+        isConnecting: model.store.link == .connecting)
+        .frame(width: DS.Metric.barGlyphSlot, height: DS.Metric.tapTarget).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .simultaneousGesture(
+      LongPressGesture(minimumDuration: 0.35)
+        .onEnded { _ in chrome.showingStatus = true }).accessibilityLabel(presentation.label)
+    .accessibilityHint(String(localized: "Shows the link, the device id and the connection settings"))
+    .accessibilityIdentifier("link-mark")
+  }
+}
+struct BarCluster<Controls: View>: View {
+  let model: AppModel
+  let chrome: Chrome
+  @ViewBuilder let controls: Controls
+  var body: some View {
+    HStack(spacing: 0) {
+      controls
+      StatusDotControl(model: model, chrome: chrome)
+    }
+  }
+}
+struct ChromeBanners: View {
+  @Environment(AppModel.self) private var model
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  var body: some View {
+    VStack(spacing: DS.Space.s) {
+      if let error = model.store.errorMessage {
+        DSBanner(
+          kind: .failure,
+          failure: DSFailure(text: error),
+          dismiss: DSBanner.Dismiss(
+            identifier: "chrome-error-dismiss",
+            accessibilityLabel: "Dismiss this error"
+          ) { model.store.clearError() }
+        )
+        .dsBannerTransition(reduceMotion: reduceMotion)
+      }
+      if let error = model.originError { OriginErrorBanner(text: error) }
+    }
+    .animation(DS.Motion.enter(reduceMotion: reduceMotion), value: bannerKey)
+  }
+  private var bannerKey: String {
+    "\(model.store.errorMessage ?? "")|\(model.originError ?? "")"
+  }
+}
+struct OriginErrorBanner: View {
+  let text: String
+  @Environment(AppModel.self) private var model
+  @Environment(Chrome.self) private var chrome: Chrome?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  var body: some View {
+    DSBanner(
+      kind: .action,
+      failure: DSFailure(text: text),
+      action: chrome.map { chrome in
+        DSBanner.Action(title: "Open Connection & diagnostics") { chrome.showingOrigin = true }
+      },
+      dismiss: DSBanner.Dismiss(
+        identifier: "origin-error-dismiss",
+        accessibilityLabel: "Dismiss this address error"
+      ) { model.clearOriginError() }
+    )
+    .dsBannerTransition(reduceMotion: reduceMotion)
+  }
+}
+private struct StatusSheet: View {
+  let chrome: Chrome
+  @Environment(AppModel.self) private var model
+  @Environment(\.widthClass) private var widthClass
+  var body: some View {
+    let presentation = LinkPresentation(model.store)
+    VStack(alignment: .leading, spacing: DS.Space.xl) {
+      VStack(alignment: .leading, spacing: DS.Space.m) {
+        DSStatusDot(role: presentation.role, label: presentation.label, showsLabel: false, isSyncing: model.store.aligning)
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: DS.Space.s) {
+          Text(presentation.label).font(DS.Typography.l1Title).foregroundStyle(presentation.role.textColor).dsMultiline()
+            .accessibilityLabel(presentation.label).accessibilityIdentifier("status-title")
+          if model.store.paired, let device = model.store.deviceID, !device.isEmpty {
+            Text(device).font(DS.Typography.l3.monospaced()).foregroundStyle(DSColor.secondaryLabel).textSelection(.enabled)
+              .dsMultiline().accessibilityLabel(String(localized: "This phone is paired as device \(device)"))
+              .accessibilityIdentifier("status-device")
+          }
+        }
+      }
+      if model.store.aligning {
+        Text("Events that arrived while the socket was down are not replayed.").font(DS.Typography.l3)
+          .foregroundStyle(DSColor.secondaryLabel).dsMultiline().accessibilityIdentifier("status-resync")
+      }
+      VStack(spacing: DS.Space.s) {
+        DSActionButton(title: "Pairing & devices", role: .primary, icon: .scanQrCode, isTrackWide: true) {
+          handOff { chrome.showingPairing = true }
+        }
+        DSActionButton(title: "Connection & diagnostics", role: .secondary, icon: .server, isTrackWide: true) {
+          handOff { chrome.showingOrigin = true }
+        }
+      }
+    }
+    .dsLeading().dsControlTrack().padding(.top, DS.Space.xl).padding(.bottom, DS.Space.l).dsCanvas()
+    .presentationDetents(widthClass == .compact ? [.height(320)] : [.medium]).presentationDragIndicator(.visible)
+  }
+  private func handOff(_ next: @escaping () -> Void) {
+    chrome.showingStatus = false
+    Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(350))
+      next()
+    }
+  }
+}
+@MainActor
+struct LinkPresentation {
+  let role: DSStatusRole
+  let word: String
+  let label: String
+  init(_ store: SessionStore) {
+    switch store.link {
+    case .live(true): role = .ok
+    case .live(false): role = .warning
+    case .connecting: role = .accent
+    case .retrying: role = .warning
+    case .failed: role = .danger
+    case .idle, .closed: role = .neutral
+    }
+    word = NSLocalizedString(store.link.word, comment: "")
+    label = String(
+      format: NSLocalizedString("%@ · %@", comment: ""),
+      word,
+      store.paired ? String(localized: "paired") : String(localized: "unpaired"))
+  }
+}
+struct OriginView: View {
+  @Environment(AppModel.self) private var model
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.widthClass) private var widthClass
+  @State private var showingPairing = false
+  @State private var showingLog = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  var body: some View {
+    @Bindable var model = model
+    DSSheetScaffold(title: "Connection") {
+      ScrollView {
+        VStack(alignment: .leading, spacing: DS.Space.xl) {
+          VStack(alignment: .leading, spacing: DS.Space.s) {
+            sectionLabel("origin")
+            TextField("wss://<id>.dsh-market.com", text: $model.originDraft)
+              .textInputAutocapitalization(.never).autocorrectionDisabled().font(.system(.footnote, design: .monospaced))
+              .foregroundStyle(DSColor.onSurface).padding(.horizontal, DS.Space.m).frame(minHeight: DS.Metric.tapTarget)
+              .dsContentSurface(DS.Radius.chip)
+            Text("`/ios/v1` is appended by the client, so enter the origin only.").font(DS.Typography.l4)
+              .foregroundStyle(DSColor.tertiaryLabel)
+          }
+          VStack(alignment: .leading, spacing: DS.Space.s) {
+            sectionLabel("current")
+            VStack(spacing: 0) {
+              field("dialling", model.store.diallingOrigin?.absoluteString ?? model.relayOrigin.absoluteString)
+              divider
+              field("lan", model.lanOrigin?.absoluteString ?? String(localized: "none"))
+              divider
+              field("device", model.store.deviceID ?? String(localized: "not paired"))
+              divider
+              field("signing key", model.store.signerKind?.displayName ?? String(localized: "not created yet"))
+              divider
+              field("traffic", model.store.trafficSummary)
+              divider
+              pairingRow
+            }
+            .dsContentSurface(DS.Radius.card)
+            if let line = model.pair.sentence(
+              role: model.store.diallingRole,
+              failure: model.store.linkFailure,
+              live: model.store.link.isLive
+            ) {
+              DSBanner(
+                kind: linkBannerKind,
+                failure: DSFailure(
+                  text: line,
+                  raw: model.pair.diagnostic(
+                    role: model.store.diallingRole,
+                    failure: model.store.linkFailure,
+                    live: model.store.link.isLive)),
+                action: linkNeedsPairing
+                  ? DSBanner.Action(title: "Pair this phone") { showingPairing = true }
+                  : nil
+              )
+              .dsBannerTransition(reduceMotion: reduceMotion)
+            }
+            if let note = model.pair.lanNote { DSDisclosure(summary: note.summary, detail: note.detail) }
+          }
+          #if DEBUG
+            VStack(alignment: .leading, spacing: DS.Space.s) {
+              sectionLabel("diagnostics")
+              Button {
+                showingLog = true
+              } label: {
+                HStack(spacing: DS.Space.s) {
+                  DSGlyph(.docMagnifyingGlass, size: DS.Metric.iconGlyph)
+                  Text("Open the event log").font(DS.Typography.l2)
+                  Spacer(minLength: DS.Space.s)
+                  DSGlyph(.navArrowRight, size: 13)
+                }
+                .foregroundStyle(DSColor.accent).padding(.horizontal, DS.Space.m).frame(minHeight: DS.Metric.tapTarget)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain).dsContentSurface(DS.Radius.chip)
+              .accessibilityHint(String(localized: "Frames, refusals and automation steps this app wrote"))
+            }
+          #endif
+          DSActionButton(title: "Apply and reconnect", role: .primary, icon: .refresh) {
+            Task {
+              await model.applyOrigin()
+              dismiss()
+            }
+          }
+        }
+        .padding(.horizontal, DS.Metric.contentInset).padding(.vertical, DS.Space.l).dsLeading()
+      }
+      .dsCanvas()
+      .sheet(isPresented: $showingPairing) { PairingView() }
+      #if DEBUG
+        .sheet(isPresented: $showingLog) { LogView() }
+      #endif
+    }
+  }
+  private var linkNeedsPairing: Bool { model.store.diallingRole == .relay && model.store.linkFailure?.kind == .unauthorized }
+  private var linkBannerKind: DSBanner.Kind {
+    if model.store.diallingRole == .lan { return .notice }
+    return linkNeedsPairing ? .action : .failure
+  }
+  private var pairingRow: some View {
+    HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
+      Text("pairing").font(DS.Typography.l3).foregroundStyle(DSColor.tertiaryLabel)
+        .frame(width: DS.Metric.controlTrack(for: widthClass), alignment: .leading)
+      Text(model.store.paired ? String(localized: "paired with this host") : String(localized: "not paired"))
+        .font(DS.Typography.l3).foregroundStyle(DSColor.onSurface).dsLeading()
+      Button(model.store.paired ? "Unpair" : "Pair") { showingPairing = true }
+      .font(DS.Typography.l3.weight(.semibold)).foregroundStyle(DSColor.accent).buttonStyle(.plain)
+      .accessibilityHint(
+        model.store.paired
+          ? String(localized: "Opens the pairing screen, where this phone can be unpaired")
+          : String(localized: "Opens the pairing screen"))
+    }
+    .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.m)
+  }
+  private func sectionLabel(_ text: LocalizedStringKey) -> some View {
+    Text(text).font(DS.Typography.l3).foregroundStyle(DSColor.tertiaryLabel)
+  }
+  private func field(_ key: LocalizedStringKey, _ value: String) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
+      Text(key).font(DS.Typography.l3).foregroundStyle(DSColor.tertiaryLabel)
+        .frame(width: DS.Metric.controlTrack(for: widthClass), alignment: .leading)
+      Text(value).font(DS.Typography.l3.monospaced()).foregroundStyle(DSColor.onSurface)
+        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle).dsLeading()
+    }
+    .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.m)
+  }
+  private var divider: some View {
+    Rectangle()
+      .fill(DSColor.separator).frame(height: DS.Metric.hairline).padding(.leading, DS.Space.m)
+  }
+}

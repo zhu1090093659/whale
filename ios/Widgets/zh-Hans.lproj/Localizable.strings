@@ -1,0 +1,63 @@
+/* Whale Widgets — Simplified Chinese, the extension's own screen copy. 33 entries.
+
+   An app extension is a bundle of its own, so the app's table (App/zh-Hans.lproj/Localizable.strings)
+   is not reachable from this process and the widget target ships this one beside its own code.
+
+   Key: the English source in its runtime form. SwiftUI renders an Int interpolation as "%lld",
+   never "%@", so a sentence that draws a count is keyed "%lld running" and not "2 running" — the
+   widget re-derives such a sentence from its clauses (WhaleCopy.swift) exactly because a finished
+   sentence with the number already in it has no key. No key here takes two arguments, so no value
+   needs %1$... positioning; a single argument keeps its bare form, with the value's placeholder
+   retyped to the key's type.
+
+   Value: Chinese. Terminology is the app's, entry for entry — Session=会话, Running=运行中,
+   waiting on you=待你处理, roster=名册, Turn=回合, Host=宿主 — and a key shared with the app
+   keeps the app's wording unless the widget's own box cannot hold it. "Nothing running" is the
+   one entry that departs: 没有运行中会话 instead of 没有运行中的会话, because the 15pt summary line
+   is one line on a 123pt card and the longer form left 3pt of slack (measured, CoreText, 1.00 em
+   per CJK glyph). Anything shortened this way has to keep the meaning the app's version carries.
+
+   Twelve entries are hand-written because no compiler can extract them: the widget looks up a
+   value RemoteKit hands over (an empty state, a row's status word "running"/"waiting"/"idle", a
+   phrase-table word "Running"/"Waiting for your answer"/"Stopped"/"Turn finished"/
+   "Host unreachable"), so the key at
+   the call site is a variable. They must stay byte-identical to WidgetCopy.swift and
+   WidgetRoster.swift.
+
+   Left out on purpose: the product name "Whale", the bare "%lld" a count draws alone, and every
+   word the host sent (a session's name, a status line, a question's heading and its options).
+   Keys are in byte order and none repeats.
+*/
+"%lld running" = "%lld 运行中";
+"%lld sessions running" = "%lld 个会话运行中";
+"%lld waiting on you" = "%lld 待你处理";
+"1 session running" = "1 个会话运行中";
+"1 waiting on you" = "1 项待你处理";
+"As of" = "更新于";
+"Choices" = "选项";
+"Host unreachable" = "宿主无响应";
+"Interrupt" = "停止";
+"Interrupt %@" = "停止%@";
+"No sessions yet." = "尚无会话。";
+"Nothing running" = "没有运行中会话";
+"Nothing running and nothing waiting" = "没有运行中的会话，也没有待你处理的事项";
+"Open" = "打开";
+"Open Whale" = "打开 Whale";
+"Open Whale once to fill this in." = "打开一次 Whale 就能填上。";
+"Opens the session that was running when Whale last wrote its snapshot, or Whale itself." = "打开 Whale 上次写快照时正在运行的那个会话；没有的话就打开 Whale 本身。";
+"Question" = "提问";
+"Running" = "运行中";
+"Session" = "会话";
+"Stale" = "已过期";
+"Started %@" = "开始于 %@";
+"Stopped" = "已停止";
+"The top of the roster, a tap away, as of the last time Whale wrote it down." = "Whale 上次写下快照后，名册最上面的几行，点一下就进去。";
+"Turn finished" = "回合结束";
+"Waiting for your answer" = "等待你的回答";
+"Whale can't read its snapshot. Open Whale to write a new one." = "读不了快照，打开 Whale";
+"Whale roster" = "Whale 名册";
+"Whale's snapshot came from a newer build. Open Whale to rewrite it." = "快照过新，打开 Whale";
+"What was running and what was waiting, as of the last time Whale wrote it down." = "Whale 上次写下快照时，哪些会话在运行、哪些在等你。";
+"idle" = "空闲";
+"running" = "运行中";
+"waiting" = "待你处理";

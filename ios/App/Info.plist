@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Whale</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Whale</string>
+	<key>CFBundlePackageType</key>
+	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UILaunchScreen</key>
+	<dict/>
+
+	<!--
+	  The whale:// scheme. Five routes, parsed in one place (RemoteKit/DeepLink.swift):
+	  whale:// (the roster), whale://session/<id>, whale://new?workspace=&preset=,
+	  whale://answer?session=&key= and whale://send?draft=<id>.
+	  Every system entry that can name a session — a widget tap, a notification, a
+	  Shortcut, another app — comes through here, which is why the vocabulary is a
+	  value type with its own tests rather than an if-chain in a view.
+	-->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.dsh.Whale</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>whale</string>
+			</array>
+		</dict>
+	</array>
+
+	<!--
+	  Live Activities: the lock screen card and the Dynamic Island (plan §5.1). The card's
+	  UI lives in the widget extension, so this plist only grants the app the right to
+	  request one. Nothing requests one yet.
+	-->
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>arm64</string>
+	</array>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+
+	<!--
+	  Two uses, both of them camera captures the operator asked for: the pairing
+	  QR code on the Mac, and a photo attached to a prompt (§10.2 of the protocol).
+	-->
+	<key>NSCameraUsageDescription</key>
+	<string>Scan a pairing QR code on your computer, or take a photo to attach to a prompt.</string>
+
+	<!--
+	  Evidence collection: the protocol log must be reachable without a debugger,
+	  so the Documents directory is exposed to Files.
+	-->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+
+	<!--
+	  App Transport Security.
+
+	  The shipping path is `wss://<id>.dsh-market.com`, a real domain over TLS,
+	  and needs nothing here — it is also the reason the relay path is preferred
+	  over dialling an IP: from iOS 17 on, ATS refuses IP-address connections by
+	  default, so a direct-to-IP transport would have to declare exceptions.
+
+	  These exceptions exist for the loopback development target only
+	  (`ws://localhost:<port>/ios/v1`), which is how the closed loop is exercised
+	  without a deployed relay. `NSAllowsLocalNetworking` covers unqualified host
+	  names such as `localhost`; the explicit entry covers the same origin
+	  written as a literal address. Neither weakens TLS for any public host.
+	-->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>localhost</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+			<key>127.0.0.1</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+
+	<!--
+	  Icon quick actions (plan §6, P0). Three static items, and each is a link the app already
+	  parses: whale://new is built here, and the other two are resolved at tap time from the app
+	  group snapshot the app writes (RemoteKit/Shortcuts.swift: ShortcutSnapshot), so a tap costs
+	  no socket and cannot spin. The routes are decided in Remote/App/Intents/IntentSupport.swift
+	  (WhaleQuickAction and WhaleQuickActionRouter); SwiftUI hands quick actions to an app delegate
+	  and nowhere else, so the scene's one delegate — Remote/App/PushRegistrar.swift, attached with
+	  UIApplicationDelegateAdaptor — forwards both the launch item and the running-app tap to that
+	  router. Every fallback to the roster is logged with the QUICK tag (dsh-remote-quick-actions).
+	-->
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>dev.dsh.Whale.quick.new</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>新建会话</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>plus.bubble</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>dev.dsh.Whale.quick.running</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>在跑的会话</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>waveform.path.ecg</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>dev.dsh.Whale.quick.question</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>待答提问</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>questionmark.bubble</string>
+		</dict>
+	</array>
+
+	<!--
+	  Deliberately absent: UIBackgroundModes, and any keep-alive.
+	  The design does not depend on the socket surviving suspension, so there is
+	  nothing to keep alive. Adding a background mode would only hide the
+	  reconnect path this app exists to exercise.
+	-->
+</dict>
+</plist>

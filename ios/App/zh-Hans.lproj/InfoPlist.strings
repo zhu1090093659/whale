@@ -1,0 +1,6 @@
+/* Whale — Simplified Chinese Info.plist strings.
+   App/Info.plist carries the English camera purpose string for the development language;
+   this file localizes it for Simplified Chinese without renaming the app.
+*/
+
+"NSCameraUsageDescription" = "扫描 Mac 上生成的配对二维码；或拍摄一张照片，作为消息的附件发送。";

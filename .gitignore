@@ -1,0 +1,31 @@
+# Raw on-device captures carry whole frame bodies; they stay local, never committed
+docs/evidence/
+
+# Xcode build products and per-user state
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.ipa
+*.dSYM
+*.hmap
+
+# SwiftPM
+.build/
+.swiftpm/
+
+# A module cache some clang invocation drops inside the project bundle when a flag
+# (`-Xcc`) is read as a directory. 934 files of nothing, and it must never be committed.
+**/-Xcc/
+
+# Disposable upstream checkouts used only for reading (never committed)
+.scratch/
+
+# cf CLI account cache (recreated by any `cf` command, never committed)
+.cloudflare/
+
+# macOS noise
+.DS_Store

@@ -1,0 +1,223 @@
+# Source of truth for Whale.xcodeproj.
+#
+# The generated project is committed so the build works without XcodeGen
+# installed. Regenerate with:
+#     cd ios && xcodegen generate
+#
+# This project was split out from the root Tailscale measurement app
+# (TailscaleMeasure.xcodeproj, retired in 79d9334). The measurement app linked
+# the Tailscale runtime; Whale must not, because its whole point is that the
+# phone carries the protocol and nothing else. It speaks URLSessionWebSocketTask
+# only and keeps manual Info.plist and the signing template.
+name: Whale
+
+options:
+  bundleIdPrefix: dev.dsh
+  deploymentTarget:
+    iOS: "26.0"
+  # Localization. English stays the development language -- the language
+  # CFBundleDevelopmentRegion reports and the one screen copy is written in -- and zh-Hans is
+  # an *added* localization, one `.lproj` per bundle because an extension cannot see the app's
+  # table: `App/zh-Hans.lproj` (Localizable + AppShortcuts + InfoPlist, the last one carrying
+  # the camera sentence), `Widgets/zh-Hans.lproj` and `ShareExtension/zh-Hans.lproj`.
+  # Keys are the English source in its runtime form -- SwiftUI renders an Int interpolation as
+  # `%lld` -- so a lookup only hits when the table is keyed that way; see the App note
+  # `2026-11-02-chinese-localization-by-runtime-key.md`.
+  #
+  # Nothing below declares the language, and that is deliberate: XcodeGen 2.45.3 derives
+  # `knownRegions` from the `.lproj` directories it finds under a target's source paths and has
+  # no `knownRegions` option -- a spec that sets one is accepted and silently ignored (verified:
+  # generating with `knownRegions: [en, ja]` still emitted the discovered "zh-Hans" and no "ja").
+  # `developmentLanguage` is the one real knob, and it only sets `developmentRegion`; it is pinned
+  # here so a future XcodeGen default cannot quietly change the language the App Intents metadata
+  # falls back to. The zh-Hans localization itself arrives through the `sources: App` scan below.
+  developmentLanguage: en
+  createIntermediateGroups: true
+  groupSortPosition: top
+  # The capabilities Apple's portal must know about, and the one thing XcodeGen cannot
+  # express: Xcode reads a target's capabilities from `TargetAttributes.SystemCapabilities`,
+  # not from the entitlements file. With only entitlements written, automatic signing asks
+  # for the wildcard profile -- the one profile that cannot carry an app group -- and the
+  # build stops on "profile doesn't match the entitlements file's value for
+  # com.apple.security.application-groups". Kept in this file rather than in a script so
+  # that `xcodegen generate` alone still reproduces the committed project.
+  postGenCommand: |
+    python3 - <<'PY'
+    import pathlib, re, sys
+
+    # The capabilities Apple's portal has to know about, per target. Xcode reads a target's
+    # capabilities from this attribute, not from the entitlements file: with only entitlements
+    # written, automatic signing asks for the wildcard profile, which cannot carry an app group.
+    CAPABILITIES = {
+        "Whale": ["com.apple.ApplicationGroups.iOS", "com.apple.Push", "com.apple.SignInWithApple"],
+        "WhaleWidgets": ["com.apple.ApplicationGroups.iOS"],
+        "WhaleShare": ["com.apple.ApplicationGroups.iOS"],
+    }
+
+    root = pathlib.Path.cwd()
+    path = next((d / "Whale.xcodeproj/project.pbxproj"
+                 for d in [root, *root.parents]
+                 if (d / "Whale.xcodeproj/project.pbxproj").exists()), None)
+    if path is None:
+        sys.exit("capabilities: Whale.xcodeproj/project.pbxproj not found")
+    text = path.read_text(encoding="utf-8")
+
+
+    def dictionary(capabilities, indent):
+        rows = "".join(
+            "%s%s = {\n%senabled = 1;\n%s};\n" % (indent + "\t", name, indent + "\t\t", indent + "\t")
+            for name in sorted(capabilities))
+        return "SystemCapabilities = {\n" + rows + indent + "};"
+
+
+    for target, capabilities in CAPABILITIES.items():
+        found = re.search(
+            r"([0-9A-F]{24}) /\* %s \*/ = \{\n\s*isa = PBXNativeTarget;" % re.escape(target), text)
+        if not found:
+            sys.exit("capabilities: target %s not found" % target)
+        uuid = found.group(1)
+        entry = re.compile(r"(?<=\n)(\t*)" + uuid + r" = \{\n((?:[^\n{}]*\n)*?)\t*\};")
+        block = entry.search(text)
+        if not block:
+            sys.exit("capabilities: TargetAttributes entry for %s not found" % target)
+        indent = block.group(1)
+        inner = [line for line in block.group(2).splitlines()
+                 if not line.strip().startswith("SystemCapabilities")]
+        inner.insert(0, dictionary(capabilities, indent))
+        replacement = (indent + uuid + " = {\n"
+                       + "".join(line + "\n" for line in inner)
+                       + indent + "};")
+        text = text[:block.start()] + replacement + text[block.end():]
+
+    path.write_text(text, encoding="utf-8")
+    print("capabilities: " + ", ".join(CAPABILITIES))
+    PY
+
+packages:
+  # Markdown rendering, reused rather than re-parsed: the model writes CommonMark
+  # with GFM tables, and the official client renders it with the same cmark-gfm
+  # library this package wraps.
+  MarkdownUI:
+    url: https://github.com/gonzalezreal/swift-markdown-ui
+    from: 2.4.1
+  # The protocol core lives in a local SwiftPM package so that the frame codec,
+  # the sequence tracker and the reconnect policy are unit-testable with
+  # `swift test` on a Mac, without a phone and without a simulator.
+  RemoteKit:
+    path: .
+  # The icon set. Outline-only: one weight at every size, so no state is drawn
+  # by swapping a filled glyph for a hollow one.
+  Iconoir:
+    url: https://github.com/iconoir-icons/iconoir-swift
+    from: 7.5.1
+
+targets:
+  Whale:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - package: RemoteKit
+        product: RemoteKit
+      - package: MarkdownUI
+        product: MarkdownUI
+      - package: Iconoir
+        product: Iconoir
+      # WebKit, declared rather than left to autolink. The app's first WebKit import is the
+      # `ui.request` card (§35.7): a card is a controlled WKWebView, and the framework that
+      # card renders through is part of what this target is. Autolink does find it on its own,
+      # so this line is the contract written down rather than a fix — `otool -L Whale.app/Whale`
+      # names WebKit.framework instead of leaving the only evidence to a build setting nobody
+      # reads.
+      - sdk: WebKit.framework
+      # The two extension points, embedded into this app's PlugIns. Both are places the
+      # system enters without the app ever becoming active, which is the whole reason
+      # they exist: the widget draws the shared snapshot, the share sheet receives a
+      # link/text/image. Neither may link a transport — the client core is RemoteKit and
+      # the socket lives in this app's process only (plan §2).
+      - target: WhaleWidgets
+        embed: true
+      - target: WhaleShare
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.dsh.Whale
+        PRODUCT_NAME: Whale
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        # The springboard icon. The catalog lives in App/Assets.xcassets and holds one
+        # 1024pt whale; the asset-catalog compiler emits every size iOS asks for, and
+        # the partial plist it produces is merged into the hand-written Info.plist.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: App/Whale.entitlements
+        MARKETING_VERSION: "1.0.2"
+        CURRENT_PROJECT_VERSION: "5"
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+    scheme:
+      gatherCoverageData: false
+      storeKitConfiguration: Remote.storekit
+
+  # The widget extension: the lock screen, the home screen, and later the Dynamic Island
+  # (plan §5.1, §5.2). Its UI must live here — a Live Activity cannot be drawn from the
+  # app — which is why this target exists in the foundation pass at all.
+  #
+  # It reads the app group and nothing else. No socket, no token: a widget is class B
+  # (plan §4) and the honest ceiling of what it can say is "as of HH:mm".
+  WhaleWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+    dependencies:
+      - package: RemoteKit
+        product: RemoteKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.dsh.Whale.WhaleWidgets
+        PRODUCT_NAME: WhaleWidgets
+        INFOPLIST_FILE: Widgets/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Widgets/WhaleWidgets.entitlements
+        CODE_SIGN_STYLE: Automatic
+        # An extension point is a product of its own: it is never installed on its own,
+        # it only rides inside the app that embeds it.
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        MARKETING_VERSION: "1.0.2"
+        # The extension's version must match the app's, or installation is refused.
+        CURRENT_PROJECT_VERSION: "5"
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+  # The share extension (plan §5.4, P3). Today a placeholder that proves the extension
+  # point, the app group and the signing from a second process; the real one turns a
+  # shared link/text/image into a prompt by writing the group and handing over with
+  # openURL. It must never grow a transport of its own.
+  WhaleShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+    dependencies:
+      - package: RemoteKit
+        product: RemoteKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.dsh.Whale.WhaleShare
+        PRODUCT_NAME: WhaleShare
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: ShareExtension/WhaleShare.entitlements
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        MARKETING_VERSION: "1.0.2"
+        CURRENT_PROJECT_VERSION: "5"
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_USER_SCRIPT_SANDBOXING: YES

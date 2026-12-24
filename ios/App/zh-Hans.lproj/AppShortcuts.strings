@@ -1,0 +1,24 @@
+/* Whale — App Shortcuts phrases, Simplified Chinese.
+
+   The keys are the phrase strings exactly as Remote/App/Intents/WhaleShortcuts.swift writes them,
+   with the app-name slot in its extracted form (${applicationName}): that is what the metadata extractor
+   puts in the AppShortcuts table of ExtractedAppShortcutsMetadata.stringsdata. The values are the
+   same text because the phrases in code are already Simplified Chinese — this table exists so the
+   zh-Hans localization has a phrase set of its own, and so Siri's Chinese dictation has a Chinese
+   language bucket to match against instead of an "en" one holding Chinese text.
+*/
+
+"${applicationName}在跑什么" = "${applicationName}在跑什么";
+"${applicationName}现在在跑什么" = "${applicationName}现在在跑什么";
+"${applicationName}打开会话" = "${applicationName}打开会话";
+"${applicationName}打开" = "${applicationName}打开";
+"${applicationName}发一句话" = "${applicationName}发一句话";
+"${applicationName}发消息" = "${applicationName}发消息";
+"${applicationName}停止运行" = "${applicationName}停止运行";
+"${applicationName}停下来" = "${applicationName}停下来";
+"${applicationName}新建会话" = "${applicationName}新建会话";
+"${applicationName}开一个新会话" = "${applicationName}开一个新会话";
+"${applicationName}回答提问" = "${applicationName}回答提问";
+"${applicationName}回答待答提问" = "${applicationName}回答待答提问";
+"${applicationName}批一次审批" = "${applicationName}批一次审批";
+"${applicationName}批准或拒绝" = "${applicationName}批准或拒绝";

@@ -1,0 +1,63 @@
+/* Whale Share — Simplified Chinese, the extension's own screen copy. 31 entries.
+
+   An app extension is a bundle of its own, so the app's table (App/zh-Hans.lproj/Localizable.strings)
+   is not reachable from this process and the share sheet ships this one beside its own code.
+
+   Key: the English source in its runtime form. SwiftUI renders an Int interpolation as "%lld",
+   never "%@", so the sentence that draws two counts is keyed "%lld ... %lld" and never with a
+   rendered digit. Six keys take an argument: two take two counts and four take the one %@ word a
+   failure carries, and every value-side placeholder is positional (%1$lld / %2$lld) so the
+   Chinese word order is not the English one. A value's placeholder is retyped to the key's type.
+
+   Value: Chinese. Terminology is the app's, entry for entry — Session=会话, Workspace=工作区,
+   Roster=名册, Host=宿主, Snapshot=快照, Permission=权限 — and where this exact word already stands in
+   the app's table or the widget's, this value is that value character for character: "As of"
+   (更新于), closed / connecting / failed / idle / live (已断开 / 连接中 / 失败 / 空闲 / 已连接), running (运行中).
+   One fact is not spelled two ways across the three bundles.
+
+   Where the lookup happens: a SwiftUI literal in this target is already a key (the title, the
+   progress label, the six empty states, the omitted-image sentence). The words this extension
+   assembles itself go through String(localized:) where they are built — the stamp in front of a
+   time, the seven link-state words, the session's two status words, and one sentence per way a
+   share can fail — because a String parameter never localizes. The two composed lines
+   ("<as of> · <link state>" under the title, "<workspace> · <status>" in a row) are joined in code
+   and drawn verbatim, so each half keeps a key of its own instead of a finished line no other
+   value would ever match.
+
+   Left out on purpose: the product name Whale and the machine Mac; the whale:// scheme and its
+   route words; SF Symbol names and accessibilityIdentifier values, which are never drawn; the
+   String(describing:) diagnostics a failure falls through to; and everything the host or the
+   suite handed over — a workspace's name, a session's name, and the reason appended after a colon
+   in "could not be copied into Whale's storage: %@". Keys are in byte order and none repeats.
+*/
+"As of" = "更新于";
+"No link, text or image arrived from the app you shared from, so there is nothing to send." = "它来自的那个 App 没有送来链接、文本或图片，因此没有可发送的内容。";
+"No sessions to send to." = "没有可发送到的会话。";
+"No workspace" = "无工作区";
+"Only the first %lld images were taken; %lld more were left out." = "只取了前 %1$lld 张图片，另外 %2$lld 张没有取。";
+"Open Whale once, then share again." = "打开一次 Whale，然后重新分享。";
+"Preparing the share" = "正在准备这次分享";
+"Send to Whale" = "发送到 Whale";
+"The app group is missing from this build, so a share has nowhere to go. This is a signing or entitlement problem, not an empty roster." = "这个构建里没有 App 组，分享因此无处可去。这是签名或 App 组权限的问题，不是名册为空。";
+"The app's last read of the host found none. Start a session on the Mac, open Whale once, then share again." = "App 上一次读宿主时没有找到会话。在 Mac 上启动一个会话，打开一次 Whale，然后重新分享。";
+"The file Whale wrote could not be opened: %@" = "Whale 写下的文件打不开：%@";
+"The file Whale wrote is not in a shape this build understands." = "Whale 写下的文件不是这个构建能读懂的格式。";
+"The hand-over could not be built." = "没能构造出交给 App 的链接。";
+"The session list comes from the app. Until it has run on this phone and read the host, there is nothing here to pick." = "会话列表来自 App。在它于本机运行过并读过宿主之前，这里没有可挑的会话。";
+"The shared file could not be copied into Whale's storage: %@" = "共享过来的文件没能复制进 Whale 的存储：%@";
+"This share could not be written for Whale: %@" = "没能为 Whale 写下这次分享：%@";
+"This share handed over nothing." = "这次分享没有交出任何内容。";
+"Whale cannot reach its shared storage." = "Whale 无法访问它的共享存储。";
+"Whale writes version %lld and this build reads version %lld. Update the app, open it once, then share again." = "Whale 写的是版本 %1$lld，这个构建读的是版本 %2$lld。更新 App，打开一次，然后重新分享。";
+"Whale's app group is not reachable from here, so this share has nowhere to go." = "Whale 的 App 组在这里不可达，这次分享无处可去。";
+"Whale's app group is not reachable from here." = "Whale 的 App 组在这里不可达。";
+"Whale's last session list cannot be read here." = "Whale 上一次的会话列表在这里读不出来。";
+"Writing the snapshot failed: %@" = "写入快照失败：%@";
+"closed" = "已断开";
+"connecting" = "连接中";
+"failed" = "失败";
+"idle" = "空闲";
+"live" = "已连接";
+"live, not paired" = "已连接（未配对）";
+"reconnecting" = "重连中";
+"running" = "运行中";

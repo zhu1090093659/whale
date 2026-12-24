@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Whale 的隐私清单。
+
+  为什么有这个文件：App 用到了 Apple 的 required reason API（UserDefaults 与文件元数据），
+  没有清单的提交会被 Apple 发邮件提醒并可能被拒；同时这里把「收集了什么数据」写进包里，
+  与 App Store Connect 的 App Privacy 问卷对齐。
+
+  键值来源（逐条核对过，不是凭记忆）：
+  - 键名与取值集合：https://developer.apple.com/documentation/bundleresources/app-privacy-configuration
+  - required reason 理由码：https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons
+    · CA92.1 = 读写只对本 App 可见的 user defaults
+    · C617.1 = 访问 App 容器 / App Group 容器 / CloudKit 容器内文件的时间戳、大小等元数据
+-->
+<plist version="1.0">
+<dict>
+	<!-- 不追踪：没有广告 SDK，没有跨 App 标识符，也没有把数据卖给第三方。 -->
+	<key>NSPrivacyTracking</key>
+	<false/>
+
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+
+	<!--
+	  收集的两类数据，与 docs/legal/privacy-policy.md 与 App Store Connect 问卷一一对应。
+
+	  两者都是 Linked = true：账号行以 Apple 的 sub 为主键，邮箱与购买记录都挂在同一个账号上。
+	  两者都是 Tracking = false：不用于广告或跨站追踪。
+	  Purpose 只有 App Functionality：登录要邮箱、订阅裁决要购买记录。
+	-->
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeEmailAddress</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypePurchaseHistory</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+	</array>
+
+	<!--
+	  required reason API。两类都真的用了，理由码按实际用法选：
+	  - UserDefaults：Remote/App 下大量读写本 App 自己的偏好（AppModel、RosterGroups 等），
+	    只读自己写的键，所以是 CA92.1。
+	  - FileTimestamp：RemoteKit 的 LaunchCache 与 ShareDraft 用 attributesOfItem 读自己容器内
+	    文件的大小（不是时间戳，但 Apple 把「大小等元数据」归在这一类），所以是 C617.1。
+	-->
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

@@ -1,0 +1,23 @@
+{
+  "images": [
+    {
+      "filename": "WhaleBadge17.png",
+      "idiom": "universal",
+      "scale": "1x"
+    },
+    {
+      "filename": "WhaleBadge34@2x.png",
+      "idiom": "universal",
+      "scale": "2x"
+    },
+    {
+      "filename": "WhaleBadge51@3x.png",
+      "idiom": "universal",
+      "scale": "3x"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

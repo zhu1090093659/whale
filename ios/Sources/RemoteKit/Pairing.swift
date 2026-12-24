@@ -1,0 +1,115 @@
+import Foundation
+
+public struct PairingOutcome: Sendable, Equatable {
+  public let deviceToken: String
+  public let deviceID: String
+  public let signerKind: DeviceSignerKind
+}
+
+public enum NonceEncoding: String, Sendable, CaseIterable {
+  case base64url, utf8
+  public func bytes(of nonce: String) -> Data? {
+    switch self {
+    case .base64url: return Base64URL.decode(nonce)
+    case .utf8: return Data(nonce.utf8)
+    }
+  }
+}
+
+public enum PairingError: Error, Sendable, LocalizedError {
+  case emptyToken, nonceMissing
+  case nonceUndecodable(String)
+  case rejected(BridgeFailure)
+  public var errorDescription: String? {
+    switch self {
+    case .emptyToken: "no bootstrap token was given"
+    case .nonceMissing: "pair.begin answered without a nonce"
+    case .nonceUndecodable(let text): "the nonce is not \(text) text"
+    case .rejected(let failure): failure.errorDescription
+    }
+  }
+}
+
+public enum PairingService {
+  public static func pair(
+    client: BridgeClient,
+    bootstrapToken: String,
+    signer: any DeviceSigner,
+    log: EventLog,
+    nonceEncoding: NonceEncoding = .base64url
+  ) async throws -> PairingOutcome {
+    let token = bootstrapToken.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !token.isEmpty else { throw PairingError.emptyToken }
+    let beginStart = Date()
+    let begun = try await call(client, method: ProtocolV1.Method.pairBegin, payload: ["token": .string(token)])
+    let beginMilliseconds = Date().timeIntervalSince(beginStart) * 1000
+    guard let nonce = begun["nonce"]?.stringValue, !nonce.isEmpty else { throw PairingError.nonceMissing }
+    log.write("PAIR", String(format: "pair.begin ok in %.0fms nonce=%d chars", beginMilliseconds, nonce.count))
+    guard let message = nonceEncoding.bytes(of: nonce) else {
+      throw PairingError.nonceUndecodable(nonceEncoding.rawValue)
+    }
+    let spki = try signer.publicKeySPKI()
+    let signature = try signer.sign(message)
+    log.write("PAIR", "signed \(message.count) nonce bytes (\(nonceEncoding.rawValue)) with \(signer.kind.rawValue), signature=\(signature.count)B spki=\(spki.count)B")
+    let finishStart = Date()
+    let finished = try await call(client, method: ProtocolV1.Method.pairFinish, payload: [
+      "devicePubKey": .string(Base64URL.encode(spki)), "signature": .string(Base64URL.encode(signature)),
+    ])
+    let finishMilliseconds = Date().timeIntervalSince(finishStart) * 1000
+    guard let deviceToken = finished["deviceToken"]?.stringValue, !deviceToken.isEmpty else {
+      throw PairingError.rejected(BridgeFailure(
+        code: ProtocolV1.Code.internalError, message: "pair.finish answered without a device token"
+      ))
+    }
+    let deviceID = finished["deviceId"]?.stringValue ?? "unknown"
+    log.write("PAIR", String(format: "pair.finish ok in %.0fms deviceId=%@ total=%.0fms",
+      finishMilliseconds, deviceID, beginMilliseconds + finishMilliseconds))
+    return PairingOutcome(deviceToken: deviceToken, deviceID: deviceID, signerKind: signer.kind)
+  }
+  private static func call(_ client: BridgeClient, method: String, payload: JSONValue) async throws -> JSONValue {
+    do { return try await client.request(method, payload: payload) } catch let failure as BridgeRequestFailure {
+      if let bridge = failure.bridgeFailure { throw PairingError.rejected(bridge) }
+      throw failure
+    }
+  }
+}
+
+public struct BootstrapToken: Sendable, Equatable {
+  public let token: String
+  public let origin: URL?
+  public let relayOrigin: URL?
+  public init(token: String, origin: URL? = nil, relayOrigin: URL? = nil) {
+    self.token = token; self.origin = origin; self.relayOrigin = relayOrigin
+  }
+  public static func parse(_ raw: String) -> BootstrapToken? {
+    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return nil }
+    if let object = JSONValue.parse(text), let token = object["token"]?.stringValue, !token.isEmpty {
+      let dial = object["url"]?.stringValue.flatMap(origin(of:))
+      let relay = object["origin"]?.stringValue.flatMap(origin(of:))
+      if let dial { return BootstrapToken(token: token, origin: dial, relayOrigin: relay) }
+      return BootstrapToken(token: token, origin: relay)
+    }
+    if let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+       ["ws", "wss", "http", "https"].contains(scheme) {
+      let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+      guard let token = components?.queryItems?.first(where: { $0.name == "token" })?.value, !token.isEmpty else {
+        return nil
+      }
+      return BootstrapToken(token: token, origin: origin(of: text))
+    }
+    guard !text.contains(where: \.isWhitespace) else { return nil }
+    return BootstrapToken(token: text)
+  }
+  private static func origin(of text: String) -> URL? {
+    guard let url = URL(string: text),
+          let scheme = url.scheme?.lowercased(),
+          ["ws", "wss", "http", "https"].contains(scheme),
+          let host = url.host(percentEncoded: false), !host.isEmpty
+    else { return nil }
+    var components = URLComponents()
+    components.scheme = scheme; components.host = host; components.port = url.port
+    guard let origin = components.url else { return nil }
+    return origin
+  }
+}
