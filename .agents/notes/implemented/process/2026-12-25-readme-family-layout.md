@@ -28,6 +28,6 @@ Status: implemented
 ## Consequences
 
 - 界面大改后要重新渲染并替换截图。英文图来自一份临时的英文测试副本，没有入库，重做时需要再翻译一次示例数据。
-- `make measure-device` 仍会传入 `-WhaleSession` 与 `-WhalePrompt`，App 已不读取。文档写明了这一点，脚本没有改。
+- 核对时发现的 `make measure-device` 失效参数另行处理，见[测量通道改用现有的打开链接入口](../bug-fix/2026-12-25-measure-lane-opens-session-by-link.md)。
 - `docs/FEATURES.md` 与 `docs/ARCHITECTURE.md` 只换了页头并修正核对到的错误，正文没有逐句复核。
 - 版式没有机械门禁；`make structure` 只检查相对链接是否存在，不检查锚点。

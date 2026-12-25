@@ -7,9 +7,9 @@
     python3 scripts/measure-card.py <原始日志> --pairing yes|no|unknown
     python3 scripts/measure-card.py --self-check          # 用 scripts/fixtures/ 里的 fixture 自检
 
-卡片上的每个数字都只来自六族日志令牌（契约见 ios/README.md 的「真机测量通道」）。
-缺任何一族、或某行缺了它该带的令牌，本程序不会打印 0 顶替：它把缺什么写进 stderr，
-以 1 退出。日志里的帧体、会话标题、提示词、令牌一律不外泄——这里只挑令牌。
+卡片上的每个数字都只来自六族日志令牌（契约见 ios/README.md 的 Device Measurement 一节）。
+除看门狗外缺任何一族、或某行缺了它该带的令牌，本程序不会打印 0 顶替：它把缺什么写进
+stderr，以 1 退出。日志里的帧体、会话标题、提示词、令牌一律不外泄——这里只挑令牌。
 """
 
 import re
@@ -49,7 +49,7 @@ MISSING = {
     "rtt": "缺少带 rtt 的应答行 RECV bytes=<N> res id=<K> ok=<B> ... rtt=<int>ms req=<int>B res=<int>B（至少一次请求/应答）",
     "live": "缺少 LINK state=live +<s.sss>s 行（链路必须进入 live；state=live-unpaired 不算，没配对的链路给不出可用路径）",
     "watchdog": "缺少 LINK watchdog: no frame for <s.s>s, dropping the socket since=<s.s>s（要一次空闲越过阈值）",
-    "align": "缺少 SYNC aligning start / SYNC aligned ... in <int>ms（要一次重连）",
+    "align": "缺少 SYNC aligning start / SYNC aligned ... in <int>ms（要打开一次会话，或发生一次重连）",
     "snapshot": "缺少带 fetch=<int>ms 的 SYNC snapshot(<reason>) 行（要打开一次会话）",
 }
 

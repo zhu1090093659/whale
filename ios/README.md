@@ -242,14 +242,14 @@ Every line carries an absolute ISO stamp and a session-relative offset. `SEND` a
 One command builds the app, installs it on the iPhone 17, launches it, captures the console and prints a measurement card through [`scripts/measure-card.py`](../scripts/measure-card.py).
 
 ```sh
-make measure-device                                            # reuse the device token already stored
+SESSION=<session id> make measure-device                       # open this session, reuse the stored device token
 PAIR=1 make measure-device                                     # fetch a one-time token first, then launch
 PARSE_ONLY=docs/evidence/raw/<...>.log make measure-device     # parse an existing log, no device
 ```
 
-The device is fixed to that iPhone 17. `ORIGIN=` overrides the default relay origin, and `CAPTURE_SECONDS` defaults to 120. A run leaves the console log, the card and the build output under `docs/evidence/raw/`. A token fetched with `PAIR=1` never reaches the log, the card or the terminal.
+The device is fixed to that iPhone 17. `SESSION` is handed to the app as `-WhaleOpenURL whale://session/<id>`; leave it empty to open a session on the phone yourself during the capture. A card needs one opened session, and no launch argument sends a prompt. When pairing with `PAIR=1`, the session may open before pairing completes, so pair first and measure in a second run. `ORIGIN=` overrides the default relay origin, and `CAPTURE_SECONDS` defaults to 120. A run leaves the console log, the card and the build output under `docs/evidence/raw/`. A token fetched with `PAIR=1` never reaches the log, the card or the terminal.
 
-Every number on the card comes from one of six token families. If a family is missing, the command exits with an error and names it instead of printing zero:
+Every number on the card comes from one of six token families. If a required family is missing, the command exits with an error and names it instead of printing zero. The watchdog is optional, because a healthy run never drops its link:
 
 | Family | Log line | Card fields |
 | --- | --- | --- |
@@ -260,7 +260,7 @@ Every number on the card comes from one of six token families. If a family is mi
 | Reconnect alignment | `SYNC aligning start (<reason>)` / `SYNC aligned (<reason>) in <int>ms` | alignment time |
 | Baseline fetch | `SYNC snapshot(<reason>) ... fetch=<int>ms` | fetch time |
 
-The script also passes `-WhaleSession` and `-WhalePrompt`, which the app does not read, so open a session on the phone during the capture to record a baseline. The watchdog needs 20 idle seconds and reconnection needs a real drop. `python3 scripts/measure-card.py --self-check` verifies the parser against [a token-only fixture](../scripts/fixtures/measure-device-fixture.log) without a device. Cards contain counts and bytes only, but the raw log is the device console as written, so redact it before quoting.
+The watchdog needs 20 idle seconds and a reconnect sample needs a real drop. `python3 scripts/measure-card.py --self-check` verifies the parser against [a token-only fixture](../scripts/fixtures/measure-device-fixture.log) without a device. Cards contain counts and bytes only, but the raw log is the device console as written, so redact it before quoting.
 
 ### Protocol Measurement (`make probe-relay`)
 

@@ -13,8 +13,8 @@
 #   ORIGIN           链路 origin，默认 2026-10-18 实测可用的中继；隧道换了就覆盖它
 #   PAIR=1           先取一次性配对令牌，再以 -WhaleBootstrapToken 启动（默认关）
 #   TOKEN_URL        配对令牌路由，默认本机宿主的 loopback 路由
-#   SESSION          DEBUG 驱动打开的会话，默认 first
-#   PROMPT           DEBUG 驱动发送的一句提示，默认中性短句
+#   SESSION          启动后打开的会话 id，以 -WhaleOpenURL whale://session/<id> 交给 App。
+#                    不填就要在抓取期间手动打开一场会话：没有打开过会话的日志缺对齐与基线，出不了卡
 #   EXTRA_ARGS       额外 DEBUG 驱动参数（按空格切分）
 #   CAPTURE_SECONDS  抓取时长，默认 120
 #   SKIP_BUILD=1     跳过构建（产物已在）
@@ -34,8 +34,7 @@ PAIR="${PAIR:-0}"
 # discovered rather than assumed: a hardcoded 49443 works until the first restart.
 HOST_PORT="${HOST_PORT:-$(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk '/DeepSeek/ {split($9,a,":"); print a[2]; exit}')}"
 TOKEN_URL="${TOKEN_URL:-http://127.0.0.1:${HOST_PORT:-49443}/remote-bridge/pair/token}"
-SESSION="${SESSION:-first}"
-PROMPT="${PROMPT:-reply with one short sentence}"
+SESSION="${SESSION:-}"
 CAPTURE_SECONDS="${CAPTURE_SECONDS:-120}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 PARSE_ONLY="${PARSE_ONLY:-}"
@@ -64,6 +63,15 @@ case "$CAPTURE_SECONDS" in
   ''|*[!0-9]*) die "CAPTURE_SECONDS 必须是正整数，现在是：$CAPTURE_SECONDS" ;;
 esac
 [ "$CAPTURE_SECONDS" -gt 0 ] || die "CAPTURE_SECONDS 必须大于 0"
+
+# App 只认会话 id，也没有发提示词的启动参数。旧用法在构建之前就报错，不让它悄悄失效。
+[ -z "${PROMPT:-}" ] || die "PROMPT 已不支持：App 没有发送提示词的启动参数。请在抓取期间手动发送。"
+[ "$SESSION" != "first" ] || die "SESSION=first 已不支持：请填具体的会话 id，或留空后在抓取期间手动打开会话。"
+# 与 App 的 DeepLink.identifier 同一套限制：最长 200，不含空白、控制字符与斜杠。
+case "$SESSION" in
+  *[[:space:][:cntrl:]/]*) die "SESSION 不是合法的会话 id：不能包含空白、控制字符或斜杠" ;;
+esac
+[ "${#SESSION}" -le 200 ] || die "SESSION 太长：会话 id 最多 200 个字符"
 
 mkdir -p "$RAW_DIR"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -95,7 +103,15 @@ fi
 say "==> 安装 $APP"
 xcrun devicectl device install app --device "$UDID" "$APP" || die "安装失败"
 
-ARGS=(-WhaleOrigin "$ORIGIN" -WhaleSession "$SESSION" -WhalePrompt "$PROMPT")
+ARGS=(-WhaleOrigin "$ORIGIN")
+if [ -n "$SESSION" ]; then
+  SESSION_URL="$(python3 -c 'import sys, urllib.parse
+print("whale://session/" + urllib.parse.quote(sys.argv[1], safe=""))' "$SESSION")" || die "SESSION 编码失败"
+  ARGS+=(-WhaleOpenURL "$SESSION_URL")
+  [ "$PAIR" != "1" ] || say "==> 注意：PAIR=1 时会话可能在配对完成前就打开。没出卡就去掉 PAIR=1 再跑一次。"
+else
+  say "==> 没有指定 SESSION：App 启动后请在手机上打开一场会话"
+fi
 if [ -n "${EXTRA_ARGS:-}" ]; then
   read -r -a EXTRA <<<"$EXTRA_ARGS"
   ARGS+=("${EXTRA[@]}")
@@ -155,6 +171,7 @@ fi
 CARD_TEXT="$(python3 "$PARSER" "$RAW" --pairing "$PAIRING")"
 parse_status=$?
 if [ "$parse_status" -ne 0 ]; then
+  [ -n "$SESSION" ] || say "==> 提示：本轮没有指定 SESSION，抓取期间也要手动打开过会话才能出卡" >&2
   die "测量卡没能生成（解析器退出码 ${parse_status}）：原始日志在上面那个路径，缺哪一族见上方 stderr"
 fi
 
