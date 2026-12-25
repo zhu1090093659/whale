@@ -74,9 +74,9 @@ Status: proposed
 
 ## 现在的部署形态（Go 版可以直接替换掉）
 
-- 服务器 `dj`（`43.153.135.11`），Ubuntu 24.04，2G 内存，Docker 已启用
+- 服务器 `dj`，Ubuntu 24.04，2G 内存，Docker 已启用
 - 线上：`/opt/whale-account/`，容器 `whale-account:dj` 绑 `127.0.0.1:8788`，数据卷 `whale-data`，SQLite 在 `/data/whale.db`
 - nginx 站点 `/etc/nginx/sites-available/whale-account`，反代 + certbot 证书（到 2027-01-28，自动续期）
-- DNS：`account.chatwithai.icu` A → `43.153.135.11`，灰云
+- DNS：`account.chatwithai.icu` A 记录指向这台服务器，灰云
 
 Go 版上线时，把这个容器换掉、保留数据卷与 nginx 站点即可；证书与 DNS 不用重做。

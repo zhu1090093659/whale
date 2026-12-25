@@ -59,17 +59,17 @@ PORT=18787 DATABASE_PATH=/tmp/account.db APPLE_BUNDLE_ID=<bundle id> go run ./cm
 | 账号服务 | `/opt/whale-go/account/`（环境文件 `account.env`，单元 `whale-account-go.service`） |
 | 团队中枢 | `/opt/whale-go/hub/`（环境文件 `hub.env`，单元 `whale-hub-go.service`） |
 | 数据库 | `/var/lib/whale-go/account.db`、`/var/lib/whale-go/hub.db` |
-| 登录 | 本机 SSH 别名 `dj`（`43.153.135.11`，用户 `ubuntu`，免密 `sudo`） |
 
 ### 管理页
 
-`https://account.chatwithai.icu/admin` 认 `ADMIN_TOKEN`（请求头 `x-admin-token` 或查询参数 `?token=`）。下面这条从服务器环境文件取令牌并直接开页，值不经过剪贴板、也不进对话记录：
+`https://account.chatwithai.icu/admin` 认 `ADMIN_TOKEN`（请求头 `x-admin-token` 或查询参数 `?token=`）。下面这条从服务器环境文件取令牌并直接开页，值不经过剪贴板、也不进对话记录（`SERVER` 填你自己的 SSH 目标）：
 
 ```sh
-open "https://account.chatwithai.icu/admin?token=$(ssh dj "grep '^ADMIN_TOKEN=' /opt/whale-go/account/account.env | cut -d= -f2-")"
+SERVER=your-ssh-target
+open "https://account.chatwithai.icu/admin?token=$(ssh "$SERVER" "grep '^ADMIN_TOKEN=' /opt/whale-go/account/account.env | cut -d= -f2-")"
 ```
 
-只看值：`ssh dj "grep '^ADMIN_TOKEN=' /opt/whale-go/account/account.env"`。
+只看值：`ssh "$SERVER" "grep '^ADMIN_TOKEN=' /opt/whale-go/account/account.env"`。
 
 令牌只需要带在第一跳：开着令牌打开一次之后，服务把它种成一枚 `Path=/admin` 的会话 cookie（`HttpOnly`、`SameSite=Lax`，经 https 时再加 `Secure`），搜索、改档、停用这些表单提交与 303 回列表都靠它。理由见 [.agents/notes/implemented/bug-fix/2026-10-31-admin-page-token-lives-in-the-url-only.md](../.agents/notes/implemented/bug-fix/2026-10-31-admin-page-token-lives-in-the-url-only.md)。换过令牌之后要重新用带 `token=` 的地址打开一次。
 

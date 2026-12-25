@@ -28,7 +28,7 @@ func TestLoadGrantGateConfigured(t *testing.T) {
 func TestLoadGrantURLRejections(t *testing.T) {
 	for _, tc := range []struct{ val, want string }{
 		{"http://relay.chatwithai.icu/internal/relay/grant", "loopback"},
-		{"https://43.153.135.11/internal/relay/grant", "loopback"},
+		{"https://203.0.113.10/internal/relay/grant", "loopback"},
 		{"ftp://127.0.0.1:18787/internal/relay/grant", "absolute http:// or https://"},
 		{"127.0.0.1:18787/internal/relay/grant", "absolute http:// or https://"},
 	} {
