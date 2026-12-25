@@ -392,12 +392,12 @@ class BridgeClient(
             watchJob?.cancel()
             upgradeJob?.cancel()
             val watched = current
-            watchJob = sessionScope.launch {
+            watchJob = this@sessionScope.launch {
                 val reason = watched.closed.await()
                 events.trySend(SessionEvent.Closed(watched, reason))
             }
             if (currentPaired && current.candidate.tier > 0) {
-                upgradeJob = sessionScope.launch { upgradeProbeLoop(watched, events) }
+                upgradeJob = this@sessionScope.launch { upgradeProbeLoop(watched, events) }
             }
         }
 
