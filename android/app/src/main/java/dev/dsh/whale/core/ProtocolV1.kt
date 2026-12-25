@@ -38,6 +38,7 @@ object ProtocolV1 {
         const val SQUADS = "squads.v1"
         const val PUSH = "push.v1"
         const val PUSH_FCM = "push.fcm.v1"
+        const val TRANSPORT_P2P = "transport.p2p.v1"
         const val USAGE = "usage.v1"
         const val USAGE_STATS = "usage.stats.v1"
         const val UI = "ui.v1"
@@ -52,7 +53,7 @@ object ProtocolV1 {
         Capability.FORK, Capability.COMMANDS, Capability.QUESTION_LIST,
         Capability.WORKSPACE, Capability.SESSION_ADMIN, Capability.SQUADS,
         Capability.PUSH, Capability.USAGE, Capability.USAGE_STATS,
-        Capability.UI, Capability.UI_LIST, Capability.PUSH_FCM,
+        Capability.UI, Capability.UI_LIST, Capability.PUSH_FCM, Capability.TRANSPORT_P2P,
     )
 
     val helloPayload: JsonObject = buildJsonObject {

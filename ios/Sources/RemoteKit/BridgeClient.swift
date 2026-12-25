@@ -5,8 +5,10 @@ public struct BridgeConfiguration: Sendable, Equatable {
   public var token: String?
   public var lanOrigin: URL?
   public var dialTimeout: Duration
-  public init(origin: URL, token: String? = nil, lanOrigin: URL? = nil, dialTimeout: Duration = .seconds(8)) {
+  public var pinnedOrigin: Bool
+  public init(origin: URL, token: String? = nil, lanOrigin: URL? = nil, dialTimeout: Duration = .seconds(8), pinnedOrigin: Bool = false) {
     self.origin = origin; self.token = token; self.lanOrigin = lanOrigin; self.dialTimeout = dialTimeout
+    self.pinnedOrigin = pinnedOrigin
   }
   public var socketURL: URL { origin.appending(path: ProtocolV1.wsPath) }
 }
@@ -77,14 +79,27 @@ public actor BridgeClient {
   private let session: URLSession
   private let transport: TransportMetricsDelegate?
   private let relayTier: RelayTierPolicy
-  private var socket: URLSessionWebSocketTask?
+  private let socketFactory: (@Sendable (URLRequest) -> any BridgeSocket)?
+  private let upgradeCheckInterval: Duration
+  private var upgradePolicy: RouteUpgradePolicy
+  private var socket: (any BridgeSocket)?
+  private var activeReader: Task<Void, Error>?
+  private var activeOrigin: URL?
+  private var activeRole: BridgeAddressRole = .relay
+  private var activeWriterGeneration: UInt64 = 0
+  private var connectionGeneration: UInt64 = 0
+  private var activeSocketPairedAuth = false
+  private var activeHostIdentity: String?
   private var token: String?
   private var runLoop, watchdog, foregroundProbe, retrySleep: Task<Void, Never>?
+  private var upgradeLoop: Task<Void, Never>?
   private var skipBackoffArmed = false, stopped = false, gaveUp = false, sessionPromptWritten = false
   private var consecutiveFailures = 0, nextRequestID = 1
   private var signalsContinuation: AsyncStream<BridgeSignal>.Continuation?
   private var signalsStreamID: UInt64 = 0
   private var pending: [Int: CheckedContinuation<Result<WireAnswer, BridgeRequestFailure>, Never>] = [:]
+  private var pendingGenerations: [Int: UInt64] = [:]
+  private var pendingBusinessWriteIDs: Set<Int> = []
   private var timeoutTasks: [Int: Task<Void, Never>] = [:]
   private var sequence = SeqTracker()
   private var lastReceivedAtNanos = MonotonicClock.now()
@@ -100,6 +115,17 @@ public actor BridgeClient {
   private var basePair: OriginFailover
   private var adoptedAnnouncement: RelayAnnouncement?
   private var liveHandler: (@Sendable (Date) -> Void)?
+  private struct SupervisedSocket {
+    let reader: Task<Void, Error>
+    let generation: UInt64
+    let role: BridgeAddressRole
+    let origin: URL
+  }
+  struct ProbedDirectConnection {
+    let socket: any BridgeSocket
+    let capabilities: Set<String>
+  }
+  private enum ConnectionSupersededError: Error { case superseded }
   public init(
     configuration: BridgeConfiguration, log: EventLog, policy: ReconnectPolicy = ReconnectPolicy(),
     requestTimeout: Duration = .seconds(15), relayTier: RelayTierPolicy = .inert
@@ -112,11 +138,17 @@ public actor BridgeClient {
   init(
     configuration: BridgeConfiguration, log: EventLog, policy: ReconnectPolicy = ReconnectPolicy(),
     requestTimeout: Duration = .seconds(15), relayTier: RelayTierPolicy = .inert,
-    sessionFactory: @Sendable () -> URLSession, transport: TransportMetricsDelegate? = nil
+    sessionFactory: @Sendable () -> URLSession, transport: TransportMetricsDelegate? = nil,
+    socketFactory: (@Sendable (URLRequest) -> any BridgeSocket)? = nil,
+    upgradeCheckInterval: Duration = .seconds(5),
+    upgradePolicy: RouteUpgradePolicy = RouteUpgradePolicy()
   ) {
     self.configuration = configuration; self.log = log; self.policy = policy; self.requestTimeout = requestTimeout
     self.relayTier = relayTier; self.token = configuration.token
-    let base = OriginFailover(relay: configuration.origin, lan: configuration.lanOrigin)
+    self.socketFactory = socketFactory; self.upgradeCheckInterval = upgradeCheckInterval
+    var policyState = upgradePolicy; policyState.pinnedOverride = configuration.pinnedOrigin
+    self.upgradePolicy = policyState
+    let base = OriginFailover(relay: configuration.origin, lan: configuration.lanOrigin, pinned: configuration.pinnedOrigin)
     self.basePair = base; self.adoptedAnnouncement = nil; self.walk = FailoverWalk(base)
     self.session = sessionFactory(); self.transport = transport
     transport?.setCloseHandler { [weak self] task, close in await self?.peerClosed(task: task, close: close) }
@@ -139,6 +171,24 @@ public actor BridgeClient {
   public func state() -> LinkState { currentState }
   public func hostCapabilities() -> Set<String> { declaredCapabilities }
   public func hasWrittenPrompt() -> Bool { sessionPromptWritten }
+  func currentConnectionOrigin() -> URL? { activeOrigin }
+  func currentWriterGeneration() -> UInt64 { activeWriterGeneration }
+  func pendingBusinessWriteCount() -> Int { pendingBusinessWriteIDs.count }
+  static let readOnlyMethods: Set<String> = [
+    ProtocolV1.Method.hello, ProtocolV1.Method.sessionList, ProtocolV1.Method.sessionTitles,
+    ProtocolV1.Method.sessionSnapshot, ProtocolV1.Method.sessionHistory, ProtocolV1.Method.sessionHistoryDeep,
+    ProtocolV1.Method.sessionPermissions, ProtocolV1.Method.sessionModels, ProtocolV1.Method.sessionAttachment,
+    ProtocolV1.Method.sessionAttachmentPath, ProtocolV1.Method.workspaceList, ProtocolV1.Method.presetsList,
+    ProtocolV1.Method.questionList, ProtocolV1.Method.boardSnapshot, ProtocolV1.Method.boardOptions,
+    ProtocolV1.Method.jobsList, ProtocolV1.Method.sessionCommands, ProtocolV1.Method.squadsState,
+    ProtocolV1.Method.squadsList, ProtocolV1.Method.squadsRuns, ProtocolV1.Method.usageSession,
+    ProtocolV1.Method.usageBalance, ProtocolV1.Method.usageStats, ProtocolV1.Method.uiList,
+  ]
+  nonisolated static func isBusinessWrite(_ method: String) -> Bool { !readOnlyMethods.contains(method) }
+  static let preAuthMethods: Set<String> = [
+    ProtocolV1.Method.hello, ProtocolV1.Method.pairBegin, ProtocolV1.Method.pairFinish,
+  ]
+  nonisolated static func isPreAuthMethod(_ method: String) -> Bool { preAuthMethods.contains(method) }
   public func onBecomeLive(_ handler: (@Sendable (Date) -> Void)?) { liveHandler = handler }
   nonisolated static func parseHostCapabilities(_ reply: JSONValue) -> Set<String> {
     Set(reply.array("capabilities").compactMap(\.stringValue))
@@ -149,15 +199,19 @@ public actor BridgeClient {
     walk.beginEpoch(); startedAtNanos = MonotonicClock.now()
     log.write("LINK", "start \(configuration.socketURL.absoluteString)" + (configuration.lanOrigin.map { " lan=\($0.absoluteString)" } ?? ""))
     runLoop = Task { await self.connectionLoop() }
+    if upgradeCheckInterval > .zero {
+      upgradeLoop?.cancel()
+      upgradeLoop = Task { [weak self] in await self?.runUpgradeLoop() }
+    }
   }
   public func stop() {
     stopped = true
-    runLoop?.cancel(); runLoop = nil; retrySleep?.cancel(); retrySleep = nil
+    runLoop?.cancel(); runLoop = nil; upgradeLoop?.cancel(); upgradeLoop = nil; retrySleep?.cancel(); retrySleep = nil
     watchdog?.cancel(); watchdog = nil; teardownSocket(); setState(.closed)
   }
   public func setToken(_ value: String?) { token = value }
   public func setLANAddress(_ url: URL?) {
-    basePair = OriginFailover(relay: configuration.origin, lan: url)
+    basePair = OriginFailover(relay: configuration.origin, lan: url, pinned: basePair.pinned)
     // RK-05: defer walk rebuild to rearmWalkIfNeeded() at epoch start.
     log.write("LINK", "lan address " + (url?.absoluteString ?? "cleared"))
   }
@@ -195,6 +249,7 @@ public actor BridgeClient {
     stopForegroundProbe()
     if plan != .keepInFlightAttempt { walk.beginEpoch() }
     if plan == .cancelLiveSocket, let socket {
+      activeSocketPairedAuth = false; activeWriterGeneration = upgradePolicy.rotateWriter()
       socket.cancel(with: .goingAway, reason: nil); self.socket = nil; skipBackoffArmed = true
     }
     retrySleep?.cancel(); retrySleep = nil
@@ -206,12 +261,21 @@ public actor BridgeClient {
     try await requestMeasured(method, payload: payload).payload
   }
   public func requestMeasured(_ method: String, payload: JSONValue = .object([:])) async throws -> WireAnswer {
-    guard socket != nil else { throw BridgeRequestFailure.notConnected }
+    guard let currentSocket = socket else { throw BridgeRequestFailure.notConnected }
+    let preAuth = Self.isPreAuthMethod(method)
+    let writerLease = activeWriterGeneration
+    guard preAuth || activeSocketPairedAuth,
+          upgradePolicy.allowsWrite(writerGeneration: writerLease)
+    else { throw BridgeRequestFailure.notConnected }
     let id = nextRequestID; nextRequestID += 1
+    let generation = connectionGeneration
     let text = try Envelope.request(id: id, method: method, payload: payload)
+    let businessWrite = Self.isBusinessWrite(method)
     let outcome = await withCheckedContinuation { (c: CheckedContinuation<Result<WireAnswer, BridgeRequestFailure>, Never>) in
       pending[id] = c
-      Task { await self.transmit(text, id: id, method: method) }
+      pendingGenerations[id] = generation
+      if businessWrite { pendingBusinessWriteIDs.insert(id) }
+      Task { await self.transmit(text, id: id, method: method, socket: currentSocket, generation: generation, writerLease: writerLease) }
     }
     switch outcome {
     case .success(let answer): return answer
@@ -248,14 +312,20 @@ public actor BridgeClient {
   public func sessionAttachmentPath(sessionID: String, path: String) async throws -> JSONValue {
     try await request(ProtocolV1.Method.sessionAttachmentPath, payload: ToolImageReply.request(sessionID: sessionID, path: path))
   }
-  private func transmit(_ text: String, id: Int, method: String) async {
-    guard let socket else { fail(id: id, with: .notConnected); return }
+  private func transmit(_ text: String, id: Int, method: String, socket expectedSocket: any BridgeSocket, generation: UInt64, writerLease: UInt64) async {
+    let preAuth = Self.isPreAuthMethod(method)
+    guard pending[id] != nil, socket === expectedSocket, connectionGeneration == generation,
+          writerLease == activeWriterGeneration, upgradePolicy.allowsWrite(writerGeneration: writerLease),
+          preAuth || activeSocketPairedAuth
+    else { fail(id: id, with: .notConnected); return }
     do {
-      try await socket.send(.string(text))
+      try await expectedSocket.send(.string(text))
       // CE-18 (RK-04): abort if settled/failed while socket.send was suspended.
       guard pending[id] != nil else { return }
       sentFrames[id] = SentFrame(bytes: text.utf8.count, writtenAtNanos: MonotonicClock.now())
-      if method == ProtocolV1.Method.sessionPrompt { sessionPromptWritten = true }
+      if method == ProtocolV1.Method.sessionPrompt {
+        sessionPromptWritten = true
+      }
       log.writeSent(text, detail: "req id=\(id) m=\(method)")
       let budget = requestTimeout
       timeoutTasks[id] = Task { [weak self] in
@@ -263,7 +333,7 @@ public actor BridgeClient {
         await self?.fail(id: id, with: .timeout(method: method))
       }
     } catch {
-      noteSocketFailure(error)
+      if connectionGeneration == generation, socket === expectedSocket { noteSocketFailure(error) }
       log.write("WARN", "send failed for \(method): \(error.localizedDescription)")
       fail(id: id, with: .disconnected(method: method))
     }
@@ -272,88 +342,132 @@ public actor BridgeClient {
   private func settle(id: Int, with outcome: Result<WireAnswer, BridgeRequestFailure>) {
     timeoutTasks.removeValue(forKey: id)?.cancel()
     if let frame = sentFrames.removeValue(forKey: id) { settledWriteNanos = frame.writtenAtNanos }
+    pendingGenerations.removeValue(forKey: id)
+    pendingBusinessWriteIDs.remove(id)
     pending.removeValue(forKey: id)?.resume(returning: outcome)
   }
   private func failAllPending(reason: BridgeRequestFailure) {
     for (id, c) in pending { timeoutTasks.removeValue(forKey: id)?.cancel(); c.resume(returning: .failure(reason)) }
-    pending.removeAll(); sentFrames.removeAll()
+    pending.removeAll(); sentFrames.removeAll(); pendingGenerations.removeAll(); pendingBusinessWriteIDs.removeAll()
   }
 
   // MARK: - Connection loop
   private func connectionLoop() async {
+    var supervised: SupervisedSocket?
     while !stopped, !Task.isCancelled {
-      rearmWalkIfNeeded()
-      let role = walk.role, origin = walk.origin ?? configuration.origin
+      if supervised == nil {
+        rearmWalkIfNeeded()
+        let role = walk.role, origin = walk.origin ?? configuration.origin
+        do {
+          supervised = try await dialAndHandshake(origin: origin, role: role)
+        } catch is ConnectionSupersededError {
+          supervised = activeReader.map {
+            SupervisedSocket(reader: $0, generation: connectionGeneration, role: activeRole, origin: activeOrigin ?? origin)
+          }
+          continue
+        } catch {
+          let keepGoing = await recoverFromConnectionFailure(error, role: role, origin: origin)
+          guard keepGoing else { break }
+          continue
+        }
+      }
+      guard let current = supervised else { continue }
       do {
-        try await runOneConnection(origin: origin, role: role)
+        try await current.reader.value
         throw BridgeClientError.disconnected
       } catch {
-        stopWatchdog()
-        let status = dialHTTPStatus; dialHTTPStatus = nil
-        let relayFailure = dialRelayFailure; dialRelayFailure = nil
-        let socketError = socketFailure; socketFailure = nil
-        teardownSocket()
-        guard !stopped, !Task.isCancelled else { break }
-        let failure = LinkFailure.classify(error, httpStatus: status, origin: origin, socketError: socketError, relayFailure: relayFailure)
-        let forced = skipBackoffArmed; skipBackoffArmed = false
-        if !forced {
-          emit(.linkFailure(failure))
-          switch walk.step(after: failure.kind) {
-          case .switched(let next, let nextOrigin):
-            log.write("LINK", "address \(role.rawValue) failed (\(failure.summary)); switching to the \(next.rawValue) \(nextOrigin.absoluteString)")
-            emit(.notice("dialling the \(next.rawValue) address \(nextOrigin.absoluteString)"))
-            continue
-          case .newEpoch:
-            log.write("LINK", "address \(role.rawValue) failed (\(failure.summary)); epoch over, the next dial is the \(walk.role.rawValue) again")
-          case .held:
-            log.write("LINK", "address \(role.rawValue) failed (\(failure.summary)); keeping it, \(failure.kind.rawValue) is not about the address")
+        if stopped || Task.isCancelled { break }
+        if connectionGeneration != current.generation {
+          supervised = activeReader.map {
+            SupervisedSocket(reader: $0, generation: connectionGeneration, role: activeRole, origin: activeOrigin ?? current.origin)
           }
+          continue
         }
-        consecutiveFailures += 1
-        guard policy.shouldRetry(afterAttempts: consecutiveFailures) else {
-          log.write("LINK", "gave up after \(consecutiveFailures) attempts: \(failure.summary)")
-          setState(.failed(failure.summary)); gaveUp = true; runLoop = nil; return
-        }
-        switch Self.retryVerdict(attempt: consecutiveFailures, skipBackoff: forced, policy: policy, randomFraction: Double.random(in: 0...1), relayFailure: relayFailure) {
-        case .dialNow:
-          log.write("LINK", "retry #\(consecutiveFailures) now, no backoff: \(forced ? "a forced reconnect ended this socket" : "the relay named a retryable cause") (\(failure.summary))")
-        case .backOff(let delay):
-          log.write("LINK", String(format: "retry #%d in %.2fs (%@)", consecutiveFailures, delay.seconds, failure.summary))
-          setState(.retrying(attempt: consecutiveFailures, delaySeconds: delay.seconds, reason: failure.summary))
-          let sleep = Task { _ = try? await Task.sleep(for: delay) }
-          retrySleep = sleep; await sleep.value; retrySleep = nil
-        }
+        supervised = nil
+        let keepGoing = await recoverFromConnectionFailure(error, role: current.role, origin: current.origin)
+        guard keepGoing else { break }
       }
     }
     if stopped || Task.isCancelled { setState(.closed) }
   }
-  private func runOneConnection(origin: URL, role: BridgeAddressRole) async throws {
+  private func recoverFromConnectionFailure(_ error: any Error, role: BridgeAddressRole, origin: URL) async -> Bool {
+    stopWatchdog()
+    let status = dialHTTPStatus; dialHTTPStatus = nil
+    let relayFailure = dialRelayFailure; dialRelayFailure = nil
+    let socketError = socketFailure; socketFailure = nil
+    teardownSocket()
+    guard !stopped, !Task.isCancelled else { return false }
+    let failure = LinkFailure.classify(error, httpStatus: status, origin: origin, socketError: socketError, relayFailure: relayFailure)
+    let forced = skipBackoffArmed; skipBackoffArmed = false
+    if !forced {
+      emit(.linkFailure(failure))
+      switch walk.step(after: failure.kind) {
+      case .switched(let next, let nextOrigin):
+        log.write("LINK", "address \(role.rawValue) failed (\(failure.summary)); switching to the \(next.rawValue) \(nextOrigin.absoluteString)")
+        emit(.notice("dialling the \(next.rawValue) address \(nextOrigin.absoluteString)"))
+        return true
+      case .newEpoch:
+        log.write("LINK", "address \(role.rawValue) failed (\(failure.summary)); epoch over, the next dial is the \(walk.role.rawValue) again")
+      case .held:
+        log.write("LINK", "address \(role.rawValue) failed (\(failure.summary)); keeping it, \(failure.kind.rawValue) is not about the address")
+      }
+    }
+    consecutiveFailures += 1
+    guard policy.shouldRetry(afterAttempts: consecutiveFailures) else {
+      log.write("LINK", "gave up after \(consecutiveFailures) attempts: \(failure.summary)")
+      setState(.failed(failure.summary)); gaveUp = true; runLoop = nil
+      return false
+    }
+    switch Self.retryVerdict(attempt: consecutiveFailures, skipBackoff: forced, policy: policy, randomFraction: Double.random(in: 0...1), relayFailure: relayFailure) {
+    case .dialNow:
+      log.write("LINK", "retry #\(consecutiveFailures) now, no backoff: \(forced ? "a forced reconnect ended this socket" : "the relay named a retryable cause") (\(failure.summary))")
+    case .backOff(let delay):
+      log.write("LINK", String(format: "retry #%d in %.2fs (%@)", consecutiveFailures, delay.seconds, failure.summary))
+      setState(.retrying(attempt: consecutiveFailures, delaySeconds: delay.seconds, reason: failure.summary))
+      let sleep = Task { _ = try? await Task.sleep(for: delay) }
+      retrySleep = sleep; await sleep.value; retrySleep = nil
+    }
+    return true
+  }
+  private func dialAndHandshake(origin: URL, role: BridgeAddressRole) async throws -> SupervisedSocket {
+    connectionGeneration &+= 1
+    let generation = connectionGeneration
+    activeWriterGeneration = upgradePolicy.rotateWriter()
     sequence.reset(); declaredCapabilities = []; settledWriteNanos = nil; socketFailure = nil
+    activeOrigin = origin; activeRole = role; activeSocketPairedAuth = false
+    activeHostIdentity = nil
     setState(.connecting); emit(.dialling(origin: origin, role: role))
     var urlRequest = URLRequest(url: origin.appending(path: ProtocolV1.wsPath))
     urlRequest.timeoutInterval = configuration.dialTimeout.seconds
     if let token, !token.isEmpty { urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-    let socket = session.webSocketTask(with: urlRequest)
+    let socket: any BridgeSocket
+    if let socketFactory { socket = socketFactory(urlRequest) } else { socket = session.webSocketTask(with: urlRequest) }
     socket.maximumMessageSize = Self.transportMessageBytes
     self.socket = socket; lastReceivedAtNanos = MonotonicClock.now()
     let dialStartedAt = lastReceivedAtNanos
     transport?.noteDialStart(task: socket.taskIdentifier)
     log.write("LINK", "dial \(origin.appending(path: ProtocolV1.wsPath).absoluteString) auth=\(token?.isEmpty == false ? "bearer" : "none") task=\(socket.taskIdentifier) role=\(role.rawValue)")
     socket.resume()
-    let reader = Task { try await self.receiveLoop() }
+    let reader = Task { try await self.receiveLoop(socket: socket, generation: generation) }
+    activeReader = reader
     do {
       let reply = try await request(ProtocolV1.Method.hello, payload: ProtocolV1.helloPayload)
+      guard generation == connectionGeneration, !stopped, !Task.isCancelled else { throw ConnectionSupersededError.superseded }
       let helloWrittenAt = settledWriteNanos ?? dialStartedAt
       let paired = reply.string("auth") == "paired"
       declaredCapabilities = Self.parseHostCapabilities(reply)
+      activeSocketPairedAuth = paired
+      activeHostIdentity = reply["transport"]?.string("hostIdentity")
       log.write("LINK", "hello ok server=\(reply.string("server") ?? "?") minor=\(reply.int("minor") ?? -1) auth=\(reply.string("auth") ?? "?") resume=\(reply.string("resume") ?? "?") capabilities=\(declaredCapabilities.sorted().joined(separator: ",")) dial=\(MonotonicClock.milliseconds(since: dialStartedAt))ms hello=\(MonotonicClock.milliseconds(since: helloWrittenAt))ms")
       setState(.live(paired: paired)); consecutiveFailures = 0; startWatchdog()
       await adoptRelayAnnouncement(from: reply, paired: paired)
       offerRelayGrant(paired: paired, hostServes: declaredCapabilities)
-      try await reader.value
+      return SupervisedSocket(reader: reader, generation: generation, role: role, origin: origin)
     } catch {
+      reader.cancel()
+      guard generation == connectionGeneration else { throw ConnectionSupersededError.superseded }
       dialHTTPStatus = transport?.takeHTTPStatus(task: socket.taskIdentifier) ?? (socket.response as? HTTPURLResponse)?.statusCode
-      noteRelayClose(of: socket); reader.cancel(); throw error
+      noteRelayClose(of: socket); throw error
     }
   }
 
@@ -405,6 +519,135 @@ public actor BridgeClient {
     } catch { log.write("LINK", "relay grant refused: " + Self.describe(error)) }
   }
 
+  // MARK: - Direct upgrade from a live fallback
+  private func runUpgradeLoop() async {
+    while !Task.isCancelled, !stopped {
+      do { try await Task.sleep(for: upgradeCheckInterval) } catch { return }
+      if Task.isCancelled || stopped { return }
+      _ = await attemptDirectUpgrade()
+    }
+  }
+  private func activeRouteTier() -> RouteTier? {
+    if activeRole == .relay { return .relay }
+    guard let activeOrigin else { return .lan }
+    return RouteCandidate.legacyDirect(origin: activeOrigin)?.tier ?? .lan
+  }
+  @discardableResult
+  func attemptDirectUpgrade(now: Date = Date()) async -> Bool {
+    upgradePolicy.pinnedOverride = basePair.pinned || configuration.pinnedOrigin
+    guard !stopped, currentState.isLive, let activeSocket = socket,
+          let activeTier = activeRouteTier(),
+          let token, !token.isEmpty,
+          let targetOrigin = pair.orderedTargets.first(where: { $0.role == .lan })?.origin,
+          let baseTarget = RouteCandidate.legacyDirect(origin: targetOrigin),
+          targetOrigin != activeOrigin
+    else { return false }
+    let target = RouteCandidate(
+      candidateId: baseTarget.candidateId, origin: baseTarget.origin, tier: baseTarget.tier, role: baseTarget.role,
+      expectedHostIdentity: baseTarget.expectedHostIdentity ?? activeHostIdentity)
+    let probeContext = RouteUpgradeContext(
+      activeOrigin: activeOrigin, activeTier: activeTier, activeLive: currentState.isLive,
+      activeAuthenticated: activeSocketPairedAuth, target: target, targetReady: false,
+      hasDeviceToken: true, pendingBusinessWrites: pendingBusinessWriteIDs.count)
+    guard upgradePolicy.beginProbe(for: probeContext, at: now) else { return false }
+    log.write("LINK", "probing direct upgrade \(target.origin.absoluteString) while keeping \(activeOrigin?.absoluteString ?? "current") live")
+    guard let probed = await probeDirectCandidate(target, token: token) else {
+      upgradePolicy.failProbe(target: target, at: Date())
+      return false
+    }
+    let sameActive = self.socket === activeSocket && currentState.isLive && !stopped
+    let decision = upgradePolicy.decision(for: RouteUpgradeContext(
+      activeOrigin: self.activeOrigin, activeTier: activeRouteTier(), activeLive: sameActive,
+      activeAuthenticated: activeSocketPairedAuth, target: target, targetReady: true,
+      hasDeviceToken: token.isEmpty == false, pendingBusinessWrites: pendingBusinessWriteIDs.count), at: Date(), holdingProbeSlot: true)
+    guard sameActive, decision == .upgrade(target) else {
+      probed.socket.cancel(with: .goingAway, reason: nil)
+      upgradePolicy.cancelAttempt()
+      log.write("LINK", "direct upgrade to \(target.origin.absoluteString) aborted after probe (\(sameActive ? "policy hold" : "active link changed")); keeping current connection")
+      return false
+    }
+    commitDirectUpgrade(probed: probed, target: target, at: Date())
+    return true
+  }
+  func probeDirectCandidate(_ candidate: RouteCandidate, token: String) async -> ProbedDirectConnection? {
+    var urlRequest = URLRequest(url: candidate.origin.appending(path: ProtocolV1.wsPath))
+    urlRequest.timeoutInterval = configuration.dialTimeout.seconds
+    urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    let task: any BridgeSocket
+    if let socketFactory { task = socketFactory(urlRequest) } else { task = session.webSocketTask(with: urlRequest) }
+    task.maximumMessageSize = Self.transportMessageBytes
+    task.resume()
+    let helloID = 1, timeout = configuration.dialTimeout
+    let reply: JSONValue
+    do {
+      let text = try Envelope.request(id: helloID, method: ProtocolV1.Method.hello, payload: ProtocolV1.helloPayload)
+      try await task.send(.string(text))
+      reply = try await withThrowingTaskGroup(of: JSONValue.self) { group -> JSONValue in
+        group.addTask {
+          while !Task.isCancelled {
+            let message = try await task.receive()
+            guard let text = try? BridgeClient.jsonText(from: message),
+                  let frame = try? Envelope.decode(text) else { continue }
+            if case .response(let id, let ok, let result, let failure) = frame, id == helloID {
+              guard ok, let result else {
+                if let failure { throw BridgeRequestFailure.refused(failure) }
+                throw BridgeClientError.disconnected
+              }
+              return result
+            }
+          }
+          throw BridgeClientError.disconnected
+        }
+        group.addTask {
+          try await Task.sleep(for: timeout)
+          throw BridgeRequestFailure.timeout(method: ProtocolV1.Method.hello)
+        }
+        do {
+          guard let first = try await group.next() else { throw BridgeClientError.disconnected }
+          group.cancelAll()
+          return first
+        } catch {
+          task.cancel(with: .goingAway, reason: nil)
+          group.cancelAll()
+          throw error
+        }
+      }
+    } catch {
+      task.cancel(with: .goingAway, reason: nil)
+      log.write("LINK", "direct probe failed \(candidate.origin.absoluteString): \(Self.describe(error))")
+      return nil
+    }
+    let protoOK = reply.int("proto") == ProtocolV1.proto
+    let identityOK = candidate.expectedHostIdentity.map { reply["transport"]?.string("hostIdentity") == $0 } ?? true
+    guard protoOK, reply.string("auth") == "paired", identityOK else {
+      task.cancel(with: .goingAway, reason: nil)
+      log.write("LINK", "direct probe refused \(candidate.origin.absoluteString): protoOK=\(protoOK) auth=\(reply.string("auth") ?? "?") identityOK=\(identityOK)")
+      return nil
+    }
+    log.write("LINK", "direct probe ready \(candidate.origin.absoluteString) auth=paired")
+    return ProbedDirectConnection(socket: task, capabilities: Self.parseHostCapabilities(reply))
+  }
+  private func commitDirectUpgrade(probed: ProbedDirectConnection, target: RouteCandidate, at now: Date) {
+    let oldSocket = self.socket, oldReader = activeReader
+    let oldWriter = activeWriterGeneration
+    let newWriter = upgradePolicy.completeSwitch(to: target, at: now)
+    connectionGeneration &+= 1
+    let generation = connectionGeneration
+    sequence.reset(); declaredCapabilities = probed.capabilities; settledWriteNanos = nil; socketFailure = nil
+    dialHTTPStatus = nil; dialRelayFailure = nil; lastReceivedAtNanos = MonotonicClock.now()
+    activeOrigin = target.origin; activeRole = target.role; activeWriterGeneration = newWriter
+    activeSocketPairedAuth = true
+    failAllPending(reason: .disconnected(method: "connection"))
+    self.socket = probed.socket
+    activeReader = Task { try await self.receiveLoop(socket: probed.socket, generation: generation) }
+    stopWatchdog(); startWatchdog()
+    oldSocket?.cancel(with: .goingAway, reason: nil); oldReader?.cancel()
+    log.write("LINK", "direct upgrade committed \(target.origin.absoluteString) writer=\(oldWriter)->\(newWriter) task=\(probed.socket.taskIdentifier)")
+    emit(.dialling(origin: target.origin, role: target.role))
+    emit(.link(currentState))
+    emit(.gap(expected: 1, received: 1))
+  }
+
   // MARK: - Receive & frame dispatch
   nonisolated static func jsonText(from message: URLSessionWebSocketTask.Message) throws -> String {
     switch message {
@@ -413,26 +656,26 @@ public actor BridgeClient {
     @unknown default: throw EnvelopeError.malformed("unsupported WebSocket message kind")
     }
   }
-  private func receiveLoop() async throws {
-    guard let socket else { throw BridgeClientError.disconnected }
+  private func receiveLoop(socket: any BridgeSocket, generation: UInt64) async throws {
     while !stopped, !Task.isCancelled {
       let message: URLSessionWebSocketTask.Message
       do { message = try await socket.receive() }
       catch {
-        if !Task.isCancelled, !stopped {
+        if !Task.isCancelled, !stopped, generation == connectionGeneration {
           noteSocketFailure(error)
           log.write("LINK", "socket died: \(Self.describe(error)) (since=\(String(format: "%.1f", MonotonicClock.seconds(since: lastReceivedAtNanos)))s)")
           noteRelayClose(of: socket); failAllPending(reason: .disconnected(method: "connection"))
         }
         throw error
       }
+      guard generation == connectionGeneration, !Task.isCancelled else { throw BridgeClientError.disconnected }
       lastReceivedAtNanos = MonotonicClock.now()
       switch message {
       case .string(let text):
-        do { let frame = try Envelope.decode(text); dispatchFrame(frame, byteCount: text.utf8.count) { log.writeReceived(text, detail: $0) } }
+        do { let frame = try Envelope.decode(text); dispatchFrame(frame, byteCount: text.utf8.count, socket: socket) { log.writeReceived(text, detail: $0) } }
         catch { log.write("WARN", "undecodable frame: \(error.localizedDescription)") }
       case .data(let compressed):
-        do { let d = try Envelope.decodeDeflated(compressed); dispatchFrame(d.frame, byteCount: d.utf8Data.count) { log.writeReceived(utf8Data: d.utf8Data, detail: $0) } }
+        do { let d = try Envelope.decodeDeflated(compressed); dispatchFrame(d.frame, byteCount: d.utf8Data.count, socket: socket) { log.writeReceived(utf8Data: d.utf8Data, detail: $0) } }
         catch { log.write("WARN", "undecodable frame: \(error.localizedDescription)") }
       @unknown default: log.write("WARN", "undecodable frame: unsupported WebSocket message kind")
       }
@@ -443,7 +686,7 @@ public actor BridgeClient {
     guard let socket, socket.taskIdentifier == task, !stopped else { return }
     noteRelayClose(of: socket, close: close); failAllPending(reason: .disconnected(method: "connection"))
   }
-  private func noteRelayClose(of socket: URLSessionWebSocketTask, close: WebSocketClose? = nil) {
+  private func noteRelayClose(of socket: any BridgeSocket, close: WebSocketClose? = nil) {
     guard dialRelayFailure == nil else { return }
     let record = close ?? transport?.takeClose(task: socket.taskIdentifier)
     let raw = record?.code ?? (socket.closeCode == .invalid ? nil : socket.closeCode.rawValue)
@@ -452,12 +695,13 @@ public actor BridgeClient {
     dialRelayFailure = failure
     log.write("LINK", "socket ended by the relay (\(close != nil ? "delegate" : (record == nil ? "task" : "record"))): \(failure.summary)")
   }
-  private func dispatchFrame(_ frame: ServerFrame, byteCount: Int, recordLog: (String) -> Void) {
+  private func dispatchFrame(_ frame: ServerFrame, byteCount: Int, socket: any BridgeSocket, recordLog: (String) -> Void) {
     switch frame {
     case .response(let id, let ok, let result, let failure):
       if let sent = sentFrames[id] {
         recordLog("res id=\(id) ok=\(ok) rtt=\(MonotonicClock.milliseconds(since: sent.writtenAtNanos))ms req=\(sent.bytes)B res=\(byteCount)B")
       } else { recordLog("res id=\(id) ok=\(ok)") }
+      guard pendingGenerations[id] == connectionGeneration else { return }
       if ok { settle(id: id, with: .success(WireAnswer(payload: result ?? .null, bytes: byteCount))) }
       else { settle(id: id, with: .failure(.refused(failure ?? BridgeFailure(code: ProtocolV1.Code.internalError, message: "the bridge refused without a detail block")))) }
     case .event(let seq, let topic, let payload):
@@ -467,12 +711,12 @@ public actor BridgeClient {
       if case .duplicate = verdict { return }
       if case .gap(let expected, let received) = verdict { emit(.gap(expected: expected, received: received)) }
       emit(.event(seq: seq, topic: topic, payload: payload))
-    case .ping(let ts): recordLog("ping"); Task { await self.answerPing(ts: ts) }
+    case .ping(let ts): recordLog("ping"); Task { await self.answerPing(ts: ts, socket: socket) }
     case .pong: recordLog("pong")
     }
   }
-  private func answerPing(ts: Double) async {
-    guard let socket, let text = try? Envelope.pong(ts: ts) else { return }
+  private func answerPing(ts: Double, socket: any BridgeSocket) async {
+    guard let text = try? Envelope.pong(ts: ts) else { return }
     do { try await socket.send(.string(text)); log.writeSent(text, detail: "pong") }
     catch { log.write("WARN", "pong failed: \(error.localizedDescription)") }
   }
@@ -497,7 +741,8 @@ public actor BridgeClient {
     case .wait: return
     case .drop:
       log.write("LINK", String(format: "watchdog: no frame for %.1fs, dropping the socket since=%.1fs", idle, idle))
-      self.socket = nil; socket.cancel(with: .goingAway, reason: nil)
+      self.socket = nil; activeSocketPairedAuth = false; activeWriterGeneration = upgradePolicy.rotateWriter()
+      socket.cancel(with: .goingAway, reason: nil)
     case .probe:
       guard let text = try? Envelope.ping(ts: Date().timeIntervalSince1970 * 1000) else { return }
       Task { [weak self] in
@@ -527,12 +772,17 @@ public actor BridgeClient {
     let now = Self.monotonicSeconds(MonotonicClock.now()), lastReceived = Self.monotonicSeconds(lastReceivedAtNanos)
     guard Self.foregroundProbeVerdict(sentAt: sentAt, now: now, lastReceived: lastReceived) == .dead else { return }
     log.write("LINK", String(format: "foreground probe: no frame in %.1fs, dropping the socket since=%.1fs", Self.foregroundProbeDeadline.seconds, now - lastReceived))
-    self.socket = nil; socket.cancel(with: .goingAway, reason: nil)
+    self.socket = nil; activeSocketPairedAuth = false; activeWriterGeneration = upgradePolicy.rotateWriter()
+    socket.cancel(with: .goingAway, reason: nil)
   }
 
   // MARK: - Plumbing
   private func teardownSocket() {
     stopForegroundProbe(); failAllPending(reason: .disconnected(method: "connection"))
+    connectionGeneration &+= 1
+    activeSocketPairedAuth = false; activeHostIdentity = nil
+    activeWriterGeneration = upgradePolicy.rotateWriter()
+    activeReader?.cancel(); activeReader = nil
     if let socket { socket.cancel(with: .goingAway, reason: nil); self.socket = nil }
   }
   private func setState(_ next: LinkState) {

@@ -587,7 +587,9 @@ public final class SessionStore {
         await realign(reason: "reconnect")
       }
       hasBeenLive = true
-      await pumpOutbox()
+      if isPaired {
+        await pumpOutbox()
+      }
     }
     if !state.isLive {
       workspaces = nil; workspaceFailure = nil
@@ -1566,10 +1568,10 @@ public final class SessionStore {
     return true
   }
   private func pumpOutbox() async {
-    guard !outboxPumping else { return }
+    guard case .live(true) = link, !outboxPumping else { return }
     outboxPumping = true
     defer { outboxPumping = false }
-    while link.isLive, let head = outbox.first, head.failure == nil {
+    while case .live(true) = link, let head = outbox.first, head.failure == nil {
       guard head.sessionID == selectedSessionID else {
         log.write("OUTBOX", "queue head is for \(head.sessionID.suffix(8)); " + "it waits for that session")
         return
@@ -1585,14 +1587,13 @@ public final class SessionStore {
     }
   }
   func flushOutboxPump() async { await outboxPump?.value }
-  private static func isTransientOutboxFailure(_ error: any Error) -> Bool {
+  private static func isUnsentOutboxFailure(_ error: any Error) -> Bool {
     guard let failure = error as? BridgeRequestFailure else { return false }
-    switch failure {
-    case .notConnected, .disconnected, .timeout: return true
-    case .refused: return false
-    }
+    if case .notConnected = failure { return true }
+    return false
   }
   private func deliverQueued(_ entry: OutboxEntry) async -> Bool {
+    guard case .live(true) = link else { return false }
     let behindTurn = turnRunning
     if behindTurn {
       transcript.removeAll { isQueuedRow($0, entry: entry) }
@@ -1636,29 +1637,40 @@ public final class SessionStore {
       return true
     } catch {
       let sameSession = (entry.sessionID == selectedSessionID)
-      if sameSession {
-        if !behindTurn {
-          turnRunning = false; busy = false
-        }
-        userMessages.cancelEcho(of: entry.text)
-      }
-      // CE-05 (RK-09): keep entry.failure == nil on transient disconnect/timeout so reconnect retries automatically.
-      if Self.isTransientOutboxFailure(error) {
-        if sameSession && behindTurn {
-          if let waiting = queuedBehindTurn.firstIndex(where: { $0._outboxEntryID == entry.id || ($0._outboxEntryID == nil && $0.text == entry.text) }) {
+      if Self.isUnsentOutboxFailure(error) {
+        if sameSession {
+          userMessages.cancelEcho(of: entry.text)
+          if !behindTurn {
+            busy = false; turnRunning = false
+            if let index = transcript.firstIndex(where: { isQueuedRow($0, entry: entry) }) {
+              transcript[index].turn = nil
+              transcript[index].delivery = .queued
+              transcript[index].deliveryFailure = nil
+              transcript[index].isError = false
+            }
+            rebaseTurnCursor()
+          } else if let waiting = queuedBehindTurn.firstIndex(where: { $0._outboxEntryID == entry.id || ($0._outboxEntryID == nil && $0.text == entry.text) }) {
             var row = queuedBehindTurn.remove(at: waiting)
-            row.delivery = .queued; row.deliveryFailure = nil; row.isError = false; row._outboxEntryID = entry.id
+            row.turn = nil; row.delivery = .queued; row.deliveryFailure = nil; row.isError = false; row._outboxEntryID = entry.id
             transcript.append(row)
           }
         }
-        log.write("OUTBOX", "transient send failure for \(entry.id.prefix(8)): \(error.localizedDescription); keeping queued")
+        log.write("OUTBOX", "send never reached socket for \(entry.id.prefix(8)): \(error.localizedDescription); keeping queued")
         return false
       }
-      let reason = (error as? BridgeRequestFailure)?.bridgeFailure
+      let unknownOutcome: Bool
+      switch error as? BridgeRequestFailure {
+      case .timeout, .disconnected: unknownOutcome = true
+      default: unknownOutcome = false
+      }
+      let detail = (error as? BridgeRequestFailure)?.bridgeFailure
         .map { "\($0.code) — \($0.message)" } ?? error.localizedDescription
+      let reason = unknownOutcome ? "outcome unknown, not resent automatically: " + detail : detail
       failOutboxEntry(entry, reason: "session.prompt: " + reason, updateTranscript: sameSession)
       if sameSession {
-        composerError = "A queued message didn't send"
+        composerError = unknownOutcome
+          ? "A queued message's outcome is unknown; check the session before retrying"
+          : "A queued message didn't send"
         report(error, action: "session.prompt")
       }
       return false

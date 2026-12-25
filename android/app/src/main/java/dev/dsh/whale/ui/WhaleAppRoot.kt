@@ -228,6 +228,7 @@ fun WhaleAppRoot(
                             onPreparePairing = { relay -> services.preparePairing(relay) },
                             onSwitchOrigin = services::switchOrigin,
                             onUnpaired = services::unpairCurrentHost,
+                            pairingHooks = services.pairingAttemptHooks(),
                         )
                     }
                     (if (settingsPage.isAccount) settingsPage else accountPage)?.let { shownAccountPage ->

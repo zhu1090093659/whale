@@ -9,7 +9,15 @@ import dev.dsh.whale.security.DeviceIdentity
 import dev.dsh.whale.security.DeviceSignerKind
 
 data class PairingOutcome(val deviceToken: String, val deviceId: String, val signerKind: DeviceSignerKind)
-data class BootstrapToken(val token: String, val origin: String? = null, val relayOrigin: String? = null) {
+data class BootstrapToken(
+    val token: String,
+    val origin: String? = null,
+    val relayOrigin: String? = null,
+    val candidates: List<RouteCandidate> = emptyList(),
+) {
+    val directOrigins: List<String>
+        get() = candidates.filter { it.tier < 3 }.map { it.origin }
+
     companion object {}
 }
 
@@ -44,7 +52,21 @@ fun BootstrapToken.Companion.parse(raw: String): BootstrapToken? {
             val dial = obj.string("url")?.let(::originOf)
             val relay = obj.string("origin")?.let(::originOf)
             val usableDial = dial?.takeUnless { isLoopbackOrigin(it) }
-            return BootstrapToken(token, relay ?: usableDial, relay)
+            val structured = obj.array("candidates")?.mapNotNull { element ->
+                (element as? kotlinx.serialization.json.JsonObject)?.let(RouteCandidate::fromJson)
+            }.orEmpty()
+            val legacyMapped = listOfNotNull(
+                usableDial?.let(RouteCandidate::legacyAuto),
+                relay?.let(RouteCandidate::legacyRelay),
+            )
+            val ordered = RouteSelection.select(
+                nowMs = System.currentTimeMillis(),
+                localCapabilities = setOf(ProtocolV1.Capability.TRANSPORT_P2P),
+                candidates = structured + legacyMapped,
+            ).orderedEligible
+            val fallbackPreferred = usableDial ?: relay
+            val preferred = ordered.firstOrNull()?.origin ?: fallbackPreferred
+            return BootstrapToken(token, preferred, relay, ordered)
         }
     } catch (_: Exception) {
         // A hand-entered token or URL is not JSON.
@@ -61,7 +83,7 @@ fun BootstrapToken.Companion.parse(raw: String): BootstrapToken? {
         }.toMap()
         val token = query["token"]?.takeIf { it.isNotEmpty() } ?: return null
         val origin = originOf(text)?.takeUnless { isLoopbackOrigin(it) }
-        return BootstrapToken(token, origin)
+        return BootstrapToken(token, origin, candidates = listOfNotNull(origin?.let(RouteCandidate::legacyAuto)))
     }
     if (text.any(Char::isWhitespace)) return null
     return BootstrapToken(text)

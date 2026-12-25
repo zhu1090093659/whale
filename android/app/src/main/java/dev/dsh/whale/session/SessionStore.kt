@@ -3,6 +3,7 @@ package dev.dsh.whale.session
 import android.content.Context
 import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.BridgeClient
+import dev.dsh.whale.core.BridgeRequestFailure
 import dev.dsh.whale.core.BridgeSignal
 import dev.dsh.whale.core.EnvelopeException
 import dev.dsh.whale.core.EventLog
@@ -96,13 +97,14 @@ import dev.dsh.whale.session.wire.actionError
 import dev.dsh.whale.session.wire.bridgeCodeOrNull
 import dev.dsh.whale.session.wire.bridgeFailureOrNull
 import dev.dsh.whale.session.wire.failureDetail
-import dev.dsh.whale.session.wire.isTransientOutboxFailure
+import dev.dsh.whale.session.wire.isNotSentOutboxFailure
 import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -111,10 +113,12 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -933,7 +937,10 @@ class SessionStore(
 
     private suspend fun deliverQueued(entry: OutboxEntry): Boolean {
         val behindTurn = transcript.beginOutboxDelivery(entry)
+        var promptDispatched = false
         return try {
+            currentCoroutineContext().ensureActive()
+            promptDispatched = true
             wire.promptPayload(entry.payload)
             outboxCooldownUntilMs = 0L
             val sameSession = entry.sessionId == _state.value.selectedSessionId
@@ -942,30 +949,52 @@ class SessionStore(
             dropOutboxEntry(entry.id)
             true
         } catch (ce: CancellationException) {
+            if (promptDispatched) {
+                withContext(NonCancellable) {
+                    markOutboxFailed(
+                        entry = entry,
+                        behindTurn = behindTurn,
+                        unknown = true,
+                        reportError = BridgeRequestFailure.Disconnected("session.prompt"),
+                    )
+                }
+            } else {
+                val sameSession = entry.sessionId == _state.value.selectedSessionId
+                transcript.handleOutboxFailureRow(entry, behindTurn, sameSession, true, null)
+            }
             throw ce
         } catch (e: Throwable) {
             val sameSession = entry.sessionId == _state.value.selectedSessionId
-            val transient = isTransientOutboxFailure(e)
+            val notSent = !promptDispatched || isNotSentOutboxFailure(e)
             val reason = actionError("session.prompt", e)
-            transcript.handleOutboxFailureRow(entry, behindTurn, sameSession, transient, reason)
-            if (transient) {
+            if (notSent) {
+                transcript.handleOutboxFailureRow(entry, behindTurn, sameSession, true, reason)
                 outboxCooldownUntilMs = nowMillis() + outboxTransientBackoffMillis
-                log.write("OUTBOX", "transient send failure for " + entry.id.take(8) + "; keeping queued with failure=null and backoff " + outboxTransientBackoffMillis + "ms")
+                log.write("OUTBOX", "prompt not sent for " + entry.id.take(8) + "; keeping queued as not_sent for backoff " + outboxTransientBackoffMillis + "ms")
                 return false
             }
-            val failed = entry.copy(failure = reason)
-            _state.update { s -> s.copy(outbox = s.outbox.map { if (it.id == entry.id) failed else it }) }
-            cache?.let { store ->
-                try { store.savePendingOutbox(failed) } catch (ce: CancellationException) { throw ce } catch (ex: Exception) {
-                    log.write("WARN", "outbox failure persist failed: " + (ex.message ?: ""))
-                }
-            }
-            if (sameSession) {
-                _state.update { it.copy(composerError = SessionStrings.QUEUED_MESSAGE_NOT_SENT) }
-            }
-            reportFailure(e, "session.prompt")
-            false
+            markOutboxFailed(entry, behindTurn, unknown = e !is BridgeRequestFailure.Refused, reportError = e)
+            return false
         }
+    }
+
+    private suspend fun markOutboxFailed(entry: OutboxEntry, behindTurn: Boolean, unknown: Boolean, reportError: Throwable) {
+        val sameSession = entry.sessionId == _state.value.selectedSessionId
+        val reason = actionError("session.prompt", reportError)
+        transcript.handleOutboxFailureRow(entry, behindTurn, sameSession, false, reason)
+        val failed = entry.copy(failure = reason)
+        _state.update { s -> s.copy(outbox = s.outbox.map { if (it.id == entry.id) failed else it }) }
+        cache?.let { store ->
+            try { store.savePendingOutbox(failed) } catch (ce: CancellationException) { throw ce } catch (ex: Exception) {
+                log.write("WARN", "outbox failure persist failed: " + (ex.message ?: ""))
+            }
+        }
+        if (sameSession) {
+            val message = if (unknown) SessionStrings.QUEUED_MESSAGE_UNKNOWN else SessionStrings.QUEUED_MESSAGE_NOT_SENT
+            _state.update { it.copy(composerError = message) }
+        }
+        log.write("OUTBOX", "prompt settled as " + (if (unknown) "unknown" else "failed") + " for " + entry.id.take(8) + "; will not auto-resend")
+        reportFailure(reportError, "session.prompt")
     }
 
     private suspend fun dropOutboxEntry(id: String) {

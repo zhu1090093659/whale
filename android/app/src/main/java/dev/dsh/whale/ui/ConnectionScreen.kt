@@ -41,7 +41,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.CoreContainer
+import dev.dsh.whale.PairingAttemptHooks
+import dev.dsh.whale.PairingHostSnapshot
 import dev.dsh.whale.R
+import dev.dsh.whale.runPairingAttempt
 import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.PairingOutcome
@@ -83,13 +86,14 @@ fun ConnectionScreen(
     onPreparePairing: suspend (String?) -> Unit = {},
     onSwitchOrigin: (String) -> Unit = { core.origin = it; core.bridge.restart() },
     onUnpaired: () -> Unit = { core.credentials.clear(); core.bridge.reconnectNow("device unpaired") },
+    pairingHooks: PairingAttemptHooks? = null,
 ) {
     val link by core.bridge.link.collectAsState()
     val records by core.log.records.collectAsState()
     val scope = rememberCoroutineScope()
     var origin by remember { mutableStateOf(core.origin) }
     var token by remember { mutableStateOf("") }
-    var credential by remember { mutableStateOf(core.credentials.load(core.origin)) }
+    var credential by remember { mutableStateOf(core.credentials.load()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var scanner by remember { mutableStateOf(false) }
@@ -109,38 +113,21 @@ fun ConnectionScreen(
         scope.launch {
             try {
                 val parsed = BootstrapToken.parse(token) ?: throw IllegalArgumentException(invalidTokenMsg)
-                parsed.origin?.let {
-                    onSwitchOrigin(it)
-                    origin = it
-                }
-                if ((core.bridge.link.value as? LinkState.Live)?.paired == true) throw IllegalStateException(alreadyPairedMsg)
-                if (core.bridge.link.value !is LinkState.Live || (core.bridge.link.value as? LinkState.Live)?.paired != false) {
-                    withTimeout(12_000) { core.bridge.link.first { it is LinkState.Live && !it.paired } }
-                }
-                onPreparePairing(parsed.relayOrigin)
-                val previousCredential = core.credentials.load(core.origin)
-                try {
-                    val outcome = PairingService.pair(core.bridge, token, core.identity, core.log)
-                    core.credentials.save(DeviceCredential(outcome.deviceToken, outcome.deviceId, outcome.signerKind.wireName, core.origin))
-                    credential = core.credentials.load(core.origin)
-                    onPaired(outcome, parsed.relayOrigin)
-                    token = ""
-                    core.bridge.reconnectNow("pairing completed")
-                } catch (cancel: CancellationException) {
-                    if (previousCredential == null) core.credentials.clear() else core.credentials.save(previousCredential)
-                    credential = previousCredential
-                    throw cancel
-                } catch (failure: Exception) {
-                    if (previousCredential == null) core.credentials.clear() else core.credentials.save(previousCredential)
-                    credential = previousCredential
-                    core.bridge.reconnectNow("pairing follow-up rolled back")
-                    core.log.write("VAULT", "pairing follow-up failed: ${failure.javaClass.simpleName}")
-                    throw failure
-                }
+                runPairingAttempt(
+                    rawToken = token,
+                    parsed = parsed,
+                    alreadyPairedMessage = alreadyPairedMsg,
+                    hooks = pairingHooks ?: fallbackPairingHooks(core, onSwitchOrigin, onPreparePairing, onPaired),
+                )
+                token = ""
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (failure: Throwable) {
-                if (failure is CancellationException) throw failure
                 error = failure.message ?: pairingFailedMsg
+                core.log.write("VAULT", "pairing failed: ${failure.javaClass.simpleName}")
             } finally {
+                credential = core.credentials.load()
+                origin = core.origin
                 busy = false
             }
         }
@@ -231,7 +218,7 @@ fun ConnectionScreen(
                         )
                         SecondaryButton(onClick = {
                             runCatching { onSwitchOrigin(origin) }.onSuccess {
-                                credential = core.credentials.load(core.origin)
+                                credential = core.credentials.load()
                             }.onFailure { error = it.message }
                         }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.connection_apply_reconnect)) }
                     }
@@ -248,7 +235,7 @@ fun ConnectionScreen(
             QuietButton(onClick = {
                 confirmUnpair = false
                 onUnpaired()
-                credential = core.credentials.load(core.origin)
+                credential = core.credentials.load()
                 origin = core.origin
             }) { Text(stringResource(R.string.connection_unpair_phone), color = WhaleTheme.colors.danger) }
         },
@@ -258,12 +245,6 @@ fun ConnectionScreen(
         Box(Modifier.fillMaxWidth().height(360.dp)) {
             QrScanner(onToken = { parsed ->
                 token = parsed.token
-                parsed.origin?.let {
-                    origin = it
-                    runCatching { onSwitchOrigin(it) }.onSuccess {
-                        credential = core.credentials.load(core.origin)
-                    }.onFailure { failure -> error = failure.message }
-                }
                 scanner = false
             }, onError = { error = it })
         }
@@ -276,6 +257,45 @@ fun ConnectionScreen(
             }
         }
     })
+}
+
+private fun fallbackPairingHooks(
+    core: CoreContainer,
+    onSwitchOrigin: (String) -> Unit,
+    onPreparePairing: suspend (String?) -> Unit,
+    onPaired: suspend (PairingOutcome, String?) -> Unit,
+): PairingAttemptHooks = object : PairingAttemptHooks {
+    override fun snapshot(): PairingHostSnapshot = PairingHostSnapshot(
+        routes = core.snapshotRoutes(),
+        credential = core.credentials.load(),
+        storeOrigin = core.origin,
+        selectedSessionId = null,
+        activeHostId = null,
+    )
+    override fun isLivePaired(): Boolean = (core.bridge.link.value as? LinkState.Live)?.paired == true
+    override fun applyPairingRoute(parsed: BootstrapToken) {
+        if (parsed.candidates.isNotEmpty() || parsed.relayOrigin != null) {
+            core.updatePairingRoutes(parsed.directOrigins, parsed.relayOrigin)
+        }
+        core.credentials.clear()
+        parsed.origin?.let { onSwitchOrigin(it) }
+    }
+    override suspend fun awaitLive(timeoutMillis: Long): LinkState.Live =
+        withTimeout(timeoutMillis) { core.bridge.link.first { it is LinkState.Live } as LinkState.Live }
+    override suspend fun preparePairing(relayOrigin: String?) = onPreparePairing(relayOrigin)
+    override suspend fun pair(rawToken: String): PairingOutcome =
+        PairingService.pair(core.bridge, rawToken, core.identity, core.log)
+    override fun persistPairedCredential(outcome: PairingOutcome) {
+        core.credentials.save(DeviceCredential(outcome.deviceToken, outcome.deviceId, outcome.signerKind.wireName, core.origin))
+    }
+    override suspend fun onPaired(outcome: PairingOutcome, relayOrigin: String?) = onPaired(outcome, relayOrigin)
+    override fun reconnectAfterPairing() = core.bridge.reconnectNow("pairing completed")
+    override fun restore(snapshot: PairingHostSnapshot) {
+        core.restoreRoutes(snapshot.routes)
+        val previous = snapshot.credential
+        if (previous != null) core.credentials.save(previous) else core.credentials.clear()
+        core.bridge.restart()
+    }
 }
 
 private val LinkState.label @Composable get() = when (this) {

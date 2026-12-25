@@ -33,9 +33,11 @@ import dev.dsh.whale.account.billing.BillingCatalog
 import dev.dsh.whale.account.billing.BillingStore
 import dev.dsh.whale.account.billing.GooglePlayBillingGateway
 import dev.dsh.whale.cache.FileBoardLaunchCache
+import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.BridgeClient
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.PairingOutcome
+import dev.dsh.whale.core.PairingService
 import dev.dsh.whale.orchestration.AgentDirectoryStore
 import dev.dsh.whale.orchestration.BoardStore
 import dev.dsh.whale.orchestration.SquadsStore
@@ -43,6 +45,7 @@ import dev.dsh.whale.platform.LiveSessionService
 import dev.dsh.whale.platform.ShortcutSession
 import dev.dsh.whale.platform.WidgetSession
 import dev.dsh.whale.platform.WidgetSnapshot
+import dev.dsh.whale.security.DeviceCredential
 import dev.dsh.whale.session.SessionStore
 import dev.dsh.whale.session.wire.CredentialStoreVault
 import dev.dsh.whale.team.KeystoreTeamHubCredentialVault
@@ -55,7 +58,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class AndroidServices(
@@ -67,6 +72,7 @@ class AndroidServices(
     private val prefs = SharedPreferencesKeyValuePrefs(appContext.getSharedPreferences("whale.domain.v1", Context.MODE_PRIVATE))
     private val cipher = AndroidKeystoreCipher()
 
+    private var hostStoreOrigin: String = core.origin
     @Volatile private var hostStores = createHostStores()
     val board: BoardStore get() = hostStores.board
     val squads: SquadsStore get() = hostStores.squads
@@ -135,13 +141,14 @@ class AndroidServices(
     private var lastTeamPushRegistration = ""
     private var lastAccountRefreshToken = ""
 
-    private fun createHostStores(): HostStores {
+    private fun createHostStores(storeOrigin: String = hostStoreOrigin): HostStores {
+        val cacheOrigin = storeOrigin
         val sessionStore = SessionStore.create(
             appContext, core.bridge, core.scope, core.log,
-            storageNamespace = hostStorageKey(core.origin),
+            storageNamespace = hostStorageKey(cacheOrigin),
         )
         return HostStores(
-            board = BoardStore(core.bridge, core.log, core.scope, cache = FileBoardLaunchCache(appContext) { core.origin }),
+            board = BoardStore(core.bridge, core.log, core.scope, cache = FileBoardLaunchCache(appContext) { cacheOrigin }),
             squads = SquadsStore(core.bridge, core.log, core.scope),
             session = sessionStore,
             agents = AgentDirectoryStore(core.bridge, core.log) { id -> sessionStore.open(id) },
@@ -156,7 +163,7 @@ class AndroidServices(
 
     private fun startHostStores() {
         val current = hostStores
-        current.session.adoptStoredCredential(CredentialStoreVault(core.credentials) { core.origin })
+        current.session.adoptStoredCredential(CredentialStoreVault(core.credentials))
         current.session.start()
         hostJobs += core.scope.launch {
             current.board.hydrateFromCache()
@@ -172,19 +179,117 @@ class AndroidServices(
 
     @Synchronized
     private fun rebuildHostStores(origin: String) {
+        val normalized = BridgeClient.normalizeOrigin(origin)
+        stopHostStores()
+        core.setExplicitRoute(normalized)
+        startNewHostStores(normalized)
+    }
+
+    private fun stopHostStores() {
         core.bridge.stop()
         hostJobs.forEach { it.cancel() }
         hostJobs.clear()
         hostStores.session.stop()
         hostStores.board.stop()
         hostStores.squads.stop()
-        core.origin = origin
-        hostStores = createHostStores()
-        hostRevision.value += 1
-        lastWidgetSnapshot = null
         LiveSessionService.stop(appContext)
         liveServiceKey = ""
+    }
+
+    private fun startNewHostStores(storeOrigin: String) {
+        hostStoreOrigin = storeOrigin
+        hostStores = createHostStores(storeOrigin)
+        hostRevision.value += 1
+        lastWidgetSnapshot = null
+        liveServiceKey = ""
         startHostStores()
+    }
+
+    @Synchronized
+    fun snapshotForPairing(): PairingHostSnapshot = PairingHostSnapshot(
+        routes = core.snapshotRoutes(),
+        credential = core.credentials.load(),
+        storeOrigin = hostStoreOrigin,
+        selectedSessionId = hostStores.session.state.value.selectedSessionId,
+        activeHostId = hosts.active?.id,
+        ledgerHostIds = hosts.hosts.map { it.id }.toSet(),
+    )
+
+    @Synchronized
+    fun beginPairingRoute(parsed: BootstrapToken) {
+        val targetOrigin = parsed.origin?.let { BridgeClient.normalizeOrigin(it) }
+        val updateRoutes = parsed.candidates.isNotEmpty() || parsed.relayOrigin != null || targetOrigin != null
+        val nextDirect = if (updateRoutes) parsed.directOrigins else core.directOrigins
+        val nextRelay = if (updateRoutes) parsed.relayOrigin else core.relayOrigin
+        val nextOrigin = targetOrigin ?: core.origin
+        val routesChanged = nextOrigin != core.origin || nextDirect != core.directOrigins || nextRelay != core.relayOrigin
+        if (routesChanged) {
+            stopHostStores()
+            if (updateRoutes) core.updatePairingRoutes(nextDirect, nextRelay)
+            if (targetOrigin != null) core.origin = targetOrigin
+            core.credentials.clear()
+            startNewHostStores(core.origin)
+        } else if (core.credentials.load() != null) {
+            core.credentials.clear()
+            // restart() publishes Closed synchronously; awaitLive cannot read the pre-clear Live socket.
+            core.bridge.restart()
+        }
+    }
+
+    @Synchronized
+    fun restorePairingSnapshot(snapshot: PairingHostSnapshot) {
+        stopHostStores()
+        core.restoreRoutes(snapshot.routes)
+        val credential = snapshot.credential
+        if (credential != null) {
+            try {
+                core.credentials.save(credential)
+            } catch (error: Exception) {
+                core.log.write("WARN", "pairing rollback credential restore failed: " + error.javaClass.simpleName)
+                core.credentials.clear()
+            }
+        } else {
+            core.credentials.clear()
+        }
+        runCatching {
+            val addedIds = hosts.hosts.map { it.id }.toSet() - snapshot.ledgerHostIds
+            for (id in addedIds) hosts.forget(id)
+            val activeId = snapshot.activeHostId
+            if (activeId != null && hosts.hosts.any { it.id == activeId }) {
+                hosts.setActive(activeId)
+            }
+        }
+        startNewHostStores(snapshot.storeOrigin)
+        val selected = snapshot.selectedSessionId
+        if (selected != null) {
+            val restoredSession = hostStores.session
+            core.scope.launch {
+                try {
+                    restoredSession.open(selected)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun pairingAttemptHooks(): PairingAttemptHooks = object : PairingAttemptHooks {
+        override fun snapshot(): PairingHostSnapshot = snapshotForPairing()
+        override fun isLivePaired(): Boolean = (core.bridge.link.value as? LinkState.Live)?.paired == true
+        override fun applyPairingRoute(parsed: BootstrapToken) = beginPairingRoute(parsed)
+        override suspend fun awaitLive(timeoutMillis: Long): LinkState.Live =
+            withTimeout(timeoutMillis) { core.bridge.link.first { it is LinkState.Live } as LinkState.Live }
+        override suspend fun preparePairing(relayOrigin: String?) = this@AndroidServices.preparePairing(relayOrigin)
+        override suspend fun pair(rawToken: String): PairingOutcome =
+            PairingService.pair(core.bridge, rawToken, core.identity, core.log)
+        override fun persistPairedCredential(outcome: PairingOutcome) {
+            core.credentials.save(DeviceCredential(outcome.deviceToken, outcome.deviceId, outcome.signerKind.wireName, core.origin))
+        }
+        override suspend fun onPaired(outcome: PairingOutcome, relayOrigin: String?) =
+            this@AndroidServices.rememberPairing(outcome, relayOrigin)
+        override fun reconnectAfterPairing() = core.bridge.reconnectNow("pairing completed")
+        override fun restore(snapshot: PairingHostSnapshot) = restorePairingSnapshot(snapshot)
     }
 
     @Synchronized
@@ -204,9 +309,8 @@ class AndroidServices(
         val active = hosts.active
         val knownHostIds = listOfNotNull(active?.origin, active?.relayOrigin, current).mapNotNull(RelayAnnouncement::hostIdIn).toSet()
         if (targetId !in knownHostIds) return
-        val credential = core.credentials.load(current) ?: return
-        core.credentials.save(credential.copy(origin = target))
-        rebuildHostStores(target)
+        // Alternate official relay path for the same host: never rebuild stores, split caches or rebind credentials.
+        core.updateRelayRoute(target)
     }
 
     @Synchronized
@@ -361,7 +465,11 @@ class AndroidServices(
     @Synchronized
     fun selectHost(id: String) {
         hosts.setActive(id)
+        val targetHost = hosts.active
         val origin = credentialBinder.apply(hosts) ?: return
+        if (targetHost != null) {
+            core.updatePairingRoutes(emptyList(), targetHost.relayOrigin)
+        }
         rebuildHostStores(origin)
     }
 

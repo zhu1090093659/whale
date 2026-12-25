@@ -28,7 +28,6 @@ import dev.dsh.whale.session.model.SessionHistory
 import dev.dsh.whale.session.model.SessionPermissions
 import dev.dsh.whale.session.model.SessionTitles
 import dev.dsh.whale.session.model.ToolImageReply
-import java.io.IOException
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -74,12 +73,9 @@ fun Throwable.bridgeCodeOrNull(): String? = bridgeFailureOrNull()?.code
 fun isUnknownMethodFailure(error: Throwable): Boolean =
     error.bridgeCodeOrNull() == ProtocolV1.Code.UNKNOWN_METHOD
 
-fun isTransientOutboxFailure(error: Throwable): Boolean = when (error) {
+fun isNotSentOutboxFailure(error: Throwable): Boolean = when (error) {
     is CancellationException -> false
-    is BridgeRequestFailure.Refused -> false
-    is BridgeRequestFailure.Timeout, is BridgeRequestFailure.Disconnected -> true
-    BridgeRequestFailure.NotConnected -> true
-    is IOException -> true
+    BridgeRequestFailure.NotConnected, is BridgeRequestFailure.NotSent -> true
     else -> false
 }
 

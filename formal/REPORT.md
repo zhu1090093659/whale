@@ -14,6 +14,8 @@
 | TLA+ 模块（TLC） | 5 个模块 / 20 条不变量检查 | 20/20 `current` 检出反例（rc=12）；5/5 `fixed` 穷尽证明 0 错误（rc=0） |
 | Z3 SMT 脚本 | 2 个脚本 / 41 条求解检查 | 覆盖 IEEE-754 Float64、64 位有符号位向量、线性整数与布尔策略模型 |
 
+> **2026-12-25 增量更新（历史实测记录）**：上表记录的是既有 32 项历史源码审计不变量的基线。前次 worker 于 2026-12-25 在 Windows 工作树对新增自适应 P2P 选路不变量 `P2P-01 .. P2P-06`（6 条）运行 `bash formal/run.sh` 时，实测覆盖 **6 个 TLA+ 模块**（26/26 条 current 反例、6/6 个 fixed 穷尽证明）与 **3 个 Z3 脚本**（57/57 条检查，原有 41 + 新增 16），全量退出码 0，详见 §五。注意：这是**前次真实运行证据**的保留记录；其后因 Windows bash 弹窗问题与工具链不可用约束，**最近一轮仅做静态复核、未重新执行 TLC / Z3 / `formal/run.sh` 或结构门禁，不宣称本轮复跑通过**（见 §五开头「证据分层与本轮静态复核声明」）。
+
 ---
 
 ## 一、RemoteKit（RK-01 .. RK-11）
@@ -76,15 +78,94 @@
 
 ---
 
-## 五、复现方式与产物清单
+## 五、自适应 P2P 选路与升级（P2P-01 .. P2P-06，增量模型）
 
-执行全套验证（TLC 临时状态目录统一写入 `/tmp/formal-tools/states/`，仓库内零残留）：
+> 本节记录自适应 P2P 选路形式化模型与入口接入。契约定义见 `docs/transport-p2p-v1.md` §6、§8、§11。
+
+> **证据分层与本轮静态复核声明（必读）**：
+> - **前次真实运行证据（2026-12-25，保留不篡改）**：前次 worker 在 Windows 10 上用仓外工具（`C:/Users/buku/AppData/Local/Temp/whale-formal-tools/`）实际运行了 TLC 与 Z3 以及全量 `bash formal/run.sh`，得到 5.3–5.5 所列 rc、状态数与 `[PASS]` 计数。该证据属于历史运行快照，不作为后续未重跑轮次的实时通过证明。
+> - **本轮静态复核（最近一轮，仅静态）**：因用户报告 Windows bash 弹窗且孤立进程已清理，明确禁止调用 `win_bash`/`pwsh` 或启动任何子进程，且当前环境 Go/Java/z3 不可用；本轮**未运行** `bash formal/run.sh`、TLC、Z3 脚本、`bash -n` 或 `scripts/check-structure.sh`，**不宣称本轮机检通过**。本轮仅用只读工具与纯文本检查完成：`.tla`/`.cfg`/`verify_peer_route_selection.py`/`run.sh`/本报告的一致性核对、动作 `UNCHANGED` 覆盖核对、6 条 current 反例轨迹逐步推演、fixed 模式不变量归纳条件人工核查，以及 Python/TLA 结构静态核对，未发现需要改动模型或脚本逻辑的问题；唯一修正为报告自身对历史实测与本轮静态复核的归属表述。
+
+### 5.1 模型范围、抽象与假设
+
+- **协议与边界**：业务承载仍是 Protocol v1 的 WebSocket（冻结路径 `/ios/v1` 不变），不引入 Tailscale/VPN/其他受限传输框架。模型只描述调度器选路与单活写者状态机，不打开真实 socket。
+- **候选与能力状态**：稳定候选键为 `Routes = {"LAN", "TCP", "UDP", "Relay"}`，偏好 `Pref = [LAN|->4, TCP|->3, UDP|->2, Relay|->1]`（与线格式 `tier` 0..3 严格反向同构）。每候选四态：`absent`（未公告/不可达）、`idle`（当前目录代次已公告但直连探测未成功）、`ok`（当前代次直连探测已成功，或当前目录下 Relay 基础入口可用）、`stale`（`RefreshCatalog` 推进目录代次后旧验证作废）。只有 `ok` 候选可被 `Connect` / `SwitchTo` 选为新活动路径。
+- **UDP 条件语义（能力诚实）**：模型允许 `status["UDP"] = "ok"` 仅表示「假如未来某版本真正具备并公告了 UDP/QUIC 能力且路径探测成功」这一通用策略性质；**当前契约与实现中 UDP/QUIC 承载未实现、候选集为空，本模型通过不证明 QUIC 已实现或可商用**。`UDPNotStarved` 精确定义为：在 `Connect` 选路点，当 UDP 已验证 `ok` 且 LAN 与 WAN TCP 均非 `ok` 时，不得选择 Relay（`~udpBypassed`）；它不赋予 UDP 高于 LAN/TCP 的优先级，也不证明网络层 QoS 防饥饿。
+- **`DirectBeforeRelay` 精确定义**：`~badRelayChoice`，即每次 `Connect` 选定 Relay 时若已有直连候选为 `ok` 则置位违规监控量。直连仍为 `idle`（已公告未探测完）时不阻止先以 `status["Relay"] = "ok"` 的 Relay 保底建立会话；后续直连探测成功、冷却结束且无未核对写时，由 `SwitchTo` 主动升级离开 Relay。已停留在 Relay 上经历冷却/写阻塞属于防抖保持，不算「新选 Relay」。
+- **代次与单活写者**：目录代次 `epoch`（有界 `1..MaxEpoch`，`MaxEpoch = 2`）推进时所有非 `absent` 候选转 `stale` 并取消在途探测；fixed 模式同时撤销旧 writer（`active' = "None"`、`writers' = {}`），需在新 `connGen` 上 `Connect` 重建。连接/写者代次 `connGen`（有界 `0..MaxConnGen`，`MaxConnGen = 4`）在每次建立或切换连接时严格加一；`SingleActiveWriter` 要求 `Cardinality(writers) <= 1` 且所有 writer 满足 `w.r = active /\ w.g = connGen`。
+- **写操作与未知写不重放**：`BeginWrite(m)`（`m \in {1, 2}`）要求当前有唯一 writer、`pendingWrite = 0` 且 `sentCount[m] = 0`，发出后 `sentCount[m] = 1`、`pendingWrite = m`。`pendingWrite` 覆盖「在途未收到权威响应或尚未核对归档」状态，直到 `ReconcileWrite` 结算。fixed 模式：① 主动切换 `SwitchTo` 要求 `pendingWrite = 0`（写期间不主动切换）；② 真实断链 `LosePath` 属于被动故障清理（关闭 writer、断开 active），允许随后 `Connect` 到可用保底路径，但保留 `pendingWrite` 且没有任何动作重发同一 mutation（不依赖服务端幂等去重假设）。
+- **`StableUpgrade` 与冷却防抖**：每次 `Connect`/`SwitchTo` 成功将 `cooldown` 置为 `CooldownPeriod = 2`，仅由 `TickCooldown` 递减；`SwitchTo` 在 fixed 模式额外要求 `UpgradeUnsafe(t)` 为假，即 `status[t] = "ok"`、`cooldown = 0`、`pendingWrite = 0`、且相对已健康 active 严格满足 `Pref[t] > Pref[active]`（Relay 不会成为主动升级目标；从不主动降级/回跳，回 Relay 仅能在断链后 `Connect` 兜底）。`StableUpgrade == ~badUpgrade /\ (active \in DirectRoutes => status[active] = "ok")`。
+- **`current` 参考缺陷策略**：对应旧中继优先与未围栏切换缺陷——`Connect` 不要求最优 Ready 候选（可 Relay-first）；`SwitchTo` 不检查 `UpgradeUnsafe`（可在未探测成功、冷却未归零或存在未核对写时主动切换）且采用未关闭旧 writer 的重叠写法；`LosePath`/`RefreshCatalog` 不清理旧 active 与旧 writer（陈旧租约继续存活）；提供 `ReplayWrite` 盲目重发未核对写。所有 `Mode` 分支只用于 `current`/`fixed` 对照，与仓内既有模型风格一致。
+- **有界性与活性声明**：只检查**安全不变量**（`Spec == Init /\ [][Next]_vars`，无 fairness / liveness 公式，含 Stutter）；不证明「直连探测最终必成功」「冷却后必然完成升级」或 NAT 打洞成功率。
+
+### 5.2 前次实际运行环境与工具（2026-12-25 历史记录）
+
+- 环境：Windows 10，精简 MSYS bash（`MSYS_NT-10.0-19045`，无 `cygpath`，有 `pwd -W`）。
+- Java：Eclipse Temurin JDK `21.0.13.1+2`（官方 zip，SHA-256 校验通过）。
+- TLC：`tla2tools.jar`（TLA+ GitHub `v1.8.0` release 资产，SHA-256 `9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1` 校验通过），实际启动打印 `TLC2 Version 2026.12.24.201134 (rev: cc8aa01)`。
+- Z3：Python `3.15.3` + `z3-solver` `5.5.0.0`（Z3 版本 `5.5.0`；官方 wheel SHA-256 `da263914d924fae7893d4c85a6fcecfe5fd114a6db44919d38ed7b7ff7efef5c` 校验通过后离线安装到仓外 venv）。
+- Windows 兼容说明：`formal/run.sh` 新增 `win_path`（仅在 `MINGW*/MSYS*/CYGWIN*` 下用 `pwd -W` 把已存在的 cfg/metadir/tla 路径转为 Java/TLC 可识别的原生反斜杠路径；macOS 分支原样返回）。该改动同时用于复跑原有 5 个 TLA+ 模块并全部通过。
+
+### 5.3 TLC 实测结果（`formal/run.sh` 入口，2026-12-25 历史记录）
+
+以下为 2026-12-25 前次运行的记录（本轮仅静态核对下表 6 条反例动作链与模型守卫一致可达，未重新调用 TLC）：6 个 `current` 单项检查均以 rc=12 违反其目标不变量，`PeerRouteSelection_current.cfg`（`Inv_All`）以 rc=12 检出反例；`PeerRouteSelection_fixed.cfg`（`Inv_All`）穷尽检查 0 错误（rc=0）：
+
+| 检查 ID | 不变量 | current 结果 | current 状态数 (generated / distinct) | 最短反例动作链（已核对日志） |
+|---|---|---|---|---|
+| P2P-01 | `DirectBeforeRelay` | 违反（rc=12，期望命中） | 107 / 57 | `Init -> StartProbe("LAN") -> ProbeSucceed("LAN") -> Connect("Relay")`（LAN 已 `ok` 仍选 Relay） |
+| P2P-02 | `UDPNotStarved` | 违反（rc=12，期望命中） | 207 / 97 | `Init -> StartProbe("UDP") -> ProbeSucceed("UDP") -> Connect("Relay")`（UDP `ok`、LAN/TCP 非 `ok` 仍选 Relay） |
+| P2P-03 | `SingleActiveWriter` | 违反（rc=12，期望命中） | 92 / 45 | `Init -> Connect("Relay") -> SwitchTo("LAN")`（旧 writer 未关，叠加 2 个 writer 且旧 `w.g != connGen`） |
+| P2P-04 | `NoStaleCandidate` | 违反（rc=12，期望命中） | 90 / 43 | `Init -> Connect("Relay") -> LosePath("Relay")`（路径丢失后旧 active/writer 残留） |
+| P2P-05 | `NoDuplicateMutation` | 违反（rc=12，期望命中） | 486 / 202 | `Init -> Connect("Relay") -> BeginWrite(1) -> ReplayWrite`（`sentCount[1]` 由 1 变 2） |
+| P2P-06 | `StableUpgrade` | 违反（rc=12，期望命中） | 92 / 45 | `Init -> Connect("Relay") -> SwitchTo("LAN")`（`cooldown=2` 且 LAN 为 `idle` 未探测成功仍切换） |
+| FIXED | `Inv_All`（6 条合取） | **证明通过（rc=0，0 错误）** | **781351 / 88380**（队列剩余 0，深度 28） | 穷尽固定策略全部可达状态；同参数直接运行日志 `Finished in 03s`，指纹碰撞估计 optimistic `3.3E-9` |
+
+注：`run_tlc_module_cfgs` 同时运行了 `_current.cfg`（确认 rc=12）与 `_fixed.cfg`（确认 rc=0 且输出 `Model checking completed. No error has been found.`）。
+
+### 5.4 Z3 SMT 实测结果（`verify_peer_route_selection.py`，2026-12-25 历史记录）
+
+以下为 2026-12-25 前次运行记录（本轮静态清点脚本确有 16 处无循环 `check(...)` 调用且 `expect` 推导自洽，未重新求解）：脚本共 **16 条**求解检查，前次全部 `[PASS]` 且退出码 0（输出 `OK: all 16 peer-route Z3 checks matched expected SAT/UNSAT outcomes.`）：
+- `DirectBeforeRelay` / `UDPNotStarved`（4 条）：fixed 最优 Ready 选择在任一已验证直连存在时选 Relay 为 UNSAT；UDP `ok` 且 LAN/TCP 非 `ok` 时选 Relay 为 UNSAT；current Relay-first 对应反例均为 SAT（附 witness）。
+- `StableUpgrade` / `NoStaleCandidate` 升级守卫（8 条）：未探测成功、冷却未归零、存在未核对写、非严格偏好提升、目标 stale 与 fixed 升级守卫合取均为 UNSAT；current 无守卫切换在 `write_pending=True, cooldown=2, probe_ok=False` 下为 SAT（witness `target=3, active=1`）；并做两条非空性正向检查（Relay→UDP 与 Relay→LAN 安全升级守卫可满足，均为 SAT）。
+- `SingleActiveWriter` 切换围栏与 `NoDuplicateMutation`（4 条）：fixed handoff（`close_old` 在前、`new_gen = old_gen + 1`）下 `open_after > 1` 为 UNSAT；current overlap 为 SAT（witness `old_gen=1, new_gen=2, close_old=False`）。fixed 派发守卫保持 `sentCount <= 1` 为 UNSAT（0/1 归纳起点）；current 未核对重发得到 `sends=2` 为 SAT。
+
+### 5.5 前次全量复跑汇总（含既有 5 个 TLA+ 模块与 2 个既有 Z3 脚本，2026-12-25 历史记录）
+
+- 前次 `bash formal/run.sh` 实际退出码：**0**（**非本轮复跑结果**）。
+- 前次输出计数：`[PASS]` **89** 行、`[FAIL]` **0** 行；`SUMMARY: ALL CHECKS PASSED (26 TLA+ current counterexamples + 6 TLA+ fixed exhaustive proofs + 57 Z3 SMT checks)`。本轮静态核对 `run.sh` 有 26 处 `run_tlc_current`（对应 26 行 TLA `[PASS]`）与 6 处 `run_tlc_module_cfgs`（对应 6 行 fixed `[PASS]`），三个 Z3 脚本静态调用数分别为 21、20、16（合计 57 行 Z3 `[PASS]`），与汇总数字 89 行自洽。
+- 即：该次历史运行中 TLC 共 6 个模块、26/26 条 current 单项反例全部命中、6/6 个 fixed 模块穷尽证明 0 错误；Z3 共 3 个脚本、57/57 条求解检查（原有 41 + 新增 16）全部符合预期。**最近一轮未重跑，不能据此宣称当前工作树刚刚通过机检。**
+
+### 5.6 形式化未覆盖 / 未验收边界
+
+1. **UDP/QUIC 与 NAT 打洞未实现**：模型中的 UDP `ok` 只是前向兼容策略抽象；真实 QUIC 数据面、UDP/TCP NAT 打洞（simultaneous open、STUN/TURN 等）、CGNAT/对称 NAT 穿透、真实路由切换均未由本模型证明，当前也不得据契约声明已支持。
+2. **仓外宿主桥 `dsh-remote-bridge` 未验收**：参考桥位于 `dsh-web` 仓（`packages/dsh-remote-bridge`），不在本仓与本任务验证范围内；宿主是否真实提供直连监听、`hello.r.transport`、签名候选包和外部 Rendezvous 部署均需跨仓集成证据。
+3. **双端客户端/服务端实现接线与互操作**：本任务只交付形式化模型与脚本接入；iOS / Android / 本仓 Go 服务中的候选验签、能力交集过滤、`networkGeneration` 隔离、迟到的旧 `connectionGeneration` 回调丢弃（模型未单独建 `networkGeneration` 变量与迟到回调队列，仅以 writer `g` 与 `connGen` 表达连接代次围栏）、实际 WebSocket `/ios/v1` 直连切片互操作，须由对应代码与集成测试证明，不在本模型证明内。
+4. **机检复跑与真机构建边界**：2026-12-25 前次运行覆盖 TLC 与 Z3（未将 `scripts/check-structure.sh` 结构门禁结果列入本报告证明范围）；最近一轮因 bash 弹窗禁令与工具链不可用**仅做静态复核，未运行 TLC、Z3、`formal/run.sh` 或 `scripts/check-structure.sh`**。**未在 Windows 上执行或证明** iOS Xcode 构建/签名/物理 iPhone 17 真机 Wi-Fi↔蜂窝切换验收，也未证明 Android 真机端到端迁移。真实公网 IPv6/IPv4 切换、锁屏窗口、局域网权限弹窗与生产 Relay 并发切换表现均未验收。
+
+---
+
+## 六、复现方式与产物清单
+
+执行全套验证（默认工具路径为 macOS 既有约定；`STATES_ROOT` 可指向仓外目录，TLC 临时状态不写仓库）：
 
 ```bash
 bash formal/run.sh
 ```
 
-产物清单（共 19 个文件，全部位于 `formal/`）：
-- TLA+ 模型与配置（15 个）：`formal/tla/{RelayBridgeStream,SessionStoreLifecycle,AccountAuthBilling,BridgeClientActor,DiscordBot}.{tla,_current.cfg,_fixed.cfg}`
-- Z3 SMT 脚本（2 个）：`formal/z3/verify_framing_and_numbers.py`、`formal/z3/verify_policy_and_entitlements.py`
+前次于 2026-12-25 在 Windows 上的实际复跑命令（历史记录，本轮未执行；新机器需先将 `JAVA` / `TLA_JAR` / `PYTHON` / `STATES_ROOT` 指向本机对应可用路径，且 `STATES_ROOT` 应指向新的仓外临时目录）：
+
+```bash
+cd "C:/Users/buku/Documents/deepseek-harness/whale/.agents/worktrees/dsh-76fd2217-7ff7"
+T="C:/Users/buku/AppData/Local/Temp/whale-formal-tools"
+export JAVA="$T/jdk21/jdk-21.0.13.1+2/bin/java.exe"
+export TLA_JAR="/c/Users/buku/AppData/Local/Temp/whale-formal-tools/tla2tools.jar"
+export PYTHON="$T/venv/Scripts/python.exe"
+export STATES_ROOT="/c/Users/buku/AppData/Local/Temp/whale-formal-tools/states-full-2"
+mkdir -p "$STATES_ROOT"
+bash formal/run.sh
+```
+
+产物清单（`formal/` 下共 **23** 个文件）：
+- TLA+ 模型与配置（18 个）：`formal/tla/{RelayBridgeStream,SessionStoreLifecycle,AccountAuthBilling,BridgeClientActor,DiscordBot,PeerRouteSelection}.{tla,_current.cfg,_fixed.cfg}`
+- Z3 SMT 脚本（3 个）：`formal/z3/verify_framing_and_numbers.py`、`formal/z3/verify_policy_and_entitlements.py`、`formal/z3/verify_peer_route_selection.py`
 - 执行脚本与报告（2 个）：`formal/run.sh`、`formal/REPORT.md`

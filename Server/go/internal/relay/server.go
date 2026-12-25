@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,11 +49,12 @@ type Server struct {
 	upgrader     websocket.Upgrader
 	now          func() time.Time
 	grants       *grantGate
+	rendezvous   *rendezvousStore
 }
 
 func New(cfg *Config, leases *LeaseStore, log *obs.Logger) *Server {
 	now := time.Now
-	return &Server{
+	s := &Server{
 		cfg:          cfg,
 		leases:       leases,
 		log:          log,
@@ -67,6 +69,8 @@ func New(cfg *Config, leases *LeaseStore, log *obs.Logger) *Server {
 			CheckOrigin:     func(*http.Request) bool { return true },
 		},
 	}
+	s.rendezvous = newRendezvousStore(func() time.Time { return s.now() })
+	return s
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -104,6 +108,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case downstreamPath:
 		s.handleDownstream(w, r)
 	default:
+		if strings.HasPrefix(r.URL.Path, rendezvousBundlePrefix) {
+			s.handleRendezvousBundle(w, r)
+			return
+		}
 		writeErr(w, http.StatusNotFound, "not-found")
 	}
 }

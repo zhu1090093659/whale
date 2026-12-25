@@ -123,6 +123,7 @@ object SessionStrings {
     const val SLASH_NEEDS_CONNECTION =
         "Slash commands need a connection. Run it again once the phone reconnects."
     const val QUEUED_MESSAGE_NOT_SENT = "A queued message didn't send"
+    const val QUEUED_MESSAGE_UNKNOWN = "A queued message may already have reached the host. Check the session before retrying."
     const val HOST_CANNOT_CREATE_SESSIONS = "This host can't create sessions"
     const val HOST_CANNOT_CHANGE_SESSIONS = "This host can't change sessions"
     const val ADMIN_NEEDS_CONNECTION =
