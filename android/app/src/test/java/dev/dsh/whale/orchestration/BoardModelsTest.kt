@@ -301,7 +301,7 @@ class BoardModelsTest {
         assertEquals("Full access", BoardRules.permissionName("danger-full-access"))
 
         val opts = BoardOptions.parse(
-            j("""{"verification":{"settings":{"enabled":true,"model":"acme/judge","reasoningEffort":"high"},"catalog":{"default":{"provider":"acme","model":"coder"},"groups":[{"id":"acme","name":"Acme","models":[{"id":"coder","name":"Coder","reasoning":{"efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"}],"defaultEffort":"high"}},{"id":"writer","name":"Writer"}]}}},"meta":{"sessionDefaultPermission":"read-only","maxSubtaskDepth":1,"teamRunAvailable":false,"goalRunEnabled":true,"cardDefaults":{"model":"acme/coder"}}}"""),
+            j("""{"verification":{"settings":{"enabled":true,"model":"acme/judge","reasoningEffort":"high"},"catalog":{"default":{"provider":"acme","model":"coder"},"groups":[{"id":"acme","name":"Acme","models":[{"id":"coder","name":"Coder","reasoning":{"efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"}],"defaultEffort":"high"}},{"id":"writer","name":"Writer"}]}]}},"meta":{"sessionDefaultPermission":"read-only","maxSubtaskDepth":1,"teamRunAvailable":false,"goalRunEnabled":true,"cardDefaults":{"model":"acme/coder"}}}"""),
         )!!
         assertEquals("read-only", opts.sessionDefaultPermission)
         assertEquals(1, opts.maxSubtaskDepth)
@@ -387,6 +387,15 @@ class BoardModelsTest {
         assertEquals(listOf("a", "b"), newArrival.rows.map { it.id })
         assertEquals(listOf("b"), newArrival.unknown)
 
+        // Delta-capable clients read the reset rows once under `tasks`; the host no longer copies them into `snapshot`.
+        val rowsOnly = BoardAnswer.parse(j("""{"mode":"reset","token":"t1","revision":5,"tasks":[{"id":"a","status":"todo"},{"id":"b","status":"done"}]}"""))!!
+        val reset = rowsOnly.body as BoardAnswer.Body.Reset
+        assertEquals(listOf("a", "b"), reset.snapshot.tasks.map { it.id })
+        assertEquals(5L, reset.snapshot.revision)
+        assertEquals("t1", rowsOnly.frame.token)
+        // Older hosts still send the reset inside `snapshot` and omit `tasks`; both shapes must load.
+        val older = BoardAnswer.parse(j("""{"mode":"reset","token":"","revision":2,"snapshot":{"revision":2,"tasks":[{"id":"a","status":"todo"}]}}"""))!!
+        assertEquals(listOf("a"), (older.body as BoardAnswer.Body.Reset).snapshot.tasks.map { it.id })
         val legacy = BoardAnswer.parse(j("""{"snapshot":{"revision":2,"tasks":[{"id":"a","status":"todo"}]}}"""))!!
         assertTrue(legacy.body is BoardAnswer.Body.Reset)
         assertEquals("", legacy.frame.token)

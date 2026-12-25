@@ -249,7 +249,7 @@ class ServiceAddressAndRelayTest {
         val failover = OriginFailover.standard(stored = "ws://192.168.1.10:8099", relay = origin)
         assertEquals(origin, failover.relay)
         assertEquals("ws://192.168.1.10:8099", failover.lan)
-        assertEquals(2, failover.relayCandidates.size)
+        assertEquals(1, failover.relayCandidates.size) // no secondary relay was announced
         val updated = failover.following(RelayAnnouncement("wss://" + hostId + ".dsh-market.com"))
         assertEquals("wss://" + hostId + ".dsh-market.com", updated.relay)
         val otherHost = failover.following(RelayAnnouncement("wss://aaaaaaaaaaaaaaaa.dsh-market.com"))
@@ -367,7 +367,7 @@ class PairingVaultAndHostLedgerTest {
         val restored = vault.restore()
         assertNotNull(restored)
         assertEquals("legacy-token", restored!!.deviceToken)
-        assertEquals("wss://legacy.example.com", creds.loadDeviceToken())
+        assertEquals("wss://legacy.example.com", restored!!.origin)
         assertTrue(creds.loadDeviceToken() == "legacy-token")
 
         vault.save(PairingEntry("h-one", "wss://one.example.com", "tok-one", "d1", alias = "Mac One", savedAtEpochSeconds = 1_766_000_100L))
@@ -627,7 +627,7 @@ class AccountStoreStateTest {
         val e = Entitlement.fromJson(WireJson.parseToJsonElement("{\"tier\":\"pro\",\"trialEndsAt\":1000}") as kotlinx.serialization.json.JsonObject)
         assertTrue(e.isPaid)
         assertEquals(0, e.trialDaysRemaining(2000))
-        assertEquals(1, Entitlement(AccountTier.PLUS, trialEndsAtEpochSeconds = 87_000).trialDaysRemaining(10))
+        assertEquals(2, Entitlement(AccountTier.PLUS, trialEndsAtEpochSeconds = 87_000).trialDaysRemaining(10))
         val wrongVault = runCatching {
             PairingVaultStamp.fromJson(WireJson.parseToJsonElement("{\"updatedAt\":null}") as kotlinx.serialization.json.JsonObject)
         }

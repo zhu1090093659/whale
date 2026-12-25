@@ -15,6 +15,7 @@ import dev.dsh.whale.session.model.ModelSelection
 import dev.dsh.whale.session.model.PermissionCurrent
 import dev.dsh.whale.session.model.PermissionPreset
 import dev.dsh.whale.session.model.QuestionOption
+import dev.dsh.whale.session.model.QuestionAnswer
 import dev.dsh.whale.session.model.QuestionRequest
 import dev.dsh.whale.session.model.Questions
 import dev.dsh.whale.session.model.RemoteQuestion
@@ -602,7 +603,7 @@ class SessionUiLogicTest {
         val running = base.copy(turnRunning = true)
         assertFalse(ComposerControlRules.permissionWritable(running, saving = false))
         assertTrue(ComposerControlRules.modelWritable(running, saving = false))
-        assertFalse(ComposerControlRules.attachmentsEnabled(running, saving = false))
+        assertFalse(ComposerControlRules.attachmentsEnabled(running, sending = false))
 
         val offline = base.copy(link = LinkState.Closed, paired = false)
         assertFalse(ComposerControlRules.permissionWritable(offline, saving = false))

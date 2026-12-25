@@ -414,4 +414,27 @@
     <string name="orch_workspace_override_support">Saved together with title, prompt and description above. Empty restores board default.</string>
     <string name="orch_workspace_support">Sent as session.create workspaceId on the host.</string>
     <string name="orch_yes">Yes</string>
+    <string name="orch_column_backlog">Backlog</string>
+    <string name="orch_column_todo">Todo</string>
+    <string name="orch_permission_read_only">Read only</string>
+    <string name="orch_permission_workspace_write">Workspace write</string>
+    <string name="orch_permission_full_access">Full access</string>
+    <string name="orch_schedule_state_ended">Ended: %1$s</string>
+    <string name="orch_schedule_state_exhausted">Finished its runs</string>
+    <string name="orch_schedule_state_off">Off</string>
+    <string name="orch_schedule_state_on">On</string>
+    <string name="orch_schedule_once">Once, %1$s</string>
+    <string name="orch_schedule_unreadable_instant">an unreadable instant</string>
+    <string name="orch_schedule_every_day_at">Every day at %1$s</string>
+    <string name="orch_schedule_every_weekday_at">Every %1$s at %2$s</string>
+    <string name="orch_schedule_cron">Cron %1$s</string>
+    <string name="orch_schedule_runs_so_far">%1$d runs, no cap</string>
+    <string name="orch_schedule_run_budget">%1$d of %2$d runs</string>
+    <string name="orch_weekday_sunday">Sunday</string>
+    <string name="orch_weekday_monday">Monday</string>
+    <string name="orch_weekday_tuesday">Tuesday</string>
+    <string name="orch_weekday_wednesday">Wednesday</string>
+    <string name="orch_weekday_thursday">Thursday</string>
+    <string name="orch_weekday_friday">Friday</string>
+    <string name="orch_weekday_saturday">Saturday</string>
 </resources>

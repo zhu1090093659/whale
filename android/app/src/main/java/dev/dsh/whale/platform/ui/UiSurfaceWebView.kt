@@ -71,8 +71,12 @@ fun UiSurfaceWebView(
                 ), "dshui")
                 webViewClient = Client { violationState.value(it) }
                 webChromeClient = object : WebChromeClient() {
-                    override fun onPermissionRequest(request: PermissionRequest) = request.deny()
-                    override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) { callback?.deny() }
+                    override fun onPermissionRequest(request: PermissionRequest) {
+                        request.deny()
+                    }
+                    override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
+                        callback?.invoke(origin, false, false)
+                    }
                 }
                 load(surface, this)
             }

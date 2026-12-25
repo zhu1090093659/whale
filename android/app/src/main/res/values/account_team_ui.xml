@@ -233,8 +233,8 @@
     <string name="account_ui_vault_added_first_many">Added %1$s saved hosts from your account; the first is now active.</string>
     <string name="account_ui_vault_key_format_hint_error">Enter a 32-byte base64url vault key, or scan the vault key QR code from your other phone.</string>
     <string name="account_ui_set_service_before_import_key">Set an account service address before importing a vault key.</string>
-    <string name="account_ui_key_import_summary_format">Key imported. %1$s host row(s) decrypted; %2$s failed.</string>
-    <string name="account_ui_key_import_summary_added_format">Key imported. %1$s host row(s) decrypted; %2$s failed, %3$s added locally.</string>
+    <string name="account_ui_key_import_summary_format">Key imported. %1$d host row(s) decrypted; %2$d failed.</string>
+    <string name="account_ui_key_import_summary_added_format">Key imported. %1$d host row(s) decrypted; %2$d failed, %3$d added locally.</string>
     <string name="account_ui_vault_key_saved_local">Vault key saved on this device. Sign in to verify it against your saved hosts.</string>
     <string name="account_ui_pairing_vault">Pairing vault</string>
     <string name="account_ui_pairing_vault_signed_out_hint">Sign in to read and back up pairings from your account. Key import is available once an account server is configured.</string>

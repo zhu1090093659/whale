@@ -1,5 +1,6 @@
 package dev.dsh.whale.platform
 
+import android.annotation.SuppressLint
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
@@ -30,6 +31,7 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 @OptIn(ExperimentalGetImage::class)
+@SuppressLint("UnsafeOptInUsageError")
 @Composable
 fun QrScanner(onToken: (BootstrapToken) -> Unit, onError: (String) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current

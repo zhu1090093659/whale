@@ -422,7 +422,7 @@ fun BoardRoute(
                                             onClick = { selectedColumnWire = column.wire },
                                             text = {
                                                 Text(
-                                                    text = stringResource(R.string.orch_column_tab_count, column.title, laneTasks[column]?.size ?: 0),
+                                                    text = stringResource(R.string.orch_column_tab_count, boardColumnLabel(column), laneTasks[column]?.size ?: 0),
                                                     maxLines = 1,
                                                 )
                                             },
@@ -455,7 +455,7 @@ fun BoardRoute(
                                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
                                             ) {
                                                 Text(
-                                                    text = stringResource(R.string.orch_no_column_cards, selectedColumn.title.lowercase()),
+                                                    text = stringResource(R.string.orch_no_column_cards, boardColumnLabel(selectedColumn)),
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier.padding(24.dp),

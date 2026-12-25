@@ -79,7 +79,7 @@ internal fun BoardTaskCard(
     val targetBits = listOfNotNull(
         modelName,
         task.reasoningEffort?.takeIf { it.isNotBlank() },
-        task.permission?.takeIf { it.isNotBlank() }?.let { BoardRules.permissionName(it) },
+        task.permission?.takeIf { it.isNotBlank() }?.let { boardPermissionLabel(it) },
     )
     Card(
         onClick = onOpen,
@@ -159,7 +159,7 @@ internal fun BoardTaskCard(
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        text = BoardCronExpression.summaryText(schedule),
+                        text = boardScheduleSummaryText(schedule),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -167,7 +167,7 @@ internal fun BoardTaskCard(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     Text(
-                        text = scheduleStateText(schedule),
+                        text = boardScheduleStateText(schedule),
                         style = MaterialTheme.typography.labelSmall,
                         color = stateColor,
                         maxLines = 1,

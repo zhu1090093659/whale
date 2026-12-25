@@ -457,7 +457,7 @@ internal fun OptionPickerSheet(
                             .selectable(
                                 selected = option.selected,
                                 enabled = option.enabled,
-                                role = Role.Option,
+                                role = Role.RadioButton,
                                 onClick = {
                                     onPick(option.id)
                                     if (dismissOnPick) onDismiss()

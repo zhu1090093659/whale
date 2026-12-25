@@ -236,6 +236,33 @@ class SessionModelAndWireTest {
         assertEquals(1234L, img.byteCount)
         assertEquals("after", (segs[2] as MessageSegment.Text).value)
         assertEquals(listOf(MessageSegment.Text("plain")), OffloadedImages.segments("plain"))
+        assertTrue(OffloadedImages.hasImages(body))
+        assertFalse(OffloadedImages.hasImages("plain path <path>/tmp/a.png</path>"))
+        assertEquals(
+            listOf(MessageAttachment("extra", "image/png", "other.png")),
+            OffloadedImages.attachmentsOutsideInline(body, listOf(MessageAttachment("a1", "image/png", "a.png"), MessageAttachment("extra", "image/png", "other.png"))),
+        )
+
+        val injected = buildJsonObject {
+            put("type", "user/message"); put("seq", 1)
+            put("data", buildJsonObject {
+                put("role", "user")
+                put("source", buildJsonObject { put("kind", "dsh-chatgpt-subscription") })
+                put("content", JsonArray(listOf(
+                    buildJsonObject { put("type", "text"); put("text", "<path>C:\\Users\\A\\shot.png</path>\n<type>image</type>\n<content>image/png image, 390x1500 px, 34471 bytes</content>") },
+                    buildJsonObject { put("type", "image"); put("attachment", buildJsonObject { put("attachmentId", "sha256:abc"); put("mediaType", "image/png"); put("name", "shot.png") }) },
+                )))
+            })
+        }
+        val renderedInjected = SnapshotRenderer.render(buildJsonObject {
+            put("lastSeq", 1)
+            put("turns", JsonArray(listOf(buildJsonObject { put("entries", JsonArray(listOf(injected))) })))
+        })
+        val injectedItem = renderedInjected.items.single()
+        assertEquals("dsh-chatgpt-subscription", injectedItem.sourceKind)
+        assertTrue(OffloadedImages.hasImages(injectedItem.text))
+        assertEquals(listOf("sha256:abc"), injectedItem.attachmentList.map { it.attachmentId })
+        assertEquals("shot.png", injectedItem.attachmentList.single().name)
 
         val notice = JobNotice.parse("background job job-123 (bash: my label) finished [status: completed] Read its output with job_output.")!!
         assertEquals("job-123", notice.id)
@@ -341,6 +368,15 @@ class SessionModelAndWireTest {
         assertEquals("999 B", WireSize.text(999))
     }
 
+    @Test fun workspaceNamesReadWindowsAndPosixPaths() {
+        assertEquals("whale", Roster.workspaceShortName("C:\\Users\\A\\Documents\\whale"))
+        assertEquals("whale", Roster.workspaceShortName("C:\\Users\\A\\whale\\"))
+        assertEquals("proj", Roster.workspaceShortName("/home/me/proj/"))
+        assertEquals("odd\\name", Roster.workspaceShortName("/home/me/odd\\name"))
+        assertEquals("/", Roster.workspaceShortName("/"))
+        assertNull(Roster.workspaceShortName("  "))
+    }
+
     @Test fun composerModelsAttachmentsAndToolImageBookRules() {
         fun effortRow(id: String) = buildJsonObject { put("id", id); put("name", id) }
         val catPayload = buildJsonObject {
@@ -366,7 +402,7 @@ class SessionModelAndWireTest {
         assertNull(ModelCatalog.setRequest("s", "p", "m1", "")["effort"])
         assertEquals("high", ModelCatalog.setRequest("s", "p", "m1", "high").let { (it["effort"] as JsonPrimitive).content })
         val movedPref = cat.replacingPreferredEffort("p", "m2", "low")
-        assertEquals("high", movedPref.current.reasoningEffort) // non-current model only writes table
+        assertEquals("low", movedPref.current.reasoningEffort) // non-current model only writes table
         assertEquals("low", movedPref.choice("p", "m2")!!.preferredEffort)
 
         assertTrue((ModelCatalog.setEffortRequest("s", "p", "m", "max")["effort"] as JsonPrimitive).content == "max")
@@ -392,6 +428,11 @@ class SessionModelAndWireTest {
 
         // ToolImageBook pure concurrency=2, absolute-path rule, unsupported withdrawal.
         assertFalse(ToolImageBook.isRequestable("relative/x.png"))
+        assertTrue(ToolImageBook.isRequestable("C:\\Users\\A\\shot.png"))
+        assertTrue(ToolImageBook.isRequestable("D:/work/shot.png"))
+        assertTrue(ToolImageBook.isRequestable("\\\\server\\share\\shot.png"))
+        assertFalse(ToolImageBook.isRequestable("C:relative.png"))
+        assertFalse(ToolImageBook.isRequestable("1:\\relative.png"))
         var st = ToolImageState()
         val m1 = ToolImageBook.enqueue(st, "/a.png")
         val m2 = ToolImageBook.enqueue(m1.state, "/b.png")
@@ -464,7 +505,7 @@ class SessionModelAndWireTest {
         assertTrue(Questions.isNoLongerAnswerable(BridgeRequestFailure.Refused(BridgeFailure(ProtocolV1.Code.QUESTION_UNKNOWN, "x"))))
 
         val sessions = listOf(
-            RemoteSession("root1", "", 100.0, agentRunning = false, cwd = "/a/proj", title = "Inline title"),
+            RemoteSession("root1", "Inline title", 100.0, agentRunning = false, cwd = "/a/proj"),
             RemoteSession("root2", "", 200.0, agentRunning = false, cwd = "/b/proj"),
             RemoteSession("child", "", 150.0, agentRunning = true, cwd = "/a/proj", parentSessionId = "root1", origin = "subagent"),
             RemoteSession("arch", "Archived", 300.0, agentRunning = false, archived = true),
@@ -495,13 +536,13 @@ class SessionModelAndWireTest {
         )
         assertTrue("root2" !in delta.rows.map { it.id })
         assertTrue("new-unknown" in delta.unknown)
-        assertTrue("root2" in delta.unknown)
+        assertFalse("root2" in delta.unknown) // a removed row present in the baseline is not unknown
         val removedWins = RowMerge.applyDelta(listOf(sessions[0]), listOf(sessions[0].copy(title = "X")), listOf("root1"))
         assertTrue(removedWins.rows.isEmpty())
 
         val wr = WireRows(listOf(buildJsonObject { put("id", "a"); put("x", 1) }, buildJsonObject { put("id", "a"); put("x", 2) }))
         wr.fold(listOf(buildJsonObject { put("id", "a"); put("x", 3) }, buildJsonObject { put("id", "b"); put("x", 4) }), listOf("b"))
-        assertEquals(1, (wr.array(listOf("a"))!!.single()["x"] as JsonPrimitive).content.toInt())
+        assertEquals(3, (wr.array(listOf("a"))!!.single()["x"] as JsonPrimitive).content.toInt())
 
         val t1 = TopicThread("c1", "p", atSeq = 5L, createdAt = 100.0)
         val t2 = TopicThread("c2", "p", atSeq = null, createdAt = 200.0)

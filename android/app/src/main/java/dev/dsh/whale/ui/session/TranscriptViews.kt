@@ -4,46 +4,53 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,13 +58,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -69,10 +80,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import dev.dsh.whale.R
 import dev.dsh.whale.session.SessionStore
-import dev.dsh.whale.session.model.DiffHunk
 import dev.dsh.whale.session.model.ImageRef
 import dev.dsh.whale.session.model.InjectedContext
 import dev.dsh.whale.session.model.JobNotice
@@ -94,12 +105,22 @@ import dev.dsh.whale.session.model.EarlierHistory
 import dev.dsh.whale.session.model.HistoryStatus
 import dev.dsh.whale.session.model.UISurface
 import dev.dsh.whale.session.model.WireSize
+import dev.dsh.whale.session.model.pathSegments
 import dev.dsh.whale.session.store.SessionState
+import dev.dsh.whale.ui.components.CodeWell
+import dev.dsh.whale.ui.components.DiffLineKind
 import dev.dsh.whale.ui.components.EmptyState
 import dev.dsh.whale.ui.components.MarkdownText
+import dev.dsh.whale.ui.components.UnifiedDiffPanel
+import dev.dsh.whale.ui.components.proseTextStyle
+import dev.dsh.whale.ui.components.unifiedDiff
 import kotlinx.coroutines.launch
 
 private const val REMEMBERED_SURFACE_LIMIT = 24
+private const val COLLAPSED_CALLS = 3
+
+/** Past the end of any row: the list clamps it, which lands on the last row's bottom instead of its top. */
+private const val TAIL_OFFSET = 1_000_000
 
 @Composable
 fun TranscriptTimeline(
@@ -139,6 +160,14 @@ fun TranscriptTimeline(
     }
 
     val timelineItems = buildTimelineItems(state, sessionId, rememberedSurfaces.values)
+    // Hidden context rows keep their slot, so jump and history anchors stay valid, but take no space or run edge.
+    val hiddenKeys = remember(timelineItems, contextMode) {
+        if (contextMode != ContextBlockMode.HIDDEN) emptySet() else timelineItems.filter(::isHiddenContext).mapTo(HashSet()) { it.key }
+    }
+    val edges = remember(timelineItems, hiddenKeys) {
+        val shown = timelineItems.filter { it.key !in hiddenKeys }
+        shown.zip(runEdges(shown)).mapNotNull { (entry, edge) -> edge?.let { entry.key to it } }.toMap()
+    }
     val provenanceText = state.openSessionProvenance?.takeIf { state.historyExplanation == null }
     val transcriptBody = TranscriptRender.body(
         state.transcript.size, state.historyStatus, state.historyExplanation, state.emptyByDesign,
@@ -148,12 +177,24 @@ fun TranscriptTimeline(
     val lazyItemCount = headerItemCount + contentItemCount
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val layoutInfo = listState.layoutInfo
-    val totalItems = layoutInfo.totalItemsCount
-    val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-    val nearTail = totalItems == 0 || lastVisibleIndex >= totalItems - 2
+    // layoutInfo changes on every measure pass; reading it in composition would remeasure, and so loop forever.
+    val hasRows by remember(listState) { derivedStateOf { listState.layoutInfo.totalItemsCount > 2 } }
+    val viewportCount by remember(listState) { derivedStateOf { listState.layoutInfo.visibleItemsInfo.size } }
     var atTail by remember(sessionId) { mutableStateOf(true) }
-    LaunchedEffect(nearTail) { atTail = nearTail }
+    val dragged by listState.interactionSource.collectIsDraggedAsState()
+    // Only the reader's finger stops the list from following; content that merely grew does not.
+    LaunchedEffect(listState, sessionId) {
+        snapshotFlow { listState.canScrollForward to dragged }.collect { (more, byHand) ->
+            if (!more) atTail = true else if (byHand) atTail = false
+        }
+    }
+    // A streaming reply grows inside its row and the keyboard shrinks the viewport; neither changes the row count.
+    LaunchedEffect(listState, sessionId) {
+        snapshotFlow { Triple(listState.layoutInfo.totalItemsCount, listState.layoutInfo.viewportEndOffset, listState.layoutInfo.visibleItemsInfo.lastOrNull()?.let { it.offset + it.size }) }
+            .collect { (count, _, _) ->
+                if (atTail && count > 0 && listState.canScrollForward && !listState.isScrollInProgress) listState.scrollToItem(count - 1, TAIL_OFFSET)
+            }
+    }
 
     var seenPrepend by remember(sessionId) { mutableStateOf(state.historyPrepend) }
     LaunchedEffect(state.transcript.size, state.historyPrepend, state.lastAlignedSeq, lazyItemCount, headerItemCount) {
@@ -162,10 +203,13 @@ fun TranscriptTimeline(
             val anchor = state.historyAnchorId
             if (anchor != null) {
                 val idx = timelineItems.indexOfFirst { (it as? TimelineItem.Row)?.item?.id == anchor }
-                if (idx >= 0) listState.scrollToItem(idx + headerItemCount)
+                if (idx >= 0) {
+                    atTail = false
+                    listState.scrollToItem(idx + headerItemCount)
+                }
             }
         } else if (atTail && lazyItemCount > 0) {
-            runCatching { listState.scrollToItem(lazyItemCount - 1) }
+            runCatching { listState.scrollToItem(lazyItemCount - 1, TAIL_OFFSET) }
         }
     }
 
@@ -180,7 +224,6 @@ fun TranscriptTimeline(
     }
 
     var automaticPages by remember(sessionId) { mutableStateOf(0) }
-    val viewportCount = layoutInfo.visibleItemsInfo.size
     LaunchedEffect(state.canLoadOlderHistory, state.loadingOlderHistory, state.historyPrepend, viewportCount) {
         if (EarlierHistory.shouldAutoLoad(state.canLoadOlderHistory, state.loadingOlderHistory, listState.canScrollBackward, automaticPages)) {
             automaticPages += 1
@@ -228,8 +271,7 @@ fun TranscriptTimeline(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
             ) {
                 item(key = "earlier-history", contentType = "earlier") {
                     EarlierHistoryHeader(
@@ -253,8 +295,10 @@ fun TranscriptTimeline(
                         )
                     }
                 } else {
-                    items(items = timelineItems, key = { it.key }) { entry ->
-                        when (entry) {
+                    items(items = timelineItems, key = { it.key }, contentType = { it::class }) { entry ->
+                        if (entry.key in hiddenKeys) return@items
+                        val edge = edges[entry.key]
+                        Box(modifier = Modifier.padding(top = if (edge != null && !edge.opens) 0.dp else 12.dp)) { when (entry) {
                             is TimelineItem.Row -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val inlineSurfaceKey = "$sessionId/${entry.item.callId}"
                                 TranscriptItemCard(
@@ -268,6 +312,7 @@ fun TranscriptTimeline(
                                     onOpenSession = onOpenSession,
                                     onOpenQuestions = onOpenQuestions,
                                     onForkFromRow = onForkFromRow,
+                                    edge = edge ?: RunEdge.SINGLE,
                                 )
                                 entry.thread?.let { thread ->
                                     SubagentThreadCard(
@@ -306,27 +351,33 @@ fun TranscriptTimeline(
                                 entry = entry,
                                 onRetry = { scope.launch { sessionStore.refreshTranscript() } },
                             )
-                        }
+                        } }
                     }
                 }
             }
-            if (!atTail && totalItems > 2) {
-                FilledTonalButton(
+            if (!atTail && hasRows) {
+                SmallFloatingActionButton(
                     onClick = {
                         atTail = true
                         scope.launch {
-                            if (lazyItemCount > 0) listState.animateScrollToItem(lazyItemCount - 1)
+                            if (lazyItemCount > 0) listState.animateScrollToItem(lazyItemCount - 1, TAIL_OFFSET)
                         }
                     },
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 10.dp),
+                    shape = CircleShape,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.primary,
                 ) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.session_latest))
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.session_latest))
                 }
             }
         }
     }
+}
+
+private fun isHiddenContext(entry: TimelineItem): Boolean {
+    val item = (entry as? TimelineItem.Row)?.item ?: return false
+    return item.card == null && item.task == null && item.jobNotice == null && InjectedContext.isInjected(item.text, item.sourceKind)
 }
 
 @Composable
@@ -431,6 +482,7 @@ fun TranscriptItemCard(
     onOpenSession: (String) -> Unit,
     onOpenQuestions: () -> Unit,
     onForkFromRow: (TranscriptItem) -> Unit,
+    edge: RunEdge = RunEdge.SINGLE,
 ) {
     val task = item.task
     val jobNotice = item.jobNotice
@@ -451,15 +503,17 @@ fun TranscriptItemCard(
                     state = state,
                     rawText = item.text,
                     onOpenQuestions = onOpenQuestions,
+                    edge = edge,
                 )
             }
         }
         else -> {
             val context = if (contextMode == ContextBlockMode.HIDDEN) null else InjectedContext.parse(item.text, item.sourceKind)
             when {
-                context != null -> ContextBlockCard(context = context, mode = contextMode)
+                context != null -> ContextBlockRow(context = context, mode = contextMode, edge = edge)
                 contextMode == ContextBlockMode.HIDDEN && InjectedContext.isInjected(item.text, item.sourceKind) -> Unit
-                item.kind == TranscriptItem.Kind.REASONING -> ReasoningCard(item = item)
+                item.kind == TranscriptItem.Kind.REASONING -> ReasoningRow(item = item, edge = edge)
+                isMachineNote(item) && item.attachmentList.isEmpty() && !OffloadedImages.hasImages(item.text) && item.delivery == null -> MachineNoteRow(item = item, edge = edge)
                 else -> ProseItemCard(
                     item = item,
                     sessionStore = sessionStore,
@@ -485,129 +539,112 @@ private fun ProseItemCard(
     onForkFromRow: (TranscriptItem) -> Unit,
 ) {
     val isPerson = item.kind == TranscriptItem.Kind.USER && item.author == TranscriptItem.Author.PERSON
-    val clipboard = LocalClipboardManager.current
-    var menuOpen by remember { mutableStateOf(false) }
-
-    val shape = RoundedCornerShape(if (isPerson) 18.dp else 14.dp)
-    val background = when {
-        isPerson -> MaterialTheme.colorScheme.primaryContainer
-        item.kind == TranscriptItem.Kind.NOTICE -> sessionWarningColor().copy(alpha = 0.10f)
-        else -> MaterialTheme.colorScheme.surface
+    val extraAttachments = remember(item.text, item.attachmentList) { OffloadedImages.attachmentsOutsideInline(item.text, item.attachmentList) }
+    val body: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (extraAttachments.isNotEmpty()) {
+                MessageAttachmentsRow(attachments = extraAttachments, sessionStore = sessionStore, state = state)
+            }
+            if (item.text.isNotBlank()) {
+                ProseSegments(
+                    body = item.text,
+                    markdown = item.kind == TranscriptItem.Kind.ASSISTANT,
+                    sessionStore = sessionStore,
+                    state = state,
+                    sessionId = sessionId,
+                )
+            }
+            if (item.delivery != null) DeliveryStatusRow(item = item, state = state, sessionStore = sessionStore)
+        }
     }
-
-    Row(modifier = Modifier.fillMaxWidth()) {
-        if (isPerson) Spacer(Modifier.weight(1f))
-        Surface(
-            modifier = if (isPerson) Modifier.fillMaxWidth(0.88f) else Modifier.fillMaxWidth(),
-            shape = shape,
-            color = background,
-            border = if (isPerson) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = if (compact) 8.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val roleText = when {
-                        isPerson -> stringResource(R.string.session_role_you)
-                        item.kind == TranscriptItem.Kind.ASSISTANT -> stringResource(R.string.session_role_agent)
-                        item.kind == TranscriptItem.Kind.USER -> authorDisplayLabel(item.author)
-                        item.kind == TranscriptItem.Kind.TOOL_CALL -> stringResource(R.string.session_role_tool_call)
-                        item.kind == TranscriptItem.Kind.TOOL_RESULT -> stringResource(R.string.session_role_tool_result)
-                        item.kind == TranscriptItem.Kind.NOTICE -> stringResource(R.string.session_role_notice)
-                        else -> item.kind.name.lowercase()
-                    }
+    val footer: @Composable () -> Unit = {
+        MessageFooter(item = item, waitsForTurn = waitsForTurn && item.delivery == null, showMenu = !compact, onForkFromRow = onForkFromRow)
+    }
+    when {
+        isPerson -> Column(modifier = Modifier.fillMaxWidth().padding(start = 44.dp), horizontalAlignment = Alignment.End) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 6.dp, bottomStart = 18.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) { body() }
+            }
+            footer()
+        }
+        // The reply is the page itself: no frame, so it reads as text and the folded work around it recedes.
+        item.kind == TranscriptItem.Kind.ASSISTANT -> Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            body()
+            footer()
+        }
+        else -> {
+            val isNotice = item.kind == TranscriptItem.Kind.NOTICE
+            val accent = when {
+                item.isError -> MaterialTheme.colorScheme.error
+                isNotice -> sessionWarningColor()
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = if (isNotice || item.isError) accent.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = roleText,
+                        text = if (isNotice) stringResource(R.string.session_role_notice) else authorDisplayLabel(item.author),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = when {
-                            item.isError -> MaterialTheme.colorScheme.error
-                            isPerson -> MaterialTheme.colorScheme.primary
-                            item.kind == TranscriptItem.Kind.NOTICE -> sessionWarningColor()
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        color = accent,
                     )
-                    if (item.streaming) {
-                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
-                    }
-                    if (item.header.isNotBlank() && !compact) {
-                        Text(
-                            text = item.header,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                    formatClock(item.time)?.let { stamp -> RowMetaText(stamp) }
-                    if (!compact) {
-                        Box {
-                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.session_message_actions), modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.session_copy_text)) },
-                                    onClick = {
-                                        menuOpen = false
-                                        clipboard.setText(AnnotatedString(item.text))
-                                    },
-                                )
-                                if (item.seq != null) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.session_fork_topic_thread_here)) },
-                                        onClick = {
-                                            menuOpen = false
-                                            onForkFromRow(item)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    body()
+                    footer()
                 }
+            }
+        }
+    }
+}
 
-                if (item.attachmentList.isNotEmpty()) {
-                    MessageAttachmentsRow(attachments = item.attachmentList, sessionStore = sessionStore, state = state)
+@Composable
+private fun MessageFooter(
+    item: TranscriptItem,
+    waitsForTurn: Boolean,
+    showMenu: Boolean,
+    onForkFromRow: (TranscriptItem) -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(modifier = Modifier.heightIn(min = 22.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (item.streaming) CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp)
+        if (item.text.isNotBlank() && showMenu) IconButton(onClick = { clipboard.setText(AnnotatedString(item.text)) }, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.Default.ContentCopy, contentDescription = stringResource(R.string.session_copy_text), modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        formatClock(item.time)?.let { RowMetaText(it) }
+        if (waitsForTurn) RowMetaText(stringResource(R.string.session_queued_after_turn))
+        if (showMenu) Box {
+            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Default.MoreHoriz, contentDescription = stringResource(R.string.session_message_actions), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                rowUsageText(item.usage, item.totalTokens, item.timing, item.step)?.let { usage ->
+                    Text(usage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 }
-
-                if (item.text.isNotBlank()) {
-                    val mono = item.kind == TranscriptItem.Kind.TOOL_CALL || item.kind == TranscriptItem.Kind.TOOL_RESULT
-                    if (mono) {
-                        SelectionContainer {
-                            Text(
-                                text = item.text,
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = if (item.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    } else {
-                        ProseSegments(
-                            body = item.text,
-                            markdown = item.kind == TranscriptItem.Kind.ASSISTANT,
-                            sessionStore = sessionStore,
-                            state = state,
-                            sessionId = sessionId,
-                        )
-                    }
-                }
-
-                val usageText = rowUsageText(item.usage, item.totalTokens, item.timing, item.step)
-                if (usageText != null && !isPerson) {
-                    RowMetaText(usageText)
-                }
-
-                if (item.delivery != null) {
-                    DeliveryStatusRow(item = item, state = state, sessionStore = sessionStore)
-                } else if (waitsForTurn) {
-                    Text(
-                        text = stringResource(R.string.session_queued_after_turn),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.session_copy_text)) },
+                    onClick = {
+                        menuOpen = false
+                        clipboard.setText(AnnotatedString(item.text))
+                    },
+                )
+                if (item.seq != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.session_fork_topic_thread_here)) },
+                        onClick = {
+                            menuOpen = false
+                            onForkFromRow(item)
+                        },
                     )
                 }
             }
         }
-        if (!isPerson) Spacer(Modifier.width(0.dp))
     }
 }
 
@@ -659,7 +696,7 @@ private fun ProseSegments(
         segments.forEach { segment ->
             when (segment) {
                 is MessageSegment.Text -> if (markdown) MarkdownText(markdown = segment.value) else SelectionContainer {
-                    Text(segment.value, style = MaterialTheme.typography.bodyMedium)
+                    Text(segment.value, style = proseTextStyle())
                 }
                 is MessageSegment.Image -> OffloadedImageCard(image = segment.image, sessionStore = sessionStore, state = state, sessionId = sessionId)
             }
@@ -684,8 +721,70 @@ private fun OffloadedImageCard(image: OffloadedImage, sessionStore: SessionStore
     }
 }
 
+/** One line of agent work. Neighbouring lines share a block: only the ends of a run are rounded. */
 @Composable
-private fun ReasoningCard(item: TranscriptItem) {
+private fun ProcessRow(
+    edge: RunEdge,
+    icon: ImageVector,
+    title: String,
+    expanded: Boolean,
+    onToggle: (() -> Unit)?,
+    detail: String? = null,
+    toggleDescription: String? = null,
+    titleColor: Color = MaterialTheme.colorScheme.onSurface,
+    trailing: @Composable () -> Unit = {},
+    content: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    val top = if (edge.opens) 14.dp else 0.dp
+    val bottom = if (edge.closes) 14.dp else 0.dp
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(topStart = top, topEnd = top, bottomEnd = bottom, bottomStart = bottom),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column {
+            if (!edge.opens) HorizontalDivider(modifier = Modifier.padding(start = 38.dp), thickness = 0.5.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .then(if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier)
+                    .heightIn(min = 42.dp).padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (detail.isNullOrBlank()) Modifier.weight(1f) else Modifier.widthIn(max = 150.dp),
+                )
+                if (!detail.isNullOrBlank()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(start = 8.dp),
+                    )
+                }
+                trailing()
+                if (onToggle != null) FoldChevron(open = expanded, contentDescription = toggleDescription, modifier = Modifier.padding(start = 4.dp))
+            }
+            if (content != null) {
+                Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+            }
+        }
+    }
+}
+
+private fun firstLine(text: String): String =
+    text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty().replace("**", "").take(160)
+
+@Composable
+private fun ReasoningRow(item: TranscriptItem, edge: RunEdge) {
     var expandedByHand by remember(item.id) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(item.streaming) { if (!item.streaming) expandedByHand = null }
     val expanded = item.isExpanded(expandedByHand)
@@ -695,78 +794,66 @@ private fun ReasoningCard(item: TranscriptItem) {
         if (expanded && item.isLiveThought) scrollState.animateScrollTo(Int.MAX_VALUE)
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable { expandedByHand = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(stringResource(R.string.session_reasoning_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (item.streaming) {
-                    Spacer(Modifier.width(8.dp))
-                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
-                }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = { expandedByHand = !expanded }, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
-                        contentDescription = if (expanded) stringResource(R.string.session_hide_reasoning) else stringResource(R.string.session_show_reasoning),
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            if (expanded && item.text.isNotEmpty()) {
+    ProcessRow(
+        edge = edge,
+        icon = Icons.Outlined.Psychology,
+        title = stringResource(R.string.session_reasoning_label),
+        titleColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        detail = if (expanded) null else remember(item.text) { firstLine(item.text) },
+        expanded = expanded,
+        onToggle = { expandedByHand = !expanded },
+        toggleDescription = if (expanded) stringResource(R.string.session_hide_reasoning) else stringResource(R.string.session_show_reasoning),
+        trailing = { if (item.streaming) CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp) },
+        content = if (expanded && item.text.isNotEmpty()) {
+            {
                 SelectionContainer {
                     Text(
                         text = item.text,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = if (item.isLiveThought) Modifier.heightIn(max = 220.dp).verticalScroll(scrollState) else Modifier,
                     )
                 }
             }
-        }
-    }
+        } else null,
+    )
+}
+
+/** Host reminders, state anchors and raw tool relays: nobody said them, so they stay folded behind one line. */
+@Composable
+private fun MachineNoteRow(item: TranscriptItem, edge: RunEdge) {
+    var expanded by remember(item.id) { mutableStateOf(false) }
+    ProcessRow(
+        edge = edge,
+        icon = if (item.isError) Icons.Default.Warning else Icons.Outlined.Info,
+        title = item.toolName.ifBlank { authorDisplayLabel(item.author) },
+        titleColor = if (item.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        detail = if (expanded) null else remember(item.text) { firstLine(item.text) },
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+        content = if (expanded) {
+            { SelectionContainer { Text(item.text, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+        } else null,
+    )
 }
 
 @Composable
-private fun ContextBlockCard(context: InjectedContext, mode: ContextBlockMode) {
+private fun ContextBlockRow(context: InjectedContext, mode: ContextBlockMode, edge: RunEdge) {
     if (!mode.drawsSurface) return
     var expanded by remember(context.title, context.body.hashCode()) { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = if (mode.allowsBody) Modifier.fillMaxWidth().clickable { expanded = !expanded } else Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Default.List, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(8.dp))
-                Text(context.title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                if (mode.showsChevron) FoldChevron(open = expanded, contentDescription = null)
-            }
-            context.skill?.description?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            val secondary = mode.secondaryLine(context)
-            if (secondary != null && (!expanded || !mode.allowsBody)) {
-                Text(secondary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            if (expanded && mode.allowsBody) {
-                SelectionContainer {
-                    Text(context.body, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
+    val open = expanded && mode.allowsBody
+    ProcessRow(
+        edge = edge,
+        icon = Icons.AutoMirrored.Filled.List,
+        title = context.title,
+        titleColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        detail = if (open) null else context.skill?.description?.takeIf { it.isNotBlank() } ?: mode.secondaryLine(context),
+        expanded = open,
+        onToggle = if (mode.allowsBody) ({ expanded = !expanded }) else null,
+        content = if (open) {
+            { SelectionContainer { Text(context.body, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+        } else null,
+    )
 }
 
 @Composable
@@ -778,6 +865,7 @@ fun ToolCardView(
     state: SessionState,
     rawText: String,
     onOpenQuestions: () -> Unit,
+    edge: RunEdge = RunEdge.SINGLE,
 ) {
     var expanded by remember(callId, card.name) { mutableStateOf(false) }
     val imagePaths = remember(card.blocks) {
@@ -797,92 +885,72 @@ fun ToolCardView(
     val hiddenForCall = hiddenForSession.filter { it.callID == callId }
     val reopenCount = if (hiddenForCall.isNotEmpty()) hiddenForCall.size else hiddenForSession.size
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
-            color = if (card.status == ToolCard.Status.FAILED) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-        ),
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(toolKindIcon(card.kind), contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = card.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (card.status == ToolCard.Status.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                )
-                if (card.summary.isNotBlank()) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = card.summary,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-                card.notes.take(2).forEach { note ->
-                    Spacer(Modifier.width(4.dp))
-                    Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                }
-                Spacer(Modifier.width(4.dp))
-                when (card.status) {
-                    ToolCard.Status.RUNNING -> CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp)
-                    ToolCard.Status.FAILED -> Icon(Icons.Default.Warning, contentDescription = stringResource(R.string.session_status_failed_cd), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                    ToolCard.Status.OK -> Icon(Icons.Default.Check, contentDescription = stringResource(R.string.session_status_finished_cd), tint = sessionOkColor(), modifier = Modifier.size(15.dp))
-                }
-                Spacer(Modifier.width(4.dp))
-                FoldChevron(open = expanded, contentDescription = if (expanded) stringResource(R.string.session_collapse_tool_call) else stringResource(R.string.session_expand_tool_call))
+    val failed = card.status == ToolCard.Status.FAILED
+    val brokenImages = imagePaths.filter { state.toolImagePresentation(it).sentence != null }
+    val offersQuestions = card.name == "ask_user_question" && hiddenForSession.isNotEmpty() && (card.status == ToolCard.Status.RUNNING || hiddenForCall.isNotEmpty())
+    val hasContent = expanded || summaryBlocks.isNotEmpty() || brokenImages.isNotEmpty() || offersQuestions
+
+    ProcessRow(
+        edge = edge,
+        icon = toolKindIcon(card.kind),
+        title = if (card.title == card.kind.label) toolKindLabel(card.kind) else card.title,
+        titleColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+        detail = card.summary,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+        toggleDescription = if (expanded) stringResource(R.string.session_collapse_tool_call) else stringResource(R.string.session_expand_tool_call),
+        trailing = {
+            card.notes.take(if (expanded) 2 else 1).forEach { note ->
+                RowMetaText(note, modifier = Modifier.padding(start = 6.dp).widthIn(max = 88.dp))
             }
-
-            summaryBlocks.forEach { block -> ToolBlockContent(block = block, expanded = expanded, sessionId = sessionId, sessionStore = sessionStore, state = state) }
-
-            if (expanded) {
-                foldedBlocks.forEach { block -> ToolBlockContent(block = block, expanded = true, sessionId = sessionId, sessionStore = sessionStore, state = state) }
-                if (foldedBlocks.isEmpty() && summaryBlocks.isEmpty() && rawText.isNotBlank()) {
-                    SelectionContainer {
-                        Text(rawText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+            Spacer(Modifier.width(6.dp))
+            when (card.status) {
+                ToolCard.Status.RUNNING -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp)
+                ToolCard.Status.FAILED -> Icon(Icons.Default.Warning, contentDescription = stringResource(R.string.session_status_failed_cd), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
+                ToolCard.Status.OK -> Icon(Icons.Default.Check, contentDescription = stringResource(R.string.session_status_finished_cd), tint = sessionOkColor().copy(alpha = 0.75f), modifier = Modifier.size(14.dp))
+            }
+        },
+        content = if (!hasContent) null else {
+            {
+                if (expanded && card.summary.isNotBlank()) {
+                    SelectionContainer { Text(card.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                summaryBlocks.forEach { block -> ToolBlockContent(block = block, expanded = expanded, sessionId = sessionId, sessionStore = sessionStore, state = state) }
+                if (expanded) {
+                    foldedBlocks.forEach { block -> ToolBlockContent(block = block, expanded = true, sessionId = sessionId, sessionStore = sessionStore, state = state) }
+                    if (foldedBlocks.isEmpty() && summaryBlocks.isEmpty() && rawText.isNotBlank()) {
+                        SelectionContainer {
+                            Text(rawText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+                        }
+                    }
+                }
+                for (path in brokenImages) {
+                    val presentation = state.toolImagePresentation(path)
+                    val sentence = presentation.sentence ?: continue
+                    if (presentation is ToolImagePresentation.Failed) {
+                        SessionBanner(
+                            text = sentence,
+                            isError = true,
+                            actionLabel = stringResource(R.string.session_try_again),
+                            onAction = { sessionStore.retryToolImage(path, sessionId) },
+                        )
+                    } else if (!expanded) {
+                        Text(sentence, style = MaterialTheme.typography.labelSmall, color = sessionWarningColor())
+                    }
+                }
+                if (offersQuestions) {
+                    OutlinedButton(
+                        onClick = {
+                            sessionStore.reopenHiddenQuestions(sessionId, callId)
+                            onOpenQuestions()
+                        },
+                    ) {
+                        Text(if (reopenCount == 1) stringResource(R.string.session_open_the_question) else stringResource(R.string.session_open_hidden_questions_count, reopenCount))
                     }
                 }
             }
-
-            for (path in imagePaths) {
-                val presentation = state.toolImagePresentation(path)
-                val sentence = presentation.sentence
-                if (sentence != null && presentation is ToolImagePresentation.Failed) {
-                    SessionBanner(
-                        text = sentence,
-                        isError = true,
-                        actionLabel = stringResource(R.string.session_try_again),
-                        onAction = { sessionStore.retryToolImage(path, sessionId) },
-                    )
-                } else if (sentence != null && !expanded) {
-                    Text(sentence, style = MaterialTheme.typography.labelSmall, color = sessionWarningColor())
-                }
-            }
-
-            if (card.name == "ask_user_question" && hiddenForSession.isNotEmpty() && (card.status == ToolCard.Status.RUNNING || hiddenForCall.isNotEmpty())) {
-                OutlinedButton(
-                    onClick = {
-                        sessionStore.reopenHiddenQuestions(sessionId, callId)
-                        onOpenQuestions()
-                    },
-                ) {
-                    Text(if (reopenCount == 1) stringResource(R.string.session_open_the_question) else stringResource(R.string.session_open_hidden_questions_count, reopenCount))
-                }
-            }
-        }
-    }
+        },
+    )
 }
 
 @Composable
@@ -895,128 +963,72 @@ private fun ToolBlockContent(
 ) {
     when (block) {
         is ToolBlock.Text -> if (block.text.isNotBlank()) SelectionContainer {
-            Text(
-                text = block.text,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                maxLines = if (expanded) Int.MAX_VALUE else 4,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(text = block.text, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp), maxLines = if (expanded) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis)
         }
-        is ToolBlock.Code -> CodeBlockView(block)
-        is ToolBlock.Diff -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            block.hunks.forEach { hunk -> DiffHunkView(hunk = hunk, expanded = expanded) }
+        is ToolBlock.Code -> CodeWell(code = block.text, language = block.language, numbered = block.lines, terminal = block.language == null && block.lines == null)
+        is ToolBlock.Diff -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            block.hunks.forEach { hunk ->
+                val rows = remember(hunk.oldText, hunk.newText) { unifiedDiff(hunk.oldText, hunk.newText) }
+                val additions = rows.count { it.kind == DiffLineKind.ADDED }
+                val removals = rows.count { it.kind == DiffLineKind.REMOVED }
+                UnifiedDiffPanel(rows = rows, title = shortPath(hunk.path), additions = additions, removals = removals)
+            }
         }
-        is ToolBlock.Items -> Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            block.title?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold) }
-            block.items.forEach { item -> Text(item, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)) }
+        is ToolBlock.Items -> Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                block.title?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold) }
+                block.items.forEach { item ->
+                    val boxed = item.startsWith("[x] ") || item.startsWith("[ ] ")
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Top) {
+                        if (boxed) {
+                            val checked = item.startsWith("[x] ")
+                            Icon(if (checked) Icons.Default.Check else Icons.Default.Close, contentDescription = null, tint = if (checked) sessionOkColor() else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(14.dp))
+                        }
+                        SelectionContainer(modifier = Modifier.weight(1f)) { Text(if (boxed) item.drop(4) else item, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp)) }
+                    }
+                }
+            }
         }
         is ToolBlock.Links -> LinkBlockView(block)
-        is ToolBlock.Matches -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        is ToolBlock.Matches -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             block.groups.forEach { group ->
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(shortPath(group.path), style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     group.matches.forEach { match ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(match.lineNumber?.toString().orEmpty(), style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(36.dp))
-                            Text(match.text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.weight(1f))
+                        Surface(shape = RoundedCornerShape(5.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
+                                Text(match.lineNumber?.toString().orEmpty(), style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(32.dp).padding(top = 2.dp))
+                                SelectionContainer(modifier = Modifier.weight(1f)) { Text(match.text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 19.sp)) }
+                            }
                         }
                     }
                 }
             }
         }
-        is ToolBlock.KeyValues -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        is ToolBlock.KeyValues -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             block.items.forEach { kv ->
-                Column {
-                    Text(kv.key, style = MaterialTheme.typography.labelMedium)
-                    Text(kv.value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(kv.key, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SelectionContainer { Text(kv.value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium) }
                 }
             }
         }
         is ToolBlock.Image -> ToolImageBlock(ref = block.image, sessionId = sessionId, sessionStore = sessionStore, state = state)
-        is ToolBlock.Calls -> Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            block.calls.forEach { call ->
-                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(toolKindIcon(call.kind), contentDescription = null, modifier = Modifier.size(14.dp).padding(top = 1.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(call.kind.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        is ToolBlock.Calls -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val shown = if (expanded) block.calls else block.calls.take(COLLAPSED_CALLS)
+            shown.forEach { call ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(toolKindIcon(call.kind), contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(toolKindLabel(call.kind), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (call.detail != call.kind.label) {
-                        Text(
-                            text = call.detail,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            maxLines = if (expanded) Int.MAX_VALUE else 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Text(text = call.detail, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     }
                 }
             }
+            if (block.calls.size > shown.size) RowMetaText(stringResource(R.string.session_more_calls, block.calls.size - shown.size))
         }
     }
 }
-
-@Composable
-private fun CodeBlockView(block: ToolBlock.Code) {
-    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)) {
-        Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-            block.language?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp))
-            }
-            val horizontal = rememberScrollState()
-            Column(modifier = Modifier.horizontalScroll(horizontal)) {
-                if (block.lines != null) {
-                    block.lines.forEach { line ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                text = line.number.toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(34.dp),
-                            )
-                            Text(line.text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
-                        }
-                    }
-                } else {
-                    Text(block.text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DiffHunkView(hunk: DiffHunk, expanded: Boolean) {
-    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)) {
-        Column(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(shortPath(hunk.path), style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            DiffLinesView(text = hunk.oldText, prefix = "- ", color = MaterialTheme.colorScheme.error, background = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f), expanded = expanded)
-            DiffLinesView(text = hunk.newText, prefix = "+ ", color = sessionOkColor(), background = sessionOkColor().copy(alpha = 0.12f), expanded = expanded)
-        }
-    }
-}
-
-@Composable
-private fun DiffLinesView(text: String?, prefix: String, color: androidx.compose.ui.graphics.Color, background: androidx.compose.ui.graphics.Color, expanded: Boolean) {
-    if (text.isNullOrEmpty()) return
-    val lines = remember(text) { text.split('\n') }
-    val shown = if (expanded) lines else lines.take(8)
-    SelectionContainer {
-        Column(modifier = Modifier.fillMaxWidth().background(background, RoundedCornerShape(6.dp)).padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            shown.chunked(40).forEach { chunk ->
-                val rendered = buildAnnotatedString {
-                    chunk.forEachIndexed { index, line ->
-                        if (index > 0) append('\n')
-                        withStyle(SpanStyle(color = color)) { append(prefix) }
-                        append(line)
-                    }
-                }
-                Text(rendered, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
-            }
-            if (!expanded && lines.size > shown.size) {
-                Text(stringResource(R.string.session_more_lines_hidden, lines.size - shown.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
 @Composable
 private fun LinkBlockView(block: ToolBlock.Links) {
     val uriHandler = LocalUriHandler.current
@@ -1135,7 +1147,7 @@ private fun MessageAttachmentTile(attachment: MessageAttachment, sessionStore: S
                 verticalArrangement = Arrangement.Center,
             ) {
                 Icon(
-                    imageVector = if (failed) Icons.Default.Warning else Icons.Default.OpenInNew,
+                    imageVector = if (failed) Icons.Default.Warning else Icons.AutoMirrored.Filled.OpenInNew,
                     contentDescription = null,
                     tint = if (failed) sessionWarningColor() else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
@@ -1236,6 +1248,9 @@ private fun SubagentThreadCard(
                         RowMetaText(summary)
                     }
                 }
+                IconButton(onClick = { onOpenSession(thread.childId) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.session_open_session), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                }
                 FoldChevron(open = isExpanded, contentDescription = if (isExpanded) stringResource(R.string.session_close_subagent_run) else stringResource(R.string.session_open_subagent_run))
             }
             if (!notice.isNullOrBlank()) {
@@ -1244,7 +1259,11 @@ private fun SubagentThreadCard(
             if (isExpanded) {
                 HorizontalDivider()
                 when {
-                    thread.isLoaded -> thread.process.forEach { child ->
+                    thread.isLoaded -> {
+                        val rows = remember(thread.process) { thread.process.map { TimelineItem.Row(it) }.let { it.zip(runEdges(it)) } }
+                        Column { rows.forEach { (row, edge) ->
+                        val child = row.item
+                        if (edge == null || edge.opens) Spacer(Modifier.height(8.dp))
                         TranscriptItemCard(
                             item = child,
                             sessionStore = sessionStore,
@@ -1256,7 +1275,9 @@ private fun SubagentThreadCard(
                             onOpenSession = onOpenSession,
                             onOpenQuestions = onOpenQuestions,
                             onForkFromRow = onForkFromRow,
+                            edge = edge ?: RunEdge.SINGLE,
                         )
+                        } }
                     }
                     thread.replies.isEmpty() -> {
                         if (thread.state == SubagentThread.State.RUNNING) BusyInline(stringResource(R.string.session_subagent_is_running)) else Text(stringResource(R.string.session_nothing_from_agent_yet), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1271,13 +1292,6 @@ private fun SubagentThreadCard(
                             MarkdownText(markdown = row.text)
                         }
                     }
-                }
-            }
-            Row {
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { onOpenSession(thread.childId) }) {
-                    Text(stringResource(R.string.session_open_session))
-                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp).padding(start = 2.dp))
                 }
             }
         }
@@ -1358,7 +1372,7 @@ private fun TopicThreadHeadCard(placement: TopicThreadPlacement, onOpen: () -> U
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     RowMetaText(stringResource(R.string.session_topic_threads_label))
                     RowMetaText(stringResource(R.string.session_on_this_phone))
-                    formatRelativeTime(thread.createdAt)?.let { RowMetaText(it) }
+                    relativeTimeText(thread.createdAt)?.let { RowMetaText(it) }
                 }
                 if (placement.anchorMissing) {
                     Text(
@@ -1368,9 +1382,9 @@ private fun TopicThreadHeadCard(placement: TopicThreadPlacement, onOpen: () -> U
                     )
                 }
             }
-            Icon(Icons.Default.OpenInNew, contentDescription = stringResource(R.string.session_open_topic_thread_session), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.session_open_topic_thread_session), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
-private fun shortPath(path: String): String = path.split('/').filter { it.isNotEmpty() }.takeLast(2).joinToString("/").ifEmpty { path }
+private fun shortPath(path: String): String = pathSegments(path).takeLast(2).joinToString("/").ifEmpty { path }

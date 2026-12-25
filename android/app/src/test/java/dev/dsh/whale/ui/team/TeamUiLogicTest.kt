@@ -40,7 +40,7 @@ class TeamUiLogicTest {
         assertEquals("@alice ", first.text)
         assertEquals(7, first.cursor)
         val mid = TeamUiLogic.insertMention("hello world", 5, 5, "@bob")
-        assertEquals("hello @bob  world", mid.text)
+        assertEquals("hello @bob world", mid.text)
         assertEquals(11, mid.cursor)
         val replaced = TeamUiLogic.insertMention("ping @old now", 5, 9, "new")
         assertEquals("ping @new now", replaced.text)

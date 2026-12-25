@@ -562,7 +562,12 @@ object ToolImageBook {
     const val DEFAULT_BYTE_LIMIT = 24 * 1024 * 1024
     const val DEFAULT_COUNT_LIMIT = 32
 
-    fun isRequestable(path: String): Boolean = path.startsWith("/")
+    fun isRequestable(path: String): Boolean {
+        if (path.startsWith("/")) return true
+        // The host runs on Windows too. read_image reports drive and UNC paths in the host's spelling.
+        if (path.startsWith("\\\\") && path.length > 2) return true
+        return path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '\\' || path[2] == '/')
+    }
 
     fun enqueue(state: ToolImageState, path: String): ToolImageMove {
         if (!isRequestable(path) || state.hostRefusedMethod) return ToolImageMove(state, emptyList())

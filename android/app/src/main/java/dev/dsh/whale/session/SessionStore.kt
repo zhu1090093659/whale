@@ -134,8 +134,8 @@ class SessionStore(
     private val nowMillis: () -> Long = { System.currentTimeMillis() },
     baselineRetryDelaysMillis: List<Long> = listOf(400L, 1200L),
     streamBatching: Boolean = true,
-    outboxTransientBackoffMillis: Long = 2_000L,
-    ownsBridgeLifecycle: Boolean = false,
+    private val outboxTransientBackoffMillis: Long = 2_000L,
+    private val ownsBridgeLifecycle: Boolean = false,
 ) {
     constructor(
         client: BridgeClient,
@@ -1314,7 +1314,7 @@ class SessionStore(
 
     fun attachmentBytes(attachmentId: String): ByteArray? = _state.value.attachmentBytes(attachmentId)
 
-    suspend fun loadAttachment(attachment: MessageAttachment): ByteArray? = loadAttachmentById(attachment.attachmentId)
+    suspend fun loadAttachment(attachment: MessageAttachment): ByteArray? = loadAttachmentById(attachment.attachmentId, false)
 
     suspend fun loadAttachment(attachmentId: String): ByteArray? = loadAttachmentById(attachmentId, false)
 
@@ -1790,8 +1790,9 @@ class SessionStore(
                 log.write("DEEP", "new link seeds UI create form from pendingDeepLink; no session created")
             }
             is DeepLink.Answer -> {
-                _state.update { it.copy(focusedQuestionKey = link.key) }
                 openSession(link.sessionId)
+                // openSession resets transient focus; restore it after opening an answer link.
+                _state.update { it.copy(focusedQuestionKey = link.key) }
                 cards.refreshPendingQuestions("deep-link")
             }
             is DeepLink.Send -> _state.update { it.copy(pendingShareDraftId = link.draft) }

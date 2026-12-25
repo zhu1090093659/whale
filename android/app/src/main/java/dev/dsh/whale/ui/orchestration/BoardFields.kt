@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -122,10 +123,10 @@ internal fun PermissionSelectField(
     var showPicker by remember { mutableStateOf(false) }
     val boardDefaultLabel = stringResource(R.string.orch_board_default)
     val currentLabel = if (current.isNullOrEmpty()) {
-        sessionDefault?.let { stringResource(R.string.orch_board_default_with_value, BoardRules.permissionName(it)) }
+        sessionDefault?.let { stringResource(R.string.orch_board_default_with_value, boardPermissionLabel(it)) }
             ?: boardDefaultLabel
     } else {
-        BoardRules.permissionName(current)
+        boardPermissionLabel(current)
     }
     val capReason = choices.firstOrNull { it.id == current && !it.isSelectable }?.reason
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -138,7 +139,7 @@ internal fun PermissionSelectField(
         )
         if (current.isNullOrEmpty() && !sessionDefault.isNullOrBlank()) {
             Text(
-                text = stringResource(R.string.orch_permission_follows_session_default, BoardRules.permissionName(sessionDefault)),
+                text = stringResource(R.string.orch_permission_follows_session_default, boardPermissionLabel(sessionDefault)),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -146,7 +147,7 @@ internal fun PermissionSelectField(
     }
     if (showPicker) {
         val defaultSubtitle = sessionDefault?.let {
-            stringResource(R.string.orch_session_default_is, BoardRules.permissionName(it), it)
+            stringResource(R.string.orch_session_default_is, boardPermissionLabel(it), it)
         } ?: stringResource(R.string.orch_uses_session_default_permission)
         val options = ArrayList<UiPickerOption>()
         options.add(
@@ -175,7 +176,7 @@ internal fun PermissionSelectField(
             onDismiss = { showPicker = false },
             onPick = { picked -> onPick(picked.takeIf { it.isNotEmpty() }) },
             footer = sessionDefault?.let {
-                stringResource(R.string.orch_permission_footer_with_default, BoardRules.permissionName(it), it)
+                stringResource(R.string.orch_permission_footer_with_default, boardPermissionLabel(it), it)
             } ?: stringResource(R.string.orch_permission_footer_no_default),
         )
     }
@@ -283,7 +284,7 @@ internal fun EffortSelectField(
     modifier: Modifier = Modifier,
 ) {
     var showPicker by remember { mutableStateOf(false) }
-    val pair = BoardRules.resolveCatalogPair(boardState.catalog, qualifiedModel)
+    val pair = qualifiedModel?.let { BoardRules.resolveCatalogPair(boardState.catalog, it) }
     val options: List<BoardEffortOption> = pair?.let { boardState.effortOptions(it.first, it.second) }.orEmpty()
     val hasModel = !qualifiedModel.isNullOrBlank() && pair != null
     val effortTitle = currentEffort?.takeIf { it.isNotEmpty() }?.let { id ->
@@ -472,11 +473,11 @@ internal fun ScheduleSummaryBlock(
                 ScheduleStateKind.OFF, ScheduleStateKind.ENDED, ScheduleStateKind.EXHAUSTED -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             StatusPill(
-                label = scheduleStateText(schedule),
+                label = boardScheduleStateText(schedule),
                 color = stateColor,
             )
             Text(
-                text = BoardCronExpression.summaryText(schedule),
+                text = boardScheduleSummaryText(schedule),
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
@@ -484,7 +485,7 @@ internal fun ScheduleSummaryBlock(
         schedule.plannedAt?.let { planned ->
             KeyValueRow(stringResource(R.string.orch_next_run), formatBoardStamp(planned) ?: stringResource(R.string.orch_unknown))
         }
-        KeyValueRow(stringResource(R.string.orch_runs_budget_label), scheduleBudgetText(schedule))
+        KeyValueRow(stringResource(R.string.orch_runs_budget_label), boardScheduleBudgetText(schedule))
         if (!hostTimeZone.isNullOrBlank()) {
             KeyValueRow(stringResource(R.string.orch_host_zone), hostTimeZone, monospaceValue = true)
         }

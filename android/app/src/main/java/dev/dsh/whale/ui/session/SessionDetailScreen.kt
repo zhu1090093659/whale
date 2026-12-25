@@ -9,13 +9,25 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,9 +42,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,7 +49,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -204,7 +212,7 @@ internal fun SessionDetailPane(
     val runWord = state.sessionRun().word(sessionId)
     val isPinned = state.workspaces?.pinnedSessionIDs?.contains(sessionId) == true
 
-    Column(modifier = modifier.fillMaxSize().imePadding()) {
+    Column(modifier = modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
         TopAppBar(
             navigationIcon = {
                 if (onBack != null) {
@@ -510,50 +518,57 @@ internal fun SessionDetailPane(
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 2.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
-                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedTextField(
+                Column(modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 6.dp)) {
+                    BasicTextField(
                         value = draft,
                         onValueChange = onDraftChange,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         enabled = !sending,
-                        minLines = 1,
                         maxLines = 5,
-                        placeholder = { Text(stringResource(R.string.session_message_placeholder)) },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { field ->
+                            if (draft.isEmpty()) {
+                                Text(stringResource(R.string.session_message_placeholder), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            field()
+                        },
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        IconButton(
+                            onClick = {
+                                if (!ComposerControlRules.attachmentsEnabled(state, sending)) {
+                                    sessionStore.reportComposerFailure(context.getString(R.string.session_attachments_wait_turn_end))
+                                } else {
+                                    pickImagesLauncher.launch("image/*")
+                                }
+                            },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.session_attach_images), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         Row(
                             modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            IconButton(
-                                onClick = {
-                                    if (!ComposerControlRules.attachmentsEnabled(state, sending)) {
-                                        sessionStore.reportComposerFailure(context.getString(R.string.session_attachments_wait_turn_end))
-                                    } else {
-                                        pickImagesLauncher.launch("image/*")
-                                    }
-                                },
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.session_attach_images))
-                            }
-                            AssistChip(
+                            ComposerChip(
+                                label = ComposerControlRules.permissionChipLabel(state) ?: stringResource(R.string.session_permission_chip),
                                 onClick = { activeSheet = DetailSheet.PERMISSION },
-                                label = { Text(ComposerControlRules.permissionChipLabel(state), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             )
-                            AssistChip(
+                            ComposerChip(
+                                label = ComposerControlRules.modelChipLabel(state) ?: stringResource(R.string.session_model_title),
                                 onClick = { activeSheet = DetailSheet.MODEL },
-                                label = { Text(ComposerControlRules.modelChipLabel(state), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             )
                         }
                         if (state.turnRunning) {
-                            Button(
+                            FilledTonalIconButton(
                                 onClick = {
-                                    if (interrupting) return@Button
+                                    if (interrupting) return@FilledTonalIconButton
                                     interrupting = true
                                     scope.launch {
                                         val ok = sessionStore.interrupt()
@@ -562,22 +577,25 @@ internal fun SessionDetailPane(
                                     }
                                 },
                                 enabled = !interrupting,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
+                                modifier = Modifier.size(40.dp),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.error,
                                 ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            ) { Text(if (interrupting) "…" else stringResource(R.string.session_stop)) }
-                            Spacer(Modifier.width(4.dp))
+                            ) { Icon(Icons.Default.Stop, contentDescription = stringResource(R.string.session_stop), modifier = Modifier.size(20.dp)) }
                         }
                         val hasAttachments = state.pendingAttachments.isNotEmpty()
-                        val canSend = ComposerControlRules.canSend(state, sessionId, draft, hasAttachments, sending)
-                        Button(
+                        val sendLabel = if (sending) stringResource(R.string.session_sending) else if (state.turnRunning) stringResource(R.string.session_queue) else stringResource(R.string.session_send)
+                        FilledIconButton(
                             onClick = { sendCurrentDraft() },
-                            enabled = canSend,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            enabled = ComposerControlRules.canSend(state, sessionId, draft, hasAttachments, sending),
+                            modifier = Modifier.size(40.dp).semantics { contentDescription = sendLabel },
                         ) {
-                            Text(if (sending) stringResource(R.string.session_sending) else if (state.turnRunning) stringResource(R.string.session_queue) else stringResource(R.string.session_send))
+                            if (sending) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(if (state.turnRunning) Icons.Default.Schedule else Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                 }
@@ -591,10 +609,12 @@ internal fun SessionDetailPane(
                 color = androidx.compose.ui.graphics.Color.Transparent,
             ) {
                 Text(
-                    text = usageLineText(totals),
+                    text = usageLineText(totals, usageWords()),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
@@ -663,6 +683,16 @@ internal fun SessionDetailPane(
             onArchived = { if (onBack != null) onBack() else sessionStore.closeSelectedSession() },
             onDismiss = { showArchive = false },
         )
+    }
+}
+
+@Composable
+private fun ComposerChip(label: String, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
+        Row(modifier = Modifier.heightIn(min = 32.dp).padding(start = 12.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
     }
 }
 

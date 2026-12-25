@@ -14,7 +14,7 @@ import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-data class BridgeFailure(val code: String, val message: String) : Exception("$code: $message") {
+data class BridgeFailure(val code: String, override val message: String) : Exception("$code: $message") {
     val requiresRepairing: Boolean
         get() = code in setOf(
             ProtocolV1.Code.UNPAIRED, ProtocolV1.Code.TOKEN_INVALID,

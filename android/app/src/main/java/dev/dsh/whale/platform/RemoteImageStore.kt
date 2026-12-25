@@ -6,6 +6,7 @@ import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.core.obj
 import dev.dsh.whale.core.string
+import dev.dsh.whale.session.model.ToolImageBook
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -43,7 +44,7 @@ class RemoteImageStore(private val client: BridgeClient, scope: CoroutineScope) 
     }
 
     suspend fun path(sessionId: String, path: String): RemoteImage? = semaphore.withPermit {
-        if (!path.startsWith("/") || !client.hostCapabilities.value.contains(ProtocolV1.Capability.ATTACHMENT_PATH)) return@withPermit null
+        if (!ToolImageBook.isRequestable(path) || !client.hostCapabilities.value.contains(ProtocolV1.Capability.ATTACHMENT_PATH)) return@withPermit null
         val key = "path:$sessionId:$path"
         cached(key)?.let { return@withPermit it }
         val answer = client.request(ProtocolV1.Method.SESSION_ATTACHMENT_PATH, buildJsonObject {

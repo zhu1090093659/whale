@@ -930,6 +930,7 @@ class SessionStoreSyncTest {
                     fired = true
                     assertEquals(1, snapshot.size) // stale snapshot has only M1
                     storeRef?.let { s ->
+                        s.openSession("s1")
                         assertTrue(s.send("typed during disk read"))
                     }
                 }

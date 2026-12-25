@@ -154,8 +154,9 @@ class HostLedger(
         val index = rows.indexOfFirst { it.id == id }
         if (index < 0) throw HostLedgerException.UnknownHost(id)
         val updated = rows[index].copy(lastUsedAtEpochSeconds = nowEpochSeconds())
-        rows[index] = updated
-        persist(rows)
+        val next = rows.toMutableList()
+        next[index] = updated
+        persist(next)
         makeActive(id, updated.origin)
     }
 
@@ -166,8 +167,9 @@ class HostLedger(
         val rows = stored()
         val index = rows.indexOfFirst { it.id == id }
         if (index < 0) return
-        rows[index] = rows[index].copy(alias = uniqueAlias(wanted, rows, excluding = id))
-        persist(rows)
+        val next = rows.toMutableList()
+        next[index] = next[index].copy(alias = uniqueAlias(wanted, rows, excluding = id))
+        persist(next)
     }
 
     @Synchronized
@@ -193,8 +195,9 @@ class HostLedger(
         if (index < 0) return
         val landing = sessionId?.takeIf { it.isNotEmpty() }
         if (rows[index].lastSessionId == landing) return
-        rows[index] = rows[index].copy(lastSessionId = landing)
-        persist(rows)
+        val next = rows.toMutableList()
+        next[index] = next[index].copy(lastSessionId = landing)
+        persist(next)
     }
 
     /**
@@ -333,8 +336,12 @@ object HostMatch {
         if (!deviceId.isNullOrEmpty() && deviceId != "unknown" && deviceId == host.deviceId) return true
         val heldRelay = dialable(host.relayOrigin)
         val candidateRelay = dialable(relay)
-        if (heldRelay != null && candidateRelay != null && namesSameHost(heldRelay, candidateRelay)) return true
         val stored = dialable(host.origin) ?: return false
+        if (candidateRelay != null) {
+            if (heldRelay != null && namesSameHost(heldRelay, candidateRelay)) return true
+            // A host paired through a relay stores that relay in origin rather than relayOrigin.
+            if (namesSameHost(stored, candidateRelay)) return true
+        }
         val candidate = dialable(address) ?: return false
         return namesSameHost(stored, candidate)
     }

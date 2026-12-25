@@ -32,7 +32,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             },
                         )
                         NotificationController.ACTION_QUESTION -> {
-                            val custom = RemoteInput.getResults(intent)?.getCharSequence(NotificationController.EXTRA_CUSTOM)?.toString()
+                            val custom = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(NotificationController.EXTRA_CUSTOM)?.toString()
                             val selected = intent.getStringExtra(NotificationController.EXTRA_SELECTED)
                             app.core.bridge.request(ProtocolV1.Method.QUESTION_ANSWER, buildJsonObject {
                                 put("sessionId", intent.getStringExtra(NotificationController.EXTRA_SESSION_ID).orEmpty())

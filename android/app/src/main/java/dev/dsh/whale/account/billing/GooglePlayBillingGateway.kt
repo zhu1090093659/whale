@@ -11,7 +11,6 @@ import com.android.billingclient.api.BillingResult
 import com.android.billingclient.api.PendingPurchasesParams
 import com.android.billingclient.api.ProductDetails
 import com.android.billingclient.api.ProductDetailsResponseListener
-import com.android.billingclient.api.ProductDetailsResult
 import com.android.billingclient.api.Purchase
 import com.android.billingclient.api.PurchasesResponseListener
 import com.android.billingclient.api.PurchasesUpdatedListener
@@ -33,7 +32,7 @@ import dev.dsh.whale.account.AccountTier
 /**
  * Google Play Billing implementation of BillingGateway.
  * Requires lead to add dependency: implementation("com.android.billingclient:billing:7.1.1")
- * (PBL 7.x API: PendingPurchasesParams and ProductDetailsResult). Never grants local entitlement:
+ * (PBL 7.x API: PendingPurchasesParams and list-based product details callback). Never grants local entitlement:
  * BillingStore verifies entitlement with the account server before publishing Paid/Purchased.
  */
 class GooglePlayBillingGateway(
@@ -132,7 +131,7 @@ class GooglePlayBillingGateway(
     override suspend fun currentEntitlementPurchases(): List<StorePurchase> {
         ensureConnected()
         val purchases = queryPurchases(BillingClient.ProductType.SUBS)
-        return purchases.filter { it.purchaseState == Purchase.PURCHASE_STATE_PURCHASED }.map { p ->
+        return purchases.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }.map { p ->
             StorePurchase(
                 productIds = p.products.toList(),
                 purchaseToken = p.purchaseToken,
@@ -204,11 +203,11 @@ class GooglePlayBillingGateway(
                 object : ProductDetailsResponseListener {
                     override fun onProductDetailsResponse(
                         billingResult: BillingResult,
-                        productDetailsResult: ProductDetailsResult,
+                        productDetailsList: List<ProductDetails>,
                     ) {
                         if (!completed.compareAndSet(false, true)) return
                         if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                            cont.resumeWith(Result.success(productDetailsResult.productDetailsList.orEmpty()))
+                            cont.resumeWith(Result.success(productDetailsList.orEmpty()))
                         } else {
                             cont.resumeWith(Result.failure(BillingException.PlayUnavailable("query products code " + billingResult.responseCode)))
                         }
@@ -290,19 +289,19 @@ class GooglePlayBillingGateway(
     }
 
     private fun toOutcome(purchase: Purchase): PurchaseOutcome = when (purchase.purchaseState) {
-        Purchase.PURCHASE_STATE_PURCHASED -> PurchaseOutcome.Success(
+        Purchase.PurchaseState.PURCHASED -> PurchaseOutcome.Success(
             productId = purchase.products.firstOrNull { catalog.tierFor(it) != null } ?: purchase.products.firstOrNull().orEmpty(),
             orderId = purchase.orderId,
             purchaseToken = purchase.purchaseToken,
             originalJson = purchase.originalJson,
         )
-        Purchase.PURCHASE_STATE_PENDING -> PurchaseOutcome.Pending
+        Purchase.PurchaseState.PENDING -> PurchaseOutcome.Pending
         else -> PurchaseOutcome.Unverified(purchase.products.firstOrNull(), "purchase state is not purchased")
     }
 
     private fun mapPurchaseState(state: Int): StorePurchaseState = when (state) {
-        Purchase.PURCHASE_STATE_PURCHASED -> StorePurchaseState.PURCHASED
-        Purchase.PURCHASE_STATE_PENDING -> StorePurchaseState.PENDING
+        Purchase.PurchaseState.PURCHASED -> StorePurchaseState.PURCHASED
+        Purchase.PurchaseState.PENDING -> StorePurchaseState.PENDING
         else -> StorePurchaseState.UNKNOWN
     }
 

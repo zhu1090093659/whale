@@ -167,11 +167,11 @@ class SessionStoreActionsTest {
             h.bridge.refuse(ProtocolV1.Method.SESSION_COMMAND, ProtocolV1.Code.COMMANDS_UNAVAILABLE, "no commands endpoint")
             assertTrue(h.store.send("/custom"))
             assertFalse(h.store.state.value.commandsAvailable)
-            assertEquals(2, h.bridge.callsTo(ProtocolV1.Method.SESSION_COMMAND).size)
+            assertEquals(3, h.bridge.callsTo(ProtocolV1.Method.SESSION_COMMAND).size)
             assertEquals(2, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
 
             assertTrue(h.store.send("/another"))
-            assertEquals(2, h.bridge.callsTo(ProtocolV1.Method.SESSION_COMMAND).size)
+            assertEquals(3, h.bridge.callsTo(ProtocolV1.Method.SESSION_COMMAND).size)
             assertEquals(3, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
         } finally {
             h.close()
@@ -591,11 +591,6 @@ class SessionStoreActionsTest {
                 ProtocolV1.Capability.SESSION_ADMIN, ProtocolV1.Capability.FORK,
             )
             h.bridge.enqueue(ProtocolV1.Method.SESSION_CREATE, buildJsonObject { put("sessionId", "new-sess-1") })
-            h.bridge.enqueue(ProtocolV1.Method.WORKSPACE_LIST, buildJsonObject {
-                put("workspaces", JsonArray(listOf(buildJsonObject { put("id", "w1"); put("path", "/code/w1"); put("title", "Workspace One") })))
-                put("archivedSessionIds", JsonArray(emptyList()))
-                put("pinnedSessionIds", JsonArray(listOf("s1")))
-            })
             h.goLive(true, caps)
             h.store.open("s1")
             h.settle()
@@ -620,7 +615,7 @@ class SessionStoreActionsTest {
             h.bridge.enqueue(ProtocolV1.Method.WORKSPACE_LIST, buildJsonObject {
                 put("workspaces", JsonArray(emptyList()))
                 put("archivedSessionIds", JsonArray(emptyList()))
-                put("pinnedSessionIds", JsonArray(listOf("s1", "s2")))
+                put("pinnedSessionIds", JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive("s1"), kotlinx.serialization.json.JsonPrimitive("s2"))))
             })
             assertTrue(h.store.pinSession("s2").isDone)
             assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PIN).size)
@@ -1027,7 +1022,7 @@ class SessionStoreActionsTest {
         val h = StoreHarness(this)
         try {
             h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low"))
-            h.goLive(true, setOf(ProtocolV1.Capability.ATTACHMENT_PATH))
+            h.goLive(true, setOf(ProtocolV1.Capability.ATTACHMENT_PATH, ProtocolV1.Capability.USAGE))
             h.store.open("s1")
             h.settle()
             assertNotNull(h.store.state.value.models)

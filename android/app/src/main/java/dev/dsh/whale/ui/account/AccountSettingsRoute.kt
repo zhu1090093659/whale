@@ -59,6 +59,7 @@ import dev.dsh.whale.account.AuthProviders
 import dev.dsh.whale.account.GitHubOAuth
 import dev.dsh.whale.account.GitHubOAuthRequest
 import dev.dsh.whale.account.GitHubSignInFailure
+import dev.dsh.whale.account.HostLedger
 import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.account.PairingVault
 import dev.dsh.whale.account.RelayAnnouncement

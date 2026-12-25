@@ -5,6 +5,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -64,6 +68,7 @@ fun SessionsRoute(
     onOpenPairing: () -> Unit = {},
     onOpenConnection: () -> Unit = {},
     isTabActive: Boolean = true,
+    onConversationOpenChange: (Boolean) -> Unit = {},
 ) {
     val state by sessionStore.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -174,7 +179,7 @@ fun SessionsRoute(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
-                    shareNotice = SessionNoticeMessage(context.getString(R.string.session_share_cleanup_failed, String.valueOf(e.message)), isError = true)
+                    shareNotice = SessionNoticeMessage(context.getString(R.string.session_share_cleanup_failed, e.message.orEmpty()), isError = true)
                 }
                 loadedShare = null
             }
@@ -238,12 +243,16 @@ fun SessionsRoute(
                     text = notice.text,
                     isError = notice.isError,
                     onDismiss = { shareNotice = null },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp),
                 )
             }
 
-            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // The banner above already cleared the status bar; the page below must not clear it again.
+            val pageInsets = if (shareNotice != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier
+            BoxWithConstraints(modifier = pageInsets.weight(1f).fillMaxWidth()) {
                 val layout = SessionAdaptiveLayout.forWidth(maxWidth.value)
+                val conversationOpen = layout == SessionAdaptiveLayout.NARROW && narrowDetailId != null
+                LaunchedEffect(conversationOpen) { onConversationOpenChange(conversationOpen) }
 
                 fun openSessionFromUi(id: String) {
                     runningFocusRowId = null

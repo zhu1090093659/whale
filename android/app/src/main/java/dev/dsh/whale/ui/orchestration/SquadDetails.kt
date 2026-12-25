@@ -183,7 +183,7 @@ internal fun SquadRunDetailSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenSquad: ((String) -> Unit)? = null,
-    onOpenMember: ((String) -> Unit)? = null,
+    onOpenMember: ((String, String) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -291,7 +291,7 @@ internal fun MemberRunForm(
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             member.preset?.let { KeyValueRow(stringResource(R.string.orch_preset), it, monospaceValue = true) }
-            member.permission?.let { KeyValueRow(stringResource(R.string.orch_permission), BoardRules.permissionName(it)) }
+            member.permission?.let { KeyValueRow(stringResource(R.string.orch_permission), boardPermissionLabel(it)) }
             member.model?.let { KeyValueRow(stringResource(R.string.orch_model), it, monospaceValue = true) }
             member.reasoningEffort?.let { KeyValueRow(stringResource(R.string.orch_thinking), it, monospaceValue = true) }
             if (member.preset == null && member.permission == null &&
@@ -749,7 +749,7 @@ private fun SquadMemberSummaryCard(
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 member.preset?.let { pid -> KeyValueRow(stringResource(R.string.orch_preset), presetLabel?.let { "$it ($pid)" } ?: pid) }
-                member.permission?.let { KeyValueRow(stringResource(R.string.orch_permission), BoardRules.permissionName(it)) }
+                member.permission?.let { KeyValueRow(stringResource(R.string.orch_permission), boardPermissionLabel(it)) }
                 member.model?.let { KeyValueRow(stringResource(R.string.orch_model), it, monospaceValue = true) }
                 member.reasoningEffort?.let { KeyValueRow(stringResource(R.string.orch_thinking), it) }
             }
@@ -920,7 +920,7 @@ internal fun MemberDetailContent(
                                 }
                             }
                         }
-                        member.permission?.let { KeyValueRow(stringResource(R.string.orch_permission), BoardRules.permissionName(it)) }
+                        member.permission?.let { KeyValueRow(stringResource(R.string.orch_permission), boardPermissionLabel(it)) }
                         member.model?.let { KeyValueRow(stringResource(R.string.orch_model), it, monospaceValue = true) }
                         member.reasoningEffort?.let { KeyValueRow(stringResource(R.string.orch_thinking), it) }
                         member.brief?.takeIf { it.isNotBlank() }?.let { brief ->

@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
+import dev.dsh.whale.team.TeamHubException
 import dev.dsh.whale.team.TeamHubStore
 import dev.dsh.whale.team.TeamIssue
 import dev.dsh.whale.team.TeamIssueStatus

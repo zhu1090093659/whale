@@ -233,8 +233,8 @@
     <string name="account_ui_vault_added_first_many">已从账号添加 %1$s 台已保存的主机；首台主机已设为当前活动主机。</string>
     <string name="account_ui_vault_key_format_hint_error">请输入 32 字节 base64url 保险库密钥，或扫描另一台手机上的保险库密钥二维码。</string>
     <string name="account_ui_set_service_before_import_key">请先设置账号服务地址，再导入保险库密钥。</string>
-    <string name="account_ui_key_import_summary_format">密钥已导入。已解密 %1$s 条主机记录；%2$s 条失败。</string>
-    <string name="account_ui_key_import_summary_added_format">密钥已导入。已解密 %1$s 条主机记录；%2$s 条失败，%3$s 条已在本地添加。</string>
+    <string name="account_ui_key_import_summary_format">密钥已导入。已解密 %1$d 条主机记录；%2$d 条失败。</string>
+    <string name="account_ui_key_import_summary_added_format">密钥已导入。已解密 %1$d 条主机记录；%2$d 条失败，%3$d 条已在本地添加。</string>
     <string name="account_ui_vault_key_saved_local">保险库密钥已保存在此设备上。请登录以对照已保存的主机进行验证。</string>
     <string name="account_ui_pairing_vault">配对保险库</string>
     <string name="account_ui_pairing_vault_signed_out_hint">登录后可读取账号中的配对信息并进行备份。配置账号服务器后即可导入密钥。</string>

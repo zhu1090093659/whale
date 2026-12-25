@@ -584,7 +584,7 @@ internal fun TeamIssueDetailPane(
                                 localInfo = if (outcome == TeamHubReviewOutcome.AlreadyMoved) {
                                     context.getString(R.string.team_ui_review_already_moved_notice)
                                 } else {
-                                    localInfo = context.getString(R.string.team_ui_sent_back_rework_notice)
+                                    context.getString(R.string.team_ui_sent_back_rework_notice)
                                 }
                             }
                         }

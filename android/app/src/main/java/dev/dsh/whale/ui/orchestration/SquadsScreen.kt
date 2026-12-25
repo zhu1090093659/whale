@@ -743,7 +743,7 @@ private fun MembersListPane(
                                 entry.member.preset?.let { MetaBadge(it) }
                             }
                             val bits = listOfNotNull(
-                                entry.member.permission?.let { BoardRules.permissionName(it) },
+                                entry.member.permission?.let { boardPermissionLabel(it) },
                                 entry.member.model,
                                 entry.member.reasoningEffort,
                             )

@@ -495,7 +495,9 @@ internal class TranscriptController(
         }
     }
 
-    suspend fun refreshTranscript() = loadSnapshot(readState().selectedSessionId ?: return, "retry")
+    suspend fun refreshTranscript() {
+        loadSnapshot(readState().selectedSessionId ?: return, "retry")
+    }
 
     suspend fun realign(reason: String) {
         val sessionId = readState().selectedSessionId ?: return

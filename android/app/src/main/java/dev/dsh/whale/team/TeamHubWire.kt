@@ -407,7 +407,7 @@ data class TeamComment(
 }
 
 object TeamMention {
-    private val expression = Regex("(?:^|\s)@([a-zA-Z0-9_-]+)")
+    private val expression = Regex("""(?:^|\s)@([a-zA-Z0-9_-]+)""")
 
     fun handles(content: String): List<String> =
         expression.findAll(content).map { it.groupValues[1].lowercase() }.toList()

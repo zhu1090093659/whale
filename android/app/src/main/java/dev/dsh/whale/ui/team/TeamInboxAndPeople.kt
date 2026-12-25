@@ -106,7 +106,7 @@ internal fun TeamInboxPane(
                     }
                 }
             }
-        } else if (inbox.isEmpty && openQuestions.isEmpty) {
+        } else if (inbox.isEmpty && openQuestions.isEmpty()) {
             item(key = "inbox-empty") {
                 EmptyState(
                     title = stringResource(R.string.team_ui_nothing_needs_you),

@@ -440,6 +440,7 @@ object SnapshotRenderer {
                                     sourceKind = sourceKind,
                                     seq = entrySeq,
                                     jobNotice = JobNotice.matching(sourceKind, text),
+                                    attachments = messageAttachments(data).ifEmpty { null },
                                 ),
                             )
                         }
@@ -613,6 +614,20 @@ object SnapshotRenderer {
         val f = firstTokenAt ?: return null
         val c = completedAt ?: return null
         return StepTiming(s, f, c)
+    }
+
+    /** Snapshot entries keep image references in content blocks; live deltas use the same ids. */
+    fun messageAttachments(data: JsonObject): List<MessageAttachment> {
+        val message = data.obj("message") ?: data
+        val fromBlocks = message.array("content").orEmpty().mapNotNull { row ->
+            val block = row as? JsonObject ?: return@mapNotNull null
+            if (block.string("type") != "image") return@mapNotNull null
+            val ref = block.obj("attachment") ?: return@mapNotNull null
+            val id = ref.string("attachmentId")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            MessageAttachment(id, ref.string("mediaType") ?: "", ref.string("name"))
+        }
+        if (fromBlocks.isNotEmpty()) return fromBlocks
+        return message.array("attachments").orEmpty().mapNotNull { (it as? JsonObject)?.let(MessageAttachment::fromJson) }
     }
 
     fun messageText(data: JsonObject): String {

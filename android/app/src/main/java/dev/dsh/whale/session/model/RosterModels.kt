@@ -14,6 +14,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+private val WINDOWS_PATH = Regex("^(?:[A-Za-z]:|\\\\\\\\).*")
+
+/** Host paths arrive as the host spells them. A backslash separates only on a Windows path; on POSIX it is a legal name character. */
+internal fun pathSegments(path: String): List<String> {
+    val separators = if (WINDOWS_PATH.matches(path)) charArrayOf('/', '\\') else charArrayOf('/')
+    return path.split(*separators).filter { it.isNotEmpty() }
+}
+
 data class RemoteSession(
     val id: String,
     val title: String,
@@ -177,18 +185,11 @@ object Roster {
     fun workspaceShortName(cwd: String?): String? {
         val raw = cwd?.trim() ?: return null
         if (raw.isEmpty()) return null
-        var end = raw.length
-        while (end > 1 && raw[end - 1] == '/') end -= 1
-        val path = raw.substring(0, end)
-        if (path == "/") return "/"
-        val slash = path.lastIndexOf('/')
-        return if (slash >= 0) path.substring(slash + 1) else path
+        return pathSegments(raw).lastOrNull() ?: raw.take(1)
     }
 
     private fun qualifiedName(path: String, short: String): String {
-        var trimmed = path.trim()
-        while (trimmed.length > 1 && trimmed.endsWith("/")) trimmed = trimmed.dropLast(1)
-        val parts = trimmed.split("/").filter { it.isNotEmpty() }
+        val parts = pathSegments(path.trim())
         return if (parts.size < 2) short else parts.takeLast(2).joinToString("/")
     }
 

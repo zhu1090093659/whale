@@ -33,7 +33,7 @@ private class FakeBoardTransport : BoardTransport {
     val applyCalls = ArrayList<BoardCommand>()
     var optionCalls = 0
 
-    override suspend fun boardSnapshot(): JsonObject = boardSnapshot(null)
+    override suspend fun boardSnapshot(): JsonObject = boardSnapshot(null).payload
 
     override suspend fun boardSnapshot(since: String?): WireAnswer {
         val step = synchronized(snapshotSteps) {
@@ -133,7 +133,7 @@ class BoardStoreTest {
 
         val f5 = FakeBoardTransport()
         f5.optionSteps.add {
-            j("""{"verification":{"catalog":{"groups":[{"id":"acme","name":"Acme","models":[{"id":"coder","name":"Coder","reasoning":{"efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"}],"defaultEffort":"high"}}]}}},"meta":{"sessionDefaultPermission":"read-only","maxSubtaskDepth":1,"teamRunAvailable":false,"goalRunEnabled":true}}""")
+            j("""{"verification":{"catalog":{"groups":[{"id":"acme","name":"Acme","models":[{"id":"coder","name":"Coder","reasoning":{"efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"}],"defaultEffort":"high"}}]}]}},"meta":{"sessionDefaultPermission":"read-only","maxSubtaskDepth":1,"teamRunAvailable":false,"goalRunEnabled":true}}""")
         }
         val s5 = BoardStore(f5)
         assertTrue(s5.loadOptions())
@@ -389,12 +389,14 @@ class BoardStoreTest {
             BridgeSignal.Event(seq = 2, topic = ProtocolV1.Topic.BOARD_CHANGED, payload = buildJsonObject { put("revision", 6) }),
         )
         advanceUntilIdle()
+        runCurrent()
         assertEquals(6L, s1.revision)
         assertEquals(6L, s2.revision)
 
         // A sequence gap triggers a baseline pull on both stores without blocking the flow.
         sharedSignals.emit(BridgeSignal.Gap(expected = 3, received = 4))
         advanceUntilIdle()
+        runCurrent()
         assertEquals(7L, s1.revision)
         assertEquals(7L, s2.revision)
 
@@ -404,6 +406,7 @@ class BoardStoreTest {
             BridgeSignal.Event(seq = 5, topic = ProtocolV1.Topic.BOARD_CHANGED, payload = buildJsonObject { put("revision", 8) }),
         )
         advanceUntilIdle()
+        runCurrent()
         assertEquals(7L, s1.revision)
         assertEquals(8L, s2.revision)
         assertTrue(backgroundScope.coroutineContext[kotlinx.coroutines.Job]?.isActive == true)

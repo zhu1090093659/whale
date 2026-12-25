@@ -293,6 +293,7 @@ internal fun RenameSessionDialog(
     var refusal by remember(sessionId) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val renameFailedMsg = stringResource(R.string.session_rename_failed)
+    val nameRequiredMsg = stringResource(R.string.session_name_required)
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -315,7 +316,7 @@ internal fun RenameSessionDialog(
                 onClick = {
                     if (busy) return@Button
                     if (name.trim().isEmpty()) {
-                        refusal = SessionStrings.A_SESSION_NEEDS_A_NAME
+                        refusal = nameRequiredMsg
                         return@Button
                     }
                     busy = true
@@ -354,7 +355,7 @@ internal fun ArchiveSessionDialog(
         title = { Text(if (isRunning) stringResource(R.string.session_archive_running_title) else stringResource(R.string.session_archive_session_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(SessionStrings.archiveMessage(isRunning, name), style = MaterialTheme.typography.bodyMedium)
+                Text(archiveConfirmationText(isRunning, name), style = MaterialTheme.typography.bodyMedium)
                 refusal?.let { SessionBanner(text = it, isError = true) }
             }
         },
@@ -1009,7 +1010,7 @@ internal fun TopicThreadsSheet(
                         Text(thread.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.session_topic_thread_fallback_title, thread.id.takeLast(8)), style = MaterialTheme.typography.titleSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             thread.atSeq?.let { seq -> RowMetaText(stringResource(R.string.session_at_seq_label, seq.toString())) }
-                            formatRelativeTime(thread.createdAt)?.let { RowMetaText(it) }
+                            relativeTimeText(thread.createdAt)?.let { RowMetaText(it) }
                         }
                     }
                 }

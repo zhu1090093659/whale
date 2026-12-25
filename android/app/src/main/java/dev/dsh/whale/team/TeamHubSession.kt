@@ -618,7 +618,7 @@ class TeamHubStore(
             val fetchedIssue = c.issue(t, id)
             val fetchedComments = c.comments(t, id)
             val page = c.activity(t, id)
-            val fetchedQuestions = c.questions(t, issueID = id)
+            val fetchedQuestions = c.questions(t, issueId = id)
             mergeIssues(listOf(fetchedIssue))
             _comments.update { it + (id to fetchedComments) }
             _activity.update { map -> putActivityPage(map, id, page.activity) }

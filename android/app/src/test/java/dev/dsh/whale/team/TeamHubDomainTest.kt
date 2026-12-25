@@ -18,6 +18,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -175,7 +176,7 @@ class TeamHubClientRoutesTest {
         val client = TeamHubClient(HUB_URL, token = "hub-at", transport = transport, oauthClient = "android").session("hub-at")
 
         val url = client.authorizeUrl("st", Pkce.make().challenge, client = "android")
-        val hu = HttpUrl.get(url)
+        val hu = url.toHttpUrl()
         assertEquals("/auth/github/authorize", hu.encodedPath)
         assertEquals("android", hu.queryParameter("client"))
         assertEquals("whale://auth/callback", hu.queryParameter("redirect_uri"))
@@ -345,7 +346,7 @@ class TeamHubClientRoutesTest {
         }
         // Closed port -> transport failure, not fake success.
         val deadUrl = "http://127.0.0.1:" + server.port + "/"
-        val deadHttpUrl = okhttp3.HttpUrl.get(deadUrl)
+        val deadHttpUrl = deadUrl.toHttpUrl()
         val offlineClient = TeamHubClient(deadHttpUrl, token = "t", transport = OkHttpTeamHubTransport())
         val err = expectHubError(TeamHubException.Transport::class.java) { offlineClient.me() }
         assertTrue(err is TeamHubException.Transport)
@@ -372,7 +373,7 @@ class TeamHubRefreshAndSessionTest {
     @Test
     fun concurrentExpiryRefreshIsSingleFlight() = runBlocking {
         withTimeout(15_000) {
-            val vault = MemHubVault(seedTokens("expired-at", "r0"))
+            val vault = MemHubVault(seedTokens("expired-at", "r0").copy(issuedAtEpochMs = T0_MS - 7_200_001L))
             var refreshCalls = 0
             val gate = CompletableDeferred<Unit>()
             val entered = CompletableDeferred<Unit>()
@@ -849,7 +850,7 @@ class TeamHubReworkRegressionTest {
         fail403.connect()
         val e403 = expectHubError(TeamHubException.Transport::class.java) { fail403.receive() }
         assertTrue(e403 is TeamHubException.Transport)
-        assertFalse(e403.isSessionGone)
+        assertFalse((e403 as TeamHubException).isSessionGone)
         fail403.close()
 
         val factoryOpenCount = requestsSeen.size
@@ -1012,14 +1013,15 @@ class TeamHubStoreRulesTest {
 
     @Test
     fun firstResponseWinsQuestionsAndConflictClosesLocally() = runBlocking {
-        val transport = hubFixtureTransport { qid ->
+        val transport = hubFixtureTransport(questionAnswerStatus = { qid ->
             when (qid) {
                 "q1" -> 200 to "{}"
                 "q2" -> 409 to "{\"error\":{\"code\":\"QUESTION_ALREADY_ANSWERED\",\"message\":\"first\"}}"
                 else -> 409 to "{\"error\":{\"code\":\"QUESTION_NOT_PENDING\"}}"
             }
-        }
+        })
         val store = TeamHubStore(newAccount(transport))
+        store.setTeam("t1")
         assertTrue(store.refreshIdentity())
         assertTrue(store.refreshInbox())
         assertEquals(3, store.pendingQuestions().size)
@@ -1041,7 +1043,7 @@ class TeamHubStoreRulesTest {
         assertTrue(store.pendingQuestions().isEmpty())
 
         // Blank answer rejected locally without HTTP call.
-        val n = transport.countPath("/api/v1/teams/t1/questions/q1/answer")
+        val n = transport.calls.size
         assertFalse(store.answer("q1"))
         assertEquals(n, transport.calls.size)
         assertEquals(TeamStrings.CHOOSE_ANSWER, store.errorMessage.value)
@@ -1051,6 +1053,7 @@ class TeamHubStoreRulesTest {
     fun reviewRulesMatrixAndOutcomesAndInstructionsRequired() = runBlocking {
         val transport = hubFixtureTransport()
         val store = TeamHubStore(newAccount(transport))
+        store.setTeam("t1")
         store.refreshIdentity()
         store.refreshInbox()
         store.refreshIssues()
@@ -1090,14 +1093,17 @@ class TeamHubStoreRulesTest {
         // INVALID_STATE_TRANSITION (422) -> AlreadyMoved and reloads facts rather than reporting hard failure.
         val movedTransport = hubFixtureTransport(reviewStatus = 422)
         val store2 = TeamHubStore(newAccount(movedTransport))
+        store2.setTeam("t1")
         store2.refreshIdentity()
         store2.refreshInbox()
-        assertEquals(TeamHubReviewOutcome.AlreadyMoved, store2.approve("i-review"))
+        val movedOutcome = store2.approve("i-review")
+        assertEquals(TeamHubReviewOutcome.AlreadyMoved, movedOutcome)
     }
 
     @Test
     fun eventsHintsResyncAndSocketIndependentLastEventSeq() = runBlocking {
         val store = TeamHubStore(newAccount(hubFixtureTransport()))
+        store.setTeam("t1")
         store.refreshIdentity()
         store.refreshInbox()
         assertEquals(1, store.inbox.value.review.size)
@@ -1171,8 +1177,8 @@ class TeamHubStoreRulesTest {
         assertFalse(pair.toString().contains("super-refresh-secret"))
         val grant = TeamHubTokenGrant("grant-access-secret", "grant-refresh-secret")
         assertFalse(grant.toString().contains("grant-access-secret"))
-        assertFalse(TeamStrings.all.isEmpty)
-        assertFalse(dev.dsh.whale.account.AccountStrings.all.isEmpty)
+        assertFalse(TeamStrings.all.isEmpty())
+        assertFalse(dev.dsh.whale.account.AccountStrings.all.isEmpty())
     }
 
 }

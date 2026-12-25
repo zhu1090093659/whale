@@ -332,7 +332,7 @@ data class JobNotice(
     val detail: String? = null,
 ) {
     val subject: String get() = label.ifEmpty { id }
-    val isTruncated: Boolean get() = label.isEmpty && status == null
+    val isTruncated: Boolean get() = label.isEmpty() && status == null
 
     fun toJson(): JsonObject = buildJsonObject {
         put("id", id)
@@ -938,6 +938,33 @@ sealed interface MessageSegment {
 
 object OffloadedImages {
     private val pattern = Regex("""<path>([^<]*)</path>[ \t\n\r]*<type>image</type>[ \t\n\r]*<content>[ \t\n\r]*([^<]*?)[ \t\n\r]*</content>""")
+
+    /** Image placeholders are visual content, not a host note to fold away. */
+    fun hasImages(body: String): Boolean = body.contains("<type>image</type>") && pattern.containsMatchIn(body)
+
+    /**
+     * Attached image blocks and offload placeholders describe the same picture. Render the placeholder by path,
+     * and ask by attachment id only for genuinely extra attachments. Matching is by file name, then by position
+     * when a transport omits names.
+     */
+    fun attachmentsOutsideInline(body: String, attachments: List<MessageAttachment>): List<MessageAttachment> {
+        if (attachments.isEmpty()) return attachments
+        val inline = segments(body).filterIsInstance<MessageSegment.Image>().map { it.image.fileName }
+        if (inline.isEmpty()) return attachments
+        val pending = inline.groupingBy { it }.eachCount().toMutableMap()
+        val outside = ArrayList<MessageAttachment>()
+        var matched = false
+        for (attachment in attachments) {
+            val name = attachment.name
+            val left = if (name == null) 0 else pending[name] ?: 0
+            if (left > 0) {
+                matched = true
+                if (left == 1) pending.remove(name) else pending[name!!] = left - 1
+            } else outside += attachment
+        }
+        if (!matched) return attachments.drop(minOf(inline.size, attachments.size))
+        return outside
+    }
 
     fun segments(body: String): List<MessageSegment> {
         if (!body.contains("<type>image</type>")) return listOf(MessageSegment.Text(body))

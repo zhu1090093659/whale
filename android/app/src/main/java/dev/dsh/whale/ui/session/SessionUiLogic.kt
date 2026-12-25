@@ -8,6 +8,7 @@ import dev.dsh.whale.session.model.AttachmentRejection
 import dev.dsh.whale.session.model.DraftAttachment
 import dev.dsh.whale.session.model.InjectedContext
 import dev.dsh.whale.session.model.JobStatus
+import dev.dsh.whale.session.model.OffloadedImages
 import dev.dsh.whale.session.model.PendingInbox
 import dev.dsh.whale.session.model.QuestionAnswer
 import dev.dsh.whale.session.model.QuestionRequest
@@ -514,6 +515,40 @@ fun buildTimelineItems(
     return out
 }
 
+/** Where a process row (thinking, tool call, injected note) sits in its run, so a run draws as one block. */
+enum class RunEdge(val opens: Boolean, val closes: Boolean) {
+    SINGLE(true, true), FIRST(true, false), MIDDLE(false, false), LAST(false, true)
+}
+
+/** A user-role row nobody typed: host reminders, state anchors, tool relays. Shown as a folded note, not as speech. */
+fun isMachineNote(item: TranscriptItem): Boolean = when (item.kind) {
+    TranscriptItem.Kind.USER -> item.author == TranscriptItem.Author.HOST || item.author == TranscriptItem.Author.TOOL
+    TranscriptItem.Kind.TOOL_CALL, TranscriptItem.Kind.TOOL_RESULT -> true
+    else -> false
+}
+
+private fun isProcessRow(entry: TimelineItem): Boolean {
+    val row = entry as? TimelineItem.Row ?: return false
+    val item = row.item
+    if (row.waitsForTurn || item.task != null || item.jobNotice != null || item.delivery != null) return false
+    if (item.attachmentList.isNotEmpty()) return false
+    // Older cached rows have only the offload placeholder; it is still a picture, not host boilerplate.
+    if (OffloadedImages.hasImages(item.text)) return false
+    if (item.card != null) return item.card.name != "ui.present"
+    return item.kind == TranscriptItem.Kind.REASONING || isMachineNote(item) || InjectedContext.isInjected(item.text, item.sourceKind)
+}
+
+/** Edge per entry, null for entries that are not process rows. A subagent thread hangs below its call, so it closes the run. */
+fun runEdges(entries: List<TimelineItem>): List<RunEdge?> {
+    val process = entries.map(::isProcessRow)
+    return entries.indices.map { index ->
+        if (!process[index]) return@map null
+        val opens = index == 0 || !process[index - 1] || (entries[index - 1] as? TimelineItem.Row)?.thread != null
+        val closes = index == entries.lastIndex || !process[index + 1] || (entries[index] as? TimelineItem.Row)?.thread != null
+        RunEdge.entries.first { it.opens == opens && it.closes == closes }
+    }
+}
+
 data class TurnAnchor(val ordinal: Int, val rowIndex: Int, val rowId: String)
 
 /** Resolves null turn numbers to their next explicit turn (iOS TurnAnchors semantics) and groups by turn key. */
@@ -594,26 +629,41 @@ fun formatElapsed(millis: Long?): String? {
     return if (minutes % 60L == 0L) "${hours}h" else "${hours}h ${minutes % 60L}m"
 }
 
-fun formatRelativeTime(epochMs: Double?, nowMs: Long = System.currentTimeMillis()): String? {
+/** Display words, English by default; composables pass the localized set. Counts replace "%d". */
+data class RelativeTimeWords(
+    val now: String = "just now",
+    val minutes: String = "%dm ago",
+    val hours: String = "%dh ago",
+    val days: String = "%dd ago",
+)
+
+data class UsageWords(
+    val turns: String = "%d turns",
+    val steps: String = "%d steps",
+    val cached: String = "%d%% cached",
+    val context: String = "ctx %s",
+)
+
+fun formatRelativeTime(epochMs: Double?, nowMs: Long = System.currentTimeMillis(), words: RelativeTimeWords = RelativeTimeWords()): String? {
     if (epochMs == null || epochMs <= 0.0) return null
     val stamp = epochMs.toLong()
     val diffSec = ((nowMs - stamp) / 1000L).coerceAtLeast(0L)
     return when {
-        diffSec < 45L -> "just now"
-        diffSec < 3_600L -> "${diffSec / 60L}m ago"
-        diffSec < 86_400L -> "${diffSec / 3_600L}h ago"
-        diffSec < 604_800L -> "${diffSec / 86_400L}d ago"
+        diffSec < 45L -> words.now
+        diffSec < 3_600L -> words.minutes.format(diffSec / 60L)
+        diffSec < 86_400L -> words.hours.format(diffSec / 3_600L)
+        diffSec < 604_800L -> words.days.format(diffSec / 86_400L)
         else -> Instant.ofEpochMilli(stamp).atZone(ZoneId.systemDefault()).toLocalDate().format(DATE_FORMAT)
     }
 }
 
 private val DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
 
-fun usageLineText(totals: UsageTotals): String {
+fun usageLineText(totals: UsageTotals, words: UsageWords = UsageWords()): String {
     val parts = ArrayList<String>()
     val work = ArrayList<String>()
-    if (totals.turnCount > 0) work += "${totals.turnCount} turns"
-    if (totals.stepCount > 0) work += "${totals.stepCount} steps"
+    if (totals.turnCount > 0) work += words.turns.format(totals.turnCount)
+    if (totals.stepCount > 0) work += words.steps.format(totals.stepCount)
     if (work.isEmpty()) {
         totals.turn?.let { work += "turn $it" }
         totals.step?.let { work += "step $it" }
@@ -621,10 +671,10 @@ fun usageLineText(totals: UsageTotals): String {
     totals.tokensPerSecond?.let { work += "${Math.round(it)} tok/s" }
     if (work.isNotEmpty()) parts += work.joinToString(" · ")
     totals.cumulativeTokens?.let { total ->
-        val share = totals.cacheShare?.let { " · ${Math.round(it * 100.0).toInt()}% cached" }.orEmpty()
+        val share = totals.cacheShare?.let { " · " + words.cached.format(Math.round(it * 100.0).toInt()) }.orEmpty()
         parts += "${SessionStrings.tokens(total.toLong())} tok$share"
     }
-    totals.contextTokens?.let { parts += "ctx ${SessionStrings.tokens(it.toLong())}" }
+    totals.contextTokens?.let { parts += words.context.format(SessionStrings.tokens(it.toLong())) }
     return if (parts.isEmpty()) "—" else parts.joinToString(" · ")
 }
 
@@ -668,12 +718,13 @@ object ComposerControlRules {
     fun effortWritable(state: SessionState, saving: Boolean): Boolean =
         modelWritable(state, saving) && !state.effortSaveSupport.isRefused
 
-    fun permissionChipLabel(state: SessionState): String =
-        if (!state.permissionSupport.isRefused) state.permissions?.current?.displayName ?: "Mode" else "Mode"
+    /** Null until the host has answered; the composer then shows the control's own name. */
+    fun permissionChipLabel(state: SessionState): String? =
+        if (!state.permissionSupport.isRefused) state.permissions?.current?.displayName else null
 
-    fun modelChipLabel(state: SessionState): String {
-        val catalog = state.models ?: return "Model"
-        if (state.modelSupport.isRefused) return "Model"
+    fun modelChipLabel(state: SessionState): String? {
+        val catalog = state.models ?: return null
+        if (state.modelSupport.isRefused) return null
         val effort = catalog.currentEffortName
         return if (effort.isNullOrBlank()) catalog.current.shortName else "${catalog.current.shortName} · $effort"
     }

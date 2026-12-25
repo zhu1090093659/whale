@@ -260,8 +260,10 @@ class PairingVault(
 
     private val mutex = Mutex()
 
-    fun keyState(): KeyState =
-        if (keys.loadKey().isNullOrEmpty()) KeyState.MISSING else KeyState.READY
+    fun keyState(): KeyState {
+        val key = keys.loadKey()
+        return if (key == null || key.isEmpty()) KeyState.MISSING else KeyState.READY
+    }
 
     suspend fun save(origin: String, token: String, deviceID: String) {
         val trimmed = token.trim()

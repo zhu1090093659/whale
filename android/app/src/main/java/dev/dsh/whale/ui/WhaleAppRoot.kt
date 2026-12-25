@@ -5,6 +5,10 @@ import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +21,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -76,6 +81,7 @@ fun WhaleAppRoot(
         var localUri by remember { mutableStateOf<Uri?>(null) }
         var oauthUri by remember { mutableStateOf<Uri?>(null) }
         var teamIssueId by remember { mutableStateOf<String?>(null) }
+        var conversationOpen by remember { mutableStateOf(false) }
         val hostRevision by services.hostRevision.collectAsState()
         val sessionFlow = remember(hostRevision) { services.session.state }
         val boardFlow = remember(hostRevision) { services.board.state }
@@ -158,6 +164,7 @@ fun WhaleAppRoot(
                     shareDrafts = services.core.shareDrafts,
                     onOpenPairing = { tabName = WhaleTab.SETTINGS.name; settingsSection = SettingsSection.CONNECTION.name },
                     onOpenConnection = { tabName = WhaleTab.SETTINGS.name; settingsSection = SettingsSection.CONNECTION.name },
+                    onConversationOpenChange = { conversationOpen = it },
                     ) }
                 }
                 Box(if (tab == WhaleTab.TASKS) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
@@ -184,9 +191,9 @@ fun WhaleAppRoot(
                     )
                 }
                 Box(if (tab == WhaleTab.SETTINGS) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
-                    Column {
+                    Column(Modifier.fillMaxSize().statusBarsPadding()) {
                     val section = SettingsSection.valueOf(settingsSection)
-                    TabRow(selectedTabIndex = section.ordinal) {
+                    TabRow(selectedTabIndex = section.ordinal, containerColor = MaterialTheme.colorScheme.background) {
                         SettingsSection.entries.forEach { item ->
                             Tab(selected = section == item, onClick = { settingsSection = item.name }, text = { Text(stringResource(when (item) {
                                 SettingsSection.CONNECTION -> R.string.settings_connection
@@ -233,18 +240,41 @@ fun WhaleAppRoot(
                             NavigationRailItem(selected = tab == item, onClick = { tabName = item.name }, icon = { WhaleTabIcon(item) }, label = { Text(stringResource(item.titleRes)) })
                         }
                     }
-                    Box(Modifier.weight(1f)) { content() }
+                    Box(Modifier.weight(1f).navigationBarsPadding()) { content() }
                 }
             } else {
-                Scaffold(bottomBar = {
-                    NavigationBar {
-                        WhaleTab.entries.forEach { item ->
-                            NavigationBarItem(selected = tab == item, onClick = { tabName = item.name }, icon = { WhaleTabIcon(item) }, label = { Text(stringResource(item.titleRes)) })
+                CompactFrame(
+                    showBottomBar = !(tab == WhaleTab.SESSIONS && conversationOpen),
+                    bottomBar = {
+                        NavigationBar {
+                            WhaleTab.entries.forEach { item ->
+                                NavigationBarItem(selected = tab == item, onClick = { tabName = item.name }, icon = { WhaleTabIcon(item) }, label = { Text(stringResource(item.titleRes)) })
+                            }
                         }
-                    }
-                }) { insets -> Box(Modifier.padding(insets)) { content() } }
+                    },
+                    content = content,
+                )
             }
         }
+    }
+}
+
+/**
+ * Phone frame: owns the bottom bar and nothing else. Every page draws its own top app bar, which already
+ * adds the status bar inset, so the frame must not add it again; the space the bottom bar takes is marked
+ * consumed so nested scaffolds and imePadding() do not count it twice either.
+ */
+@Composable
+internal fun CompactFrame(
+    showBottomBar: Boolean,
+    bottomBar: @Composable () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Scaffold(
+        bottomBar = { if (showBottomBar) bottomBar() },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { insets ->
+        Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets)) { content() }
     }
 }
 

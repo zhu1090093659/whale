@@ -33,7 +33,7 @@ private class TestSessionVault : AccountVault {
 
 class AccountApiHttpTest {
     @Test
-    fun authRoutesStatusMappingAndBearerHandling() = runBlocking {
+    fun authRoutesStatusMappingAndBearerHandling(): Unit = runBlocking {
         val server = MockWebServer()
         server.start()
         try {
@@ -78,6 +78,7 @@ class AccountApiHttpTest {
             // Optional PKCE code_verifier is included only when explicitly passed.
             server.enqueue(MockResponse().setResponseCode(200).setBody(appleBootstrapBody()))
             api.signInWithGitHub("c", GitHubOAuth.REDIRECT_URI, codeVerifier = "verifier-s256")
+            repeat(4) { server.takeRequest(3, TimeUnit.SECONDS) } // drain the four rejected attempts
             val ghReq = server.takeRequest(3, TimeUnit.SECONDS)!!
             assertEquals("verifier-s256", (WireJson.parseToJsonElement(ghReq.body.readUtf8()) as JsonObject).string("code_verifier"))
 
@@ -107,11 +108,13 @@ class AccountApiHttpTest {
             expectHttpError(AccountApiException.IdentityTaken::class.java) {
                 authed.link(AccountProvider.GITHUB, "c2", GitHubOAuth.REDIRECT_URI)
             }
+            server.takeRequest(3, TimeUnit.SECONDS)!!
 
             server.enqueue(MockResponse().setResponseCode(409).setBody("{\"error\":\"provider_already_linked\"}"))
             expectHttpError(AccountApiException.ProviderAlreadyLinked::class.java) {
                 authed.linkApple("tok", "nonce")
             }
+            server.takeRequest(3, TimeUnit.SECONDS)!!
 
             server.enqueue(MockResponse().setResponseCode(409).setBody("{\"error\":\"last_identity\"}"))
             expectHttpError(AccountApiException.LastIdentity::class.java) {
@@ -332,7 +335,7 @@ class AccountApiHttpTest {
             assertEquals(2, server.requestCount)
 
             val reg2 = PushRelayRegistration.forAndroidFcm("fcmTokRotated", "dev.dsh.whale", ByteArray(65) { it.toByte() })
-            server.enqueue(MockResponse().setResponseCode(500).setBody("{"error":"internal"}"))
+            server.enqueue(MockResponse().setResponseCode(500).setBody("{\"error\":\"internal\"}"))
             expectHttpError(AccountApiException.Transport::class.java) {
                 store.fcmRelayToken(reg2.deviceToken, reg2.bundle, ByteArray(65) { it.toByte() })
             }

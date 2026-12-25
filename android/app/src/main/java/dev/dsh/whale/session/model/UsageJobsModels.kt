@@ -446,7 +446,7 @@ data class UsageCard(
         val caption: String? get() = SessionStrings.usageLastDays(days.size)
         val spendText: String?
             get() = observedSpend?.let {
-                SessionStrings.usageObservedSpend(Balance.amount(it.cny, "CNY"), dayStamp(it.sinceEpochMs))
+                SessionStrings.usageObservedSpend(amount(it.cny, "CNY"), dayStamp(it.sinceEpochMs))
             }
 
         companion object {

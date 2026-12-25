@@ -43,6 +43,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -211,7 +212,12 @@ internal fun SessionRosterPane(
                 onValueChange = { onFilterChange(filter.copy(needle = it)) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                placeholder = { Text(stringResource(R.string.session_search_hint)) },
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                ),
+                placeholder = { Text(stringResource(R.string.session_search_hint), style = MaterialTheme.typography.bodyMedium) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 trailingIcon = {
                     if (filter.needle.isNotEmpty()) {
@@ -401,7 +407,7 @@ internal fun SessionRosterPane(
                                 ) {
                                     FoldChevron(open = group.isOpen, contentDescription = if (group.isOpen) stringResource(R.string.session_collapse_group) else stringResource(R.string.session_expand_group))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                     Text(group.totalRows.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -420,6 +426,7 @@ internal fun SessionRosterPane(
                             }
                             RosterRowItem(
                                 row = row,
+                                showWorkspace = group.header !is RosterSectionHeader.Workspace,
                                 menuItems = menuItems,
                                 selected = highlightedSessionId == row.id,
                                 collapsedParent = hasCollapsedParent,
@@ -506,7 +513,7 @@ internal fun SessionRosterPane(
                                 ) {
                                     Column(modifier = Modifier.weight(1f).clickable { onOpenSession(session.id) }) {
                                         Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        formatRelativeTime(session.updatedAt)?.let { RowMetaText(it) }
+                                        relativeTimeText(session.updatedAt)?.let { RowMetaText(it) }
                                     }
                                     TextButton(
                                         onClick = {
@@ -562,6 +569,7 @@ private class RosterReorderHandles(
 @Composable
 private fun RosterRowItem(
     row: RosterRow,
+    showWorkspace: Boolean,
     menuItems: List<RosterRowMenuItem>,
     selected: Boolean,
     collapsedParent: Boolean,
@@ -614,9 +622,9 @@ private fun RosterRowItem(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    formatRelativeTime(row.updatedAt)?.let { RowMetaText(it) }
+                    relativeTimeText(row.updatedAt)?.let { RowMetaText(it) }
                     val ws = row.workspaceShort
-                    if (!ws.isNullOrBlank() && ws != row.label) RowMetaText(ws)
+                    if (showWorkspace && !ws.isNullOrBlank() && ws != row.label) RowMetaText(ws)
                     val runningWord = row.runningWord
                     if (runningWord != null) {
                         Text(
@@ -645,7 +653,7 @@ private fun RosterRowItem(
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     menuItems.forEach { item ->
                         DropdownMenuItem(
-                            text = { Text(item.title) },
+                            text = { Text(rosterActionTitle(item.title)) },
                             onClick = {
                                 menuOpen = false
                                 when (item.action) {
