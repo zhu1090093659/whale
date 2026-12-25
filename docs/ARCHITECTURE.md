@@ -1,8 +1,21 @@
-# DSH Remote (Whale) 系统技术架构规范
+# Whale 系统架构 · 平面、协议内核与安全边界
 
-本技术架构规范系统阐述 DSH Remote (Whale) 系统的整体拓扑、通信协议内核、服务端设计、端到端安全加密模型、前端与渲染沙箱，以及网络层历史演进与实测决断。宝宝在查阅与演进本系统各模块时，应将本文档作为全局顶层设计依据。
+<p align="center">
+  <strong>从手机到 DeepSeek Harness (DSH) 宿主与可选云服务的整体设计</strong><br>
+  <em>控制与会话面 · 账号与推送面 · 团队协作面 · RemoteKit · 端到端加密</em>
+</p>
 
----
+本文说明 Whale 的系统拓扑、通信内核、服务端、加密模型与渲染沙箱，以及为什么客户端只用普通 WebSocket。图和源码路径以 iOS 实现为例，Android 的分域见 [android-architecture.md](android-architecture.md)。
+
+- **会话只在手机与宿主之间：** 控制与会话面直连宿主，账号服务和 Team Hub 都读不到会话内容。
+- **云服务都是可选的：** 不登录、不部署服务端，也能配对和使用自己的宿主。
+- **传输保持简单：** 两个客户端都不链接 Tailscale、VPN 或其他传输框架，第 6 节说明这个决定的依据。
+
+<div align="center">
+
+[拓扑与数据流](#1-系统拓扑与数据流) · [RemoteKit](#2-remotekit-协议内核) · [安全与加密](#3-安全体系与端到端加密架构) · [服务端](#4-go-账号与中继服务端架构) · [界面与微前端](#5-界面架构与受控微前端系统) · [架构演进](#6-架构演进与-tailscale-测量仪历史溯源) · [索引](#7-文档索引与权威基线)
+
+</div>
 
 ## 1. 系统拓扑与数据流
 
@@ -267,7 +280,7 @@ Whale 需要在没有邮箱密码的前提下无缝访问 Team Hub 协作服务�
    - 有效期：`exp = now + 300` (严格限定 5 分钟，过期拒绝，不可复用)。
    - 受众限制：`aud = "dsh-team-hub"`，严格限定使用范围，防范横向重放攻击。
    - 主体标识：`sub = "<user_id>"`。
-3. **公钥公布与无状态验签**：账号服务通过公开的 `/.well-known/jwks.json` 及 `/auth/keys` 暴露 JWKS 公钥。Team Hub 收到断言后，无须反查账号服务数据库，直接基于内存缓存的公钥对签名进行非对称密码学核验，迅速签发协作凭证。
+3. **公钥公布与无状态验签**：账号服务通过公开的 `/.well-known/jwks.json` 与 `/v1/keys` 暴露 JWKS 公钥。Team Hub 收到断言后，无须反查账号服务数据库，直接基于内存缓存的公钥对签名进行非对称密码学核验，迅速签发协作凭证。
 
 ---
 
@@ -403,8 +416,8 @@ Whale 前端基于 SwiftUI 构建，设计语言全面拥抱现代化控制层�
 
 ### 6.3 专门的测量仪器：TailscaleMeasure.xcodeproj 与 MeasureKit
 
-为了用可复核的客观硬数据验证这一现象，工程团队在根目录建立了专门的测量仪项目：
-- **工程划分**：根目录下的 `TailscaleMeasure.xcodeproj`，核心探测引擎为 `Sources/MeasureKit/`。
+为了用可复核的数据验证这一现象，项目曾在仓库根目录维护一个测量仪工程。它已于 `79d9334` 退役删除，这里只保留结论：
+- **工程划分**：`TailscaleMeasure.xcodeproj`，探测引擎为 `MeasureKit`。
 - **绝对判据原则**：**必须以真实的 TCP Dial 成功为唯一可用判据，绝不信任控制面状态。**
 - **严密测试协议**：遵循 `docs/measurement-protocol.md`，在真实的 iPhone 17 物理设备上进行周期性 3 秒一轮的双子探测。
 
@@ -418,7 +431,6 @@ Whale 前端基于 SwiftUI 构建，设计语言全面拥抱现代化控制层�
 基于测量仪的扎实验收数据，团队作出了决定性的架构抉择：
 
 1. **Whale 坚决不链接任何 Tailscale 或复杂传输运行时**
-   - 彻底将 `Remote/` 下的 Whale 工程与根目录测量仪工程分离。
    - Whale 客户端只依赖 Apple 原生系统网络栈 `URLSessionWebSocketTask`，不引入任何第三方网络二进制包。
 2. **架构收益**
    - **极致精巧的二进制**：Whale.app 最终产物体积仅为 **2.2 MB**（相对于测量仪的 23 MB 缩减了超过 90%）。
@@ -429,13 +441,13 @@ Whale 前端基于 SwiftUI 构建，设计语言全面拥抱现代化控制层�
 
 ## 7. 文档索引与权威基线
 
-为方便宝宝在开发、排错与审查时快速索引权威材料，下表汇总了本仓所有核心规范、契约、关键源文件与实测证据报告。
+下表汇总核心规范、契约、关键源文件与实测证据。完整清单见[文档总目录](README.md)。
 
 ### 7.1 核心规范与契约索引
 
 | 规范文档 | 核心定位与章节内容 |
 |---|---|
-| `docs/protocol-v1.md` | **协议 v1 唯一权威规格**。覆盖信封定义 (§1)、方法集 (§2)、事件主题 (§3)、鉴权与配对 (§4)、断流恢复 (§5)、名册扩展 (§9, §16)、输入框对等 (§10)、提问与审批 (§11, §24)、看板扩展 (§12)、子代理线程 (§13, §22)、后台任务 (§14)、增量应答 (§15)、Agent 通道 (§17)、深历史分页 (§18)、审批重放 (§19)、帧压缩 (§20)、会话 Fork (§21)、命令通道 (§23)、会话管理 (§25)、小队通道 (§27)、推送通道与实况卡 (§28-§30, §36)、用量卡片与趋势 (§31, §33)、离线代认领 (§32)、可交互微前端回复 (§35)。 |
+| `docs/protocol-v1.md` | **协议 v1 唯一权威规格**。覆盖信封定义 (§1)、方法集 (§2)、事件主题 (§3)、鉴权与配对 (§4)、断流恢复 (§5)、名册扩展 (§9, §16)、输入框对等 (§10)、提问与审批 (§11, §24)、看板扩展 (§12)、子代理线程 (§13, §22)、后台任务 (§14)、增量应答 (§15)、Agent 通道 (§17)、深历史分页 (§18)、审批重放 (§19)、帧压缩 (§20)、会话 Fork (§21)、命令通道 (§23)、会话管理 (§25)、小队通道 (§27)、推送通道与实况卡 (§28-§30, §36)、Android 推送 (§40)、用量卡片与趋势 (§31, §33)、离线代认领 (§32)、可交互微前端回复 (§35)。 |
 | `docs/contract-dsh-api.md` | **DSH 宿主底层 HTTP / 事件流契约勘察**。基于 `@deepseek-ai/dsh@0.2.0-rc.2` 逆向与接口分析，梳理 `POST /api/<endpoint>` RPC 与 `ws://<host>/api/remote.mux` 内部通道。 |
 | `docs/account-and-subscription.md` | **账号与订阅体系权威规范**。约定登录墙机制、API 路由、SQLite 表结构、StoreKit 2 产品档位 (Free/Plus/Pro)、配对加密 Vault 格式及 Webhook 签名证书校验机制。 |
 | `docs/measurement-protocol.md` | **锁屏后 Tailnet 数据面恢复实测协议**。定义人侧实测步骤、TCP Dial 判定标准与恢复阶梯衡量机制。 |
@@ -445,23 +457,22 @@ Whale 前端基于 SwiftUI 构建，设计语言全面拥抱现代化控制层�
 
 | 架构分层 | 模块 / 源码路径 | 核心符号 / 职责说明 |
 |---|---|---|
-| **协议内核** | `Remote/Sources/RemoteKit/Envelope.swift` | `Envelope`, `ServerFrame`, 10 MiB 上限守卫, 裸 DEFLATE 编解码 |
-| **协议内核** | `Remote/Sources/RemoteKit/SeqTracker.swift` | `SeqTracker`, `Verdict`, 连接级序号连续性与漏帧判定 |
-| **协议内核** | `Remote/Sources/RemoteKit/ReconnectPolicy.swift` | `ReconnectPolicy`, 纯函数指数退避曲线与抖动注入 |
-| **协议内核** | `Remote/Sources/RemoteKit/BridgeClient.swift` | `BridgeClient`, URLSessionWebSocketTask 封装, 请求表关联, 心跳与前台看门狗 |
-| **协议内核** | `Remote/Sources/RemoteKit/ProtocolV1.swift` | 协议常量集、方法名、事件名与能力名称枚举定义 |
-| **安全加密** | `Remote/Sources/RemoteKit/DeviceIdentity.swift` | `DeviceSigner`, Secure Enclave P-256 与 CryptoKit 软件回退实现 |
-| **安全加密** | `Remote/Sources/RemoteKit/SecretStore.swift` | `SecretStore`, 基于 Data Protection Keychain 的本地安全凭据存取 |
-| **安全加密** | `Remote/Sources/RemoteKit/Pairing/PairingVault.swift` | `PairingVault`, `VaultCipher`, AES-GCM 端到端加密与零知识存储封包 |
+| **协议内核** | `ios/Sources/RemoteKit/Envelope.swift` | `Envelope`, `ServerFrame`, 10 MiB 上限守卫, 裸 DEFLATE 编解码 |
+| **协议内核** | `ios/Sources/RemoteKit/SeqTracker.swift` | `SeqTracker`, `Verdict`, 连接级序号连续性与漏帧判定 |
+| **协议内核** | `ios/Sources/RemoteKit/ReconnectPolicy.swift` | `ReconnectPolicy`, 纯函数指数退避曲线与抖动注入 |
+| **协议内核** | `ios/Sources/RemoteKit/BridgeClient.swift` | `BridgeClient`, URLSessionWebSocketTask 封装, 请求表关联, 心跳与前台看门狗 |
+| **协议内核** | `ios/Sources/RemoteKit/ProtocolV1.swift` | 协议常量集、方法名、事件名与能力名称枚举定义 |
+| **安全加密** | `ios/Sources/RemoteKit/DeviceIdentity.swift` | `DeviceSigner`, Secure Enclave P-256 与 CryptoKit 软件回退实现 |
+| **安全加密** | `ios/Sources/RemoteKit/SecretStore.swift` | `SecretStore`, 基于 Data Protection Keychain 的本地安全凭据存取 |
+| **安全加密** | `ios/Sources/RemoteKit/Pairing/PairingVault.swift` | `PairingVault`, `VaultCipher`, AES-GCM 端到端加密与零知识存储封包 |
 | **服务端** | `Server/go/cmd/accountservice/main.go` | 纯 Go 账号服务主入口, 路由挂载与生命周期管理 |
 | **服务端** | `Server/go/internal/api/assertion.go` | `POST /v1/auth/assertion` 短期 ES256 JWT 签发与 `/.well-known/jwks.json` |
 | **服务端** | `Server/go/internal/api/jwtverify.go` | Apple ID 登录 JWKS 公钥缓存与 RS256 签名校验器 |
 | **服务端** | `Server/go/internal/api/appstoreverify.go` | StoreKit 2 交易与 App Store 通知证书链校验 (`x5c` 到内置根证书) |
 | **服务端** | `Server/go/internal/api/push.go` | APNs HTTP/2 推送中继代理、滑动窗口去重与限流实现 |
-| **微前端** | `Remote/Sources/RemoteKit/UISurfaces.swift` | `UISurface`, 可交互卡片状态模型与元数据协议表示 |
-| **微前端** | `Remote/App/UISurfacePool.swift` | `UISurfacePool`, `WKWebView` 视口感知 LRU 实例池与进程复用管理 |
-| **实况活动** | `Remote/Sources/RemoteKit/SessionActivity.swift` | `SessionActivity`, ActivityKit 实况活动与灵动岛数据模型及纯函数 Reducer |
-| **历史测量仪** | `Sources/MeasureKit/ProbeEngine.swift` | 锁屏数据面探测内核, 真实 TCP Dial 周期性探测与恢复阶梯驱动器 |
+| **微前端** | `ios/Sources/RemoteKit/UISurfaces.swift` | `UISurface`, 可交互卡片状态模型与元数据协议表示 |
+| **微前端** | `ios/App/UISurfacePool.swift` | `UISurfacePool`, `WKWebView` 视口感知 LRU 实例池与进程复用管理 |
+| **实况活动** | `ios/Sources/RemoteKit/SessionActivity.swift` | `SessionActivity`, ActivityKit 实况活动与灵动岛数据模型及纯函数 Reducer |
 
 ### 7.3 关键验收证据与实测基线归档
 

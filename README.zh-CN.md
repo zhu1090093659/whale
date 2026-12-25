@@ -1,176 +1,215 @@
-# Whale
+# Whale · DeepSeek Harness (DSH) 手机遥控客户端
 
 [English](README.md) | 简体中文
 
-Whale 是 **DeepSeek Harness (DSH)** 的开源移动遥控客户端。它通过协议 v1（WebSocket 上的 JSON 帧）连接运行中的 DSH 宿主，让你在手机上跟进智能体会话、回答提问与审批、切换模型与推理力度、协调多代理工作。Whale 是遥控器，不是端侧智能体运行时：模型推理、工具调用与代码执行都留在宿主上。
+Whale 是开源的 iOS 与 Android 客户端，把手机连到正在运行的 DeepSeek Harness (DSH) 宿主。只要能连上宿主，就能在手机上看智能体会话的实时输出、回答提问与审批、切换模型、操作任务看板。模型、工具和代码执行都留在宿主上，手机只负责显示和控制。
 
-iOS 客户端位于 [`ios/`](ios/)，原生 Android 客户端位于 [`android/`](android/)。两端实现同一套协议 v1：相同帧信封、配对流程与 WebSocket 路径（`/ios/v1` 为兼容线路保持不变的既有路径）。Android 使用 Kotlin、Jetpack Compose，最低支持 Android 12（API 31）。
+<p align="center">
+  <a href="https://github.com/zhu1090093659/whale/releases"><img src="https://img.shields.io/github/v/release/zhu1090093659/whale?include_prereleases&amp;style=flat-square" alt="Release"></a>
+  &nbsp;
+  <a href="https://github.com/zhu1090093659/whale/actions/workflows/android.yml"><img src="https://img.shields.io/github/actions/workflow/status/zhu1090093659/whale/android.yml?branch=main&amp;style=flat-square&amp;label=android" alt="Android CI"></a>
+  &nbsp;
+  <img src="https://img.shields.io/github/stars/zhu1090093659/whale?style=flat-square" alt="Stars">
+  &nbsp;
+  <img src="https://img.shields.io/badge/iOS-26.0%2B-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="iOS 26.0+">
+  &nbsp;
+  <img src="https://img.shields.io/badge/Android-12%2B-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="Android 12+">
+  &nbsp;
+  <img src="https://img.shields.io/badge/DSH-%3E%3D0.3.0--rc.4-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="DSH >=0.3.0-rc.4">
+  &nbsp;
+  <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License">
+</p>
 
-## 平台状态
+<p align="center">
+  <strong>DeepSeek Harness (DSH) 智能体的原生手机遥控器</strong><br>
+  <em>实时会话 · 审批与提问 · 任务看板 · 智能体小队 · 团队协作 · 通知 · 多宿主</em>
+</p>
 
-| 组件 | 位置 | 技术栈 | 状态 |
-|---|---|---|---|
-| iOS / iPadOS 客户端 | [`ios/`](ios/) | SwiftUI + `RemoteKit` Swift 包，部署目标 iOS 26.0+ | 已实现；已在 iPhone 物理真机验证 |
-| Android 客户端 | [`android/`](android/) | Kotlin + Jetpack Compose / Material 3，Android 12+（API 31） | 源码已实现；仍需构建与设备验证 |
-| 协议 v1 | [`docs/protocol-v1.md`](docs/protocol-v1.md) | WebSocket（`GET /ios/v1`）、JSON 文本帧、单帧上限 10 MiB | 已冻结线路规格 |
-| 账号与中继服务 | [`Server/`](Server/) | Go 1.23（`net/http` + `modernc.org/sqlite`） | 已实现（直连宿主配对不依赖它） |
+<div align="center">
 
-## 核心能力
+[项目简介](#项目简介) · [功能](#功能) · [快速开始](#快速开始) · [兼容性](#兼容性) · [从源码构建](#从源码构建) · [常见问题](#常见问题) · [已知限制](#已知限制) · [文档](#文档) · [参与贡献](#参与贡献)
 
-**协议层能力（与平台无关）：**
+</div>
 
-- **实时会话与流式渲染：** 按连接序号跟踪与缺口检测（`SeqTracker`）、断线重连退避与快照追平、流式 token 渲染、带耗时的思考块折叠、语法高亮代码块、GFM 表格，以及入参/差异对比/检索结果等结构化工具卡片。
-- **人机协同控制：** 交互式提问卡片（单选、多选、自由输入、跳过）与工具审批卡片，具备一次性结算与防重放；会话中切换模型与推理力度；一键打断、追问排队与历史分页回溯。
-- **多代理编排：** 子代理嵌套线程、按工作区与运行态分组的名册、Squads 小队通讯录与派发，以及五列任务看板（含定时调度与层级子任务）。
-- **团队协同：** Team Hub 公开/私有频道、`@` 提及、统一可操作收件箱，以及与看板镜像联动的工单系统。
-- **受控微前端（`ui.v1`）：** 智能体可下发独立交互卡片，在受控沙箱 Web 视图（iOS 上为 `WKWebView`）中渲染，限制网络与外跳策略，事件经消息桥作为工具结果回传宿主；提交后锁定为只读回执，并按视口感知回收离屏实例。
-- **配对与安全：** 宿主回环地址签发的一次性 bootstrap token（30 秒有效）、P-256 挑战应答配对（`pair.begin` → 签名 nonce → `pair.finish`，有 Secure Enclave 时使用硬件密钥）、设备令牌存 Keychain，以及可选的零知识云端配对保险库（端侧 AES-GCM 加密）。
+## 项目简介
 
-**平台系统集成：** iOS 提供实况活动、WidgetKit、控制中心、Siri/快捷指令、分享扩展与 APNs；Android 提供进行中会话通知、在线卡片通知操作、Glance 小组件、快捷方式、分享草稿、CameraX/ML Kit 扫码配对、FCM、Google Play Billing，以及带 CSP 加固的 `ui.v1` WebView。
+Whale 是 DSH 的遥控器，由两个使用同一套协议的原生 App 组成。两端都只向宿主建立一条 WebSocket，设备支持时用硬件密钥配对，每次重连后重新读取宿主状态，因此宿主始终是唯一的事实来源。
 
-## 仓库结构
+| 会话列表 | 工具审批 | 任务看板 |
+| --- | --- | --- |
+| ![Whale 安卓端会话列表：按工作区分组，可筛选运行中与等待处理的会话](docs/screenshots/android/zh/sessions.png) | ![Whale 安卓端对话页：工具审批卡片，提供拒绝与允许一次](docs/screenshots/android/zh/approval.png) | ![Whale 安卓端任务看板：停在运行中一列](docs/screenshots/android/zh/board.png) |
+
+图为安卓端深色主题，由界面测试用示例数据渲染，不是手机截屏。
+
+### 按场景查找
+
+| 场景 | 能力 | 入口 |
+| --- | --- | --- |
+| 盯一个长时间运行的任务，需要时介入 | 实时会话，配审批与提问卡片 | [实时会话](#实时会话与人工介入) |
+| 安排工作、定时执行、重跑失败的卡片 | 五列任务看板，支持排程与子任务 | [任务看板](#任务看板与智能体小队) |
+| 在手机上启动一名评审或整个小队 | 智能体小队、成员、运行与预设 | [智能体小队](#任务看板与智能体小队) |
+| 回复同事、评审工单 | Team Hub 收件箱、工单与提及 | [团队协作](#团队协作) |
+| 在笔记本和工作站之间切换 | 多台已配对宿主，凭据各自独立 | [配对与宿主](#配对宿主与安全) |
+| 安装安卓版 | CI 发布的签名 APK | [快速开始](#快速开始) |
+| 自己运行账号或中继服务 | Go 服务与 SQLite | [`Server/`](Server/README.md) |
+
+### 平台状态
+
+| 组件 | 技术栈 | 状态 |
+| --- | --- | --- |
+| [iOS / iPadOS 客户端](ios/README.md) | SwiftUI 与 `RemoteKit` Swift 包，iOS 26.0+ | 已实现；已在 iPhone 真机验证 |
+| [Android 客户端](android/README.md) | Kotlin、Jetpack Compose 与 Material 3，Android 12+（API 31） | 已实现；由 CI 构建、测试并签名；尚未通过真机验收 |
+| [协议 v1](docs/protocol-v1.md) | `/ios/v1` 上的 WebSocket，JSON 文本帧，单帧上限 10 MiB | 线路规格已冻结 |
+| [账号与中继服务](Server/README.md) | Go 1.23、`net/http`、SQLite | 已实现；直连配对不需要它 |
+
+## 功能
+
+### 实时会话与人工介入
+
+打开宿主上的任意会话，边生成边看。会话列表按工作区分组，并标出哪些正在运行、哪些在等你处理。
+
+- **看得清的输出**：回复按 Markdown 渲染，代码高亮、表格可读；思考过程折叠并显示耗时；每次工具调用收成一张紧凑卡片，展开可看参数、差异或检索结果。
+- **在手机上做决定**：工具审批和选择题、自由填写的提问都以卡片送达。每张卡只结算一次，未处理的请求在重连后会重新送达。
+- **运行中随时控制**：切换模型与推理强度、调整权限模式、打断当前回合、排队追加消息、从某条消息衍生会话，或向前翻阅历史。
+
+### 任务看板与智能体小队
+
+看板读写的是 DSH 桌面端同一份账本，任何一边的改动都会出现在另一边。
+
+| 任务详情 | 智能体运行 | 设置 |
+| --- | --- | --- |
+| ![Whale 安卓端任务详情：提示词、运行设置与固定在底部的操作](docs/screenshots/android/zh/task.png) | ![Whale 安卓端智能体运行记录：运行中、已结束与失败](docs/screenshots/android/zh/agents.png) | ![Whale 安卓端设置首页：账号、已配对宿主与服务](docs/screenshots/android/zh/settings.png) |
+
+- **五列看板**：新建、编辑、运行、重跑、归档与强制结束卡片，支持标签、子任务、单次或 cron 排程，并可为每张卡单独指定模型与权限。
+- **智能体小队**：浏览小队、成员与预设，启动单个成员或整个小队，并打开任意一次运行对应的会话。
+- **子代理线程**：派生出的智能体在父会话下保留自己的线程，跟进它的工作不会丢掉主对话。
+
+### 团队协作
+
+Team Hub 是可选的云端服务，用来共享工单。收件箱汇总指派给你的工单、待评审、提问和未读提及；工单会镜像到任务看板。工具审批从不经过它。
+
+### 可交互卡片（`ui.v1`）
+
+智能体可以用一张自包含的网页来提问。Whale 在受限网络与跳转的沙箱 Web 视图里渲染它，把第一次操作作为工具结果返回，之后保留一份只读回执。
+
+### 系统集成
+
+- **iOS**：实况活动与灵动岛、WidgetKit 小组件、控制中心控件、Siri 与快捷指令、分享扩展，以及 APNs。
+- **Android**：带卡片操作的进行中会话通知、Glance 小组件、应用快捷方式、分享草稿、CameraX 与 ML Kit 扫码配对、可选的 FCM，以及 Google Play Billing。
+
+### 配对、宿主与安全
+
+- **一次性配对**：宿主签发的令牌 30 秒有效、只能用一次。手机对 P-256 挑战签名后，拿到自己的、可撤销的设备令牌。
+- **密钥留在设备上**：设备支持时，签名密钥存于 Secure Enclave 或 Android Keystore；设备令牌存于 Keychain 或由 Keystore 包装加密的存储。
+- **多台宿主**：每台宿主有独立的凭据与缓存。可选的加密保险库在手机之间同步配对，服务端只保存密文。
+
+## 快速开始
+
+### 系统要求
+
+- 一台装有 [`dsh-remote-bridge`](https://github.com/zhu1090093659/dsh-web/tree/main/packages/dsh-remote-bridge) 的 DSH 宿主，要求 DSH `>=0.3.0-rc.4`。桥接插件在 `dsh-web` 仓库，不在本仓。
+- Android 12+ 手机，或 iOS 26.0+ 的 iPhone、iPad。
+- 手机能连到宿主：同一网络、隧道或中继均可。
+
+### 三步上手
+
+1. **准备宿主**：运行 `dsh plugin --profile web add @linxin666/dsh-remote-bridge@latest` 安装桥接插件，然后重启 `dsh web`。聚合包 `@linxin666/dsh-web-all` 已包含它。
+2. **安装 App**：Android 从 [Releases](https://github.com/zhu1090093659/whale/releases) 下载 APK；iOS 需[从源码构建](ios/README.md#build-and-sign)，测试版消息发布在 [Discord](https://discord.gg/JdKTTdpUH)。
+3. **配对**：在宿主上打开 **设置 → 远程连接**，显示配对二维码，再用 Whale 的连接页扫描。
+
+没有桌面页面时，在宿主本机请求一个令牌，把返回内容和 origin 一起填进 Whale。只填 origin，例如 `ws://<host>:<port>` 或 `wss://<relay>`，`/ios/v1` 由客户端补全。
+
+```sh
+curl -s http://127.0.0.1:<port>/remote-bridge/pair/token
+```
+
+这个端点只应答本机回环请求，不能通过隧道访问。
+
+## 兼容性
+
+| 项目 | 支持范围 |
+| --- | --- |
+| 宿主 | DSH `>=0.3.0-rc.4`，并安装 `dsh-remote-bridge` |
+| 协议 | `/ios/v1` 上的 v1；可选功能在握手时按能力协商 |
+| iOS / iPadOS | 26.0 及以上 |
+| Android | 12（API 31）及以上 |
+| Origin | `wss://` 不限；Android 只对回环、局域网与 `.local` 主机接受 `ws://` |
+| 语言 | 英文与简体中文 |
+
+## 从源码构建
+
+`make help` 列出仓库的全部任务，完整步骤由各平台指南维护。
+
+| 部分 | 需要 | 命令 | 指南 |
+| --- | --- | --- | --- |
+| 离线门禁 | macOS、Xcode 27.1、Node.js 20+、Python 3 | `make check` | [开发指南](docs/DEVELOPMENT.md) |
+| iOS App | Xcode 27.1；签名需要 Apple 账号 | `xcodebuild` | [`ios/README.md`](ios/README.md#build-and-sign) |
+| Android App | JDK 17、Android SDK 35 | `make android-test`、`make android-build` | [`android/README.md`](android/README.md#build-and-test) |
+| 服务端 | Go 1.23+ | 在 `Server/go` 下运行 `go test ./...` | [`Server/README.md`](Server/README.md) |
+| 形式化模型 | Java 21、TLA+ 工具、装有 `z3-solver` 的 Python | `bash formal/run.sh` | [`formal/REPORT.md`](formal/REPORT.md) |
+
+### 仓库结构
 
 ```text
-ios/                  iOS 客户端：SwiftUI App、小组件、分享扩展、RemoteKit Swift 包、project.yml
-android/              Android 客户端：Compose App、协议/会话/编排/账号域、小组件与通知
-Server/               可选后端服务：
-  go/                 Go 模块，含 cmd/accountservice 与 cmd/relayservice
-  migrations/         SQLite 数据库迁移
-docs/                 协议、架构、特性、账号与法律规格（主要为中文）
-formal/               TLA+ 与 Z3 形式化模型及验证报告
-scripts/              离线门禁、宿主/中继探针、基准测试与设备辅助脚本
-discord/              维护者自用的 Discord 社区机器人（Node.js 运维工具，不属于 App）
-.agents/notes/        单次变更决策记录（中文）
-Makefile              统一任务入口（make help）
-LICENSE, NOTICE       Apache License 2.0 与版权归属声明
+ios/                  iOS 客户端：SwiftUI App、小组件、分享扩展、RemoteKit 包
+android/              Android 客户端：Compose App，协议、会话、看板、账号与团队各域
+Server/               可选的 Go 账号与中继服务、SQLite 迁移
+docs/                 协议、架构、功能、账号与法律文档
+formal/               TLA+ 与 Z3 模型及报告
+scripts/              离线门禁、协议探针、基准与真机辅助脚本
+discord/              维护者运行的社区机器人，不属于 App
+.github/workflows/    Android 检查与发布
+.agents/notes/        决策记录
 ```
 
-原始真机日志与截图（`docs/evidence/`）仅作本地验收证据留存，已由 `.gitignore` 排除，不对外发布。
+## 常见问题
 
-## 连接 DSH 宿主
+**手机会运行模型或我的代码吗？** 不会。一切都在 DSH 宿主上运行，手机只发送提示词和决定，并显示结果。
 
-宿主侧桥接服务**不在**本仓，而是 DSH 宿主插件生态中的 `dsh-remote-bridge`（见 [`dsh-web`](https://github.com/zhu1090093659/dsh-web) 仓库的 `packages/dsh-remote-bridge`）。
+**需要注册账号吗？** 不需要。直接配对自己的宿主不用账号。登录后才有加密配对保险库、推送中继凭据、订阅和中继权限。
 
-1. **Origin 地址：** 在 Whale 中填写手机可达的宿主 origin（局域网地址、隧道或中继，例如 `ws://<host>:<port>` 或 `wss://<relay>`）。只填 origin——`/ios/v1` 路径由客户端自动拼接。
-2. **在宿主本机签发 bootstrap token：** `GET /remote-bridge/pair/token` 同时校验来源 socket 为 loopback 且 `Host` 头指向本机，因此必须在宿主本机请求（例如 `curl -s http://127.0.0.1:<port>/remote-bridge/pair/token`，不能走公网隧道签发）。token 有效期 30 秒，首次使用即作废。
-3. **完成配对：** 在 App 中填入 origin，并粘贴 token / bootstrap JSON，或扫描包含它们的二维码。配对流程为 `pair.begin` → 对解码后的 nonce 做 P-256 签名 → `pair.finish`，签发的设备令牌存入平台安全存储（iOS Keychain；Android 由 Keystore 包装加密）。
+**配对提示令牌无效怎么办？** 令牌 30 秒过期且只能用一次。重新显示二维码再扫一次。
 
-直连自己 DSH 宿主的 WebSocket 配对**不需要**运行 `Server/` 里的 Go 账号服务。只有在使用云端账号登录（Apple / GitHub）、跨设备加密配对库同步、APNs/FCM 推送中继凭据、App Store/Google Play 订阅权益或自建中继 grant 时，才需要 `Server/` 的账号与中继服务。
+**不在家里的网络也能连吗？** 可以，通过桥接插件的中继或隧道，见[桥接插件文档](https://github.com/zhu1090093659/dsh-web/tree/main/packages/dsh-remote-bridge)。
 
-## 构建与测试
+**安卓提示无法安装更新，为什么？** Android 只接受同一把签名密钥的更新。装过本机调试包的手机要先卸载一次并重新配对，之后的版本可以直接覆盖安装。
 
-`make help` 列出仓库任务入口。大部分本地门禁在 macOS 上离线即可运行，不需要真机或模拟器。
+**为什么安卓也用 `/ios/v1` 这个路径？** 它是已冻结协议的一部分，两端共用。
 
-### 离线检查（建议先跑）
+## 已知限制
 
-前置条件：macOS + Xcode 27.1（Swift 6 工具链、iOS 26.0+ SDK）用于 Swift 测试，Node.js 20+ 与 Python 3 用于脚本。
+- Android 目前都是预发布版。单测、Lint 和签名在 CI 中完成，但还没有通过真机验收。
+- 发布的 APK 不带 Firebase 配置，因此 FCM 远程推送不可用，连接期间的通知不受影响。FCM 还要求宿主公告 `push.fcm.v1`。
+- 少数直接来自宿主或协议层的报错会显示英文原文。
+- iOS 的折叠屏与窄屏布局没有在真机上验证；验收只在一台 iPhone 17 上进行。
+- 官方 App 在 App Store 的分发不含欧盟地区，这不影响源码的许可证。
 
-```sh
-make check        # make structure + make test + make alignment
-make test         # cd ios && xcrun swift test（在 macOS 上跑 RemoteKitTests，无需模拟器）
-make bench        # release 模式的 RemoteKitBench 微基准
-```
+## 文档
 
-### iOS App 构建与签名
-
-仓库已提交生成好的 `ios/Whale.xcodeproj`，日常构建**不需要**安装 XcodeGen。只有修改了 `ios/project.yml` 需要重新生成工程时才用（`cd ios && xcodegen generate`）。SwiftPM 会拉取 `project.yml` 声明的第三方包（`swift-markdown-ui`、`iconoir-swift`）并构建本地 `RemoteKit` 包。
-
-**无签名编译检查（无需 Apple 开发者账号）：**
-
-```sh
-cd ios
-xcodebuild -project Whale.xcodeproj -scheme Whale \
-  -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug \
-  CODE_SIGNING_ALLOWED=NO build
-```
-
-**用你自己的开发者账号真机签名：** `ios/project.yml` 默认写的是原作者的 App ID（`dev.dsh.Whale`、`dev.dsh.Whale.WhaleWidgets`、`dev.dsh.Whale.WhaleShare`）和 App Group `group.dev.dsh.Whale`，示例里的团队号为 `P7595YVTRB`。Apple 不允许另一个团队重复注册已被占用的 bundle ID，因此用你自己的账号签名需要：
-
-1. 把 `ios/project.yml` 里的 `bundleIdPrefix` 和三个 `PRODUCT_BUNDLE_IDENTIFIER` 换成你自己域名下的标识。
-2. 把三个 entitlements 文件（`ios/App/Whale.entitlements`、`ios/Widgets/WhaleWidgets.entitlements`、`ios/ShareExtension/WhaleShare.entitlements`）以及 `ios/Sources/RemoteKit/SharedSnapshot.swift` 里的 `group.dev.dsh.Whale` 换成你自己团队下注册的 App Group ID。
-3. 重新生成工程（`cd ios && xcodegen generate`），并去 Apple Developer 后台手动注册该 App Group——Xcode 自动签名能建 App ID 和描述文件，但不会替你创建 App Group（细节见 [`ios/README.md`](ios/README.md)）。
-4. 构建并安装：
-
-   ```sh
-   cd ios
-   xcodebuild -project Whale.xcodeproj -scheme Whale \
-     -sdk iphoneos -destination 'generic/platform=iOS' \
-     -configuration Debug -derivedDataPath build/dd-foundation \
-     DEVELOPMENT_TEAM=<你的团队ID> CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates build
-   ```
-
-推送通知（APNs）、Apple 登录和应用内购还需要你自己的 App Store Connect 应用、APNs 密钥与对应服务端配置。
-
-### Android 构建与测试
-
-前置条件：JDK 17 与 Android SDK 35。仓库已提交 Gradle Wrapper，不需要 Android Studio 生成工程。
-
-```sh
-make android-test   # 协议、会话、编排、账号与 Team 域的 JVM 单元测试
-make android-build  # 构建 Debug APK
-```
-
-`android/app/google-services.json` 明确不入库。存在该文件时才启用可选 Google Services 插件并生成 FCM 资源；没有它仍可编译，远程推送显示未配置。Play 购买校验与 Pub/Sub 通知所需服务端配置见 [`docs/account-and-subscription.md`](docs/account-and-subscription.md)。
-
-推送到 `main` 且改动了 `android/` 时，CI 会把签名后的 APK 以预发布版本发到 [Releases](https://github.com/zhu1090093659/whale/releases)；签名与版本规则见 [android/README.md](android/README.md#releases)。
-
-### 后端服务（`Server/`）
-
-需要 Go 1.23+，不依赖 CGO 或外部 Web 框架（`CGO_ENABLED=0` 可出静态二进制）。
-
-```sh
-cd Server/go
-go vet ./...
-go test ./...
-CGO_ENABLED=0 go build -trimpath -o account-service ./cmd/accountservice
-CGO_ENABLED=0 go build -trimpath -o relay-service ./cmd/relayservice
-```
-
-`accountservice` 启动时必须配置 `DATABASE_PATH` 和 `APPLE_BUNDLE_ID`（缺省 `HOST=127.0.0.1`、`PORT=8787`）；所有凭据与可选登录提供方都通过环境变量注入（完整表见 [`Server/go/README.md`](Server/go/README.md)）。`/legal/privacy` 与 `/legal/terms` 读取 `docs/legal/*.md` 并用环境变量 `CONTACT_EMAIL` 替换 `{{CONTACT_EMAIL}}`。如果你要对外运营公开服务，请先阅读 [`docs/legal/README.md`](docs/legal/README.md)：法律文本里还有标为「待填」的运营主体字段（法定名称、地址、适用法域等），必须填你自己的主体信息。
-
-### 形式化模型与社区机器人
-
-- `formal/` 存放 TLA+ 与 Z3 模型及复跑脚本 `bash formal/run.sh`。脚本依赖 Java 21（`openjdk@21`）、`tla2tools.jar` 与装有 `z3-solver` 的 Python 环境；可用环境变量 `JAVA`、`TLA_JAR`、`PYTHON`、`STATES_ROOT` 覆盖默认值（默认指向维护者本机的 `/tmp/formal-tools` 与 Homebrew 路径）。详见 [`formal/REPORT.md`](formal/REPORT.md)。
-- `discord/` 是维护者社区运维工具，其测试可离线运行：`node --test discord/test/ discord/bot/test/`；实际运行机器人需要你自己的 Discord token（放在仓库之外）。
-
-## 文档导航
-
-`docs/` 下的规格与 `.agents/notes/` 下的决策记录以中文为主；`README.md` 与 `ios/README.md` 为英文。
+`docs/`、`Server/`、`discord/` 下的文档和决策记录是中文，两份平台指南是英文。完整清单见[文档索引](docs/README.md)。
 
 | 文档 | 语言 | 内容 |
-|---|---|---|
-| [`docs/protocol-v1.md`](docs/protocol-v1.md) | 中文 | 冻结的协议 v1 线路规格：信封、方法、主题、错误码、配对、能力协商与扩展 |
-| [`ios/README.md`](ios/README.md) | 英文 | iOS 模块拓扑、XcodeGen 与签名细节、App Group、配对、DEBUG 启动驱动与测量通道 |
-| [`android/README.md`](android/README.md) | 英文 | Android 模块拓扑、构建测试与 FCM/Play 配置 |
-| [`docs/android-architecture.md`](docs/android-architecture.md) | 中文 | Android 数据域边界、安全与系统集成决策 |
-| [`Server/go/README.md`](Server/go/README.md) | 中文 | Go 账号与中继服务参考：端点、环境变量、限流与中继准入 |
-| [`Server/README.md`](Server/README.md) | 中文 | 服务端概览、构建命令与部署说明 |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 中文 | 三平面架构（直连控制面、中继面、账号/管理面）与安全边界 |
-| [`docs/FEATURES.md`](docs/FEATURES.md) | 中文 | 功能行为与交互规格 |
+| --- | --- | --- |
+| [`ios/README.md`](ios/README.md) | 英文 | iOS 构建、签名、配对、启动参数与测量通道 |
+| [`android/README.md`](android/README.md) | 英文 | Android 构建、配对、FCM、Play Billing 与发布 |
+| [`docs/protocol-v1.md`](docs/protocol-v1.md) | 中文 | 冻结的线路规格：信封、方法、主题、错误、配对与扩展 |
+| [`docs/FEATURES.md`](docs/FEATURES.md) | 中文 | 功能行为细节 |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 中文 | 系统平面、协议内核、安全与服务端 |
+| [`docs/android-architecture.md`](docs/android-architecture.md) | 中文 | Android 各域职责、恢复与安全边界 |
+| [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | 中文 | 工具链、构建通道、真机验证与门禁 |
 | [`docs/account-and-subscription.md`](docs/account-and-subscription.md) | 中文 | 账号、订阅与权益契约 |
-| [`docs/legal/README.md`](docs/legal/README.md) | 中文 | 隐私政策与服务条款正文源说明及运营者待办 |
-| [`formal/REPORT.md`](formal/REPORT.md) | 中文 | 形式化模型、反例与修复验证报告 |
-
-注意：`docs/` 下部分历史文档仍描述早期构建通道或已退役的根目录 Tailscale 测量包（根 `Package.swift`，已于 `79d9334` 删除）。当前可用的构建命令以本 README、`ios/README.md`、`Server/go/README.md` 和 `make help` 为准。
-
-## 路线图
-
-- **Android 验证：** 原生源码已落地；发布前仍须跑完整 Gradle/JVM 门禁与物理真机的 UI、配对、FCM、Play 验收。外部 `dsh-web` 桥须实现协议 v1 §40 才能端到端使用 FCM。
-- **非目标：** 在手机上跑模型或直接执行智能体工具。Whale 始终定位为 DSH 宿主的遥控器。
+| [`Server/README.md`](Server/README.md) | 中文 | 服务概览、部署与安全模型 |
+| [`Server/go/README.md`](Server/go/README.md) | 中文 | 端点、环境变量与中继准入 |
+| [`docs/legal/README.md`](docs/legal/README.md) | 中文 | 法律页面的正文源，以及运营者需要填写的内容 |
+| [`formal/REPORT.md`](formal/REPORT.md) | 中文 | 模型、反例与修复 |
 
 ## 参与贡献
 
-- 提交前跑 `make check`。改动 `Server/go` 时另在 `Server/go` 下跑 `go test ./...`；改动 `discord/` 时跑 `node --test discord/test/ discord/bot/test/`。
-- 保持两个移动客户端不链接 Tailscale 或其他 VPN/传输框架；它们只讲 WebSocket 协议 v1。
-- 绝不提交凭据、`.p8` 密钥、配对 token 或 `docs/evidence/` 产物。
-- 非平凡的设计、流程或测试策略决策按 [`.agents/notes/README.md`](.agents/notes/README.md) 记录在 `.agents/notes/`。
+- 提交前运行 `make check`。改动 `android/` 时另跑 `make android-test`，改动 `Server/go` 时跑 `go test ./...`，改动 `discord/` 时跑 `node --test discord/test/ discord/bot/test/`。
+- 两个客户端都不得引入 Tailscale 或其他 VPN、传输框架，它们只使用普通 WebSocket。
+- 不要提交凭据、签名密钥、配对令牌、`google-services.json` 或 `docs/evidence/` 下的任何内容。
+- 非平凡的决策按[说明](.agents/notes/README.md)记录到 `.agents/notes/`。
 
-## 开源许可
+## 许可证
 
-Whale 基于 **Apache License 2.0** 开源；见 [`LICENSE`](LICENSE) 与 [`NOTICE`](NOTICE)。
-
-Copyright 2026 zhu1090093659。
-
-通过 SwiftPM 与 Go modules 拉取的第三方库遵循其各自的许可证，许可证正文以各依赖仓库为准。
-
-官方 Whale App 在 App Store 的分发排除欧盟地区；该 App Store 分发策略与约束本仓库源码的 Apache-2.0 许可证相互独立。
+Apache License 2.0，见 [`LICENSE`](LICENSE) 与 [`NOTICE`](NOTICE)。Copyright 2026 zhu1090093659。第三方库遵循各自的许可证。

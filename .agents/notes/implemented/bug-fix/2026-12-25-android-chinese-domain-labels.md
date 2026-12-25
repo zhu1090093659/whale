@@ -12,6 +12,10 @@ Status: implemented
 
 补齐会话归档运行中操作、复制会话 ID、归档确认说明、名称必填等资源，并补齐看板列、权限、计划状态、星期与预算的中英资源。`LocalizationResourcesTest` 校验默认资源与简体中文资源的键完全一致、除品牌名、示例地址和 Cron 技术名外不存在未翻译的同值项，并断言本次发现的归档菜单与看板列、权限、每周摘要确为中文。
 
+## Alternatives considered
+
+<!-- agent-note-format: alternatives-not-recorded (pre-format Agent Note) -->
+
 ## Consequences
 
 领域单测和协议字段仍看到原英文值；中文设备只在这些值的显示位置翻译。后续新增资源若漏掉中文会被键集测试拦住，但直接新增硬编码英文仍需代码审查发现。来自宿主的任意自由文本错误保留原文，不伪造翻译。安卓全量 182 项单测通过，Lint 无错误，Debug APK 重新构建；真机菜单截图尚未补。

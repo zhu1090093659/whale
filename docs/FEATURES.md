@@ -1,8 +1,21 @@
-# Whale (DSH Remote) 功能特性全景手册
+# Whale 功能手册 · 每个能力在手机上如何表现
 
-本文档系统记录 Whale 作为 DeepSeek Harness (DSH) 原生 iOS 客户端所具备的全部端上交互、多代理调度、受控微前端、系统级生态集成、多形态自适应布局，以及云端安全与账单体系。宝宝在查阅、验证与演进产品各模块时，应将本文档作为权威的功能特性参考手册。
+<p align="center">
+  <strong>以 iOS 客户端为基准的功能行为参考</strong><br>
+  <em>会话流 · 多代理 · 微前端 · 系统集成 · 自适应布局 · 账号与同步 · 多宿主</em>
+</p>
 
----
+本文逐项说明 Whale 作为 DeepSeek Harness (DSH) 遥控客户端的功能行为，供实现、验收和回归时对照。它以 iOS 实现为准；Android 遵循同一套协议，界面组织不同，见 [android-architecture.md](android-architecture.md)。
+
+- **看概览：** 功能一览在[根 README](../README.zh-CN.md#功能)。
+- **查线路细节：** 方法名、载荷与错误码以 [protocol-v1.md](protocol-v1.md) 为准。
+- **对照代码：** 第 8 节的矩阵列出每项功能对应的类型。
+
+<div align="center">
+
+[会话流](#1-实时智能体交互与会话流-live-conversational-remote-control) · [多代理](#2-多代理协作与组织管理-multi-agent--organizational-workflows) · [微前端](#3-受控微前端交互微界面-interactive-ui-surfaces--uiv1) · [系统集成](#4-深度系统原生生态集成-ios-platform-integration) · [自适应](#5-多形态与自适应视觉设计-adaptive-form-factors--visuals) · [账号与同步](#6-账号加密与云端同步-account-security--sync) · [多宿主](#7-多主机切换-multi-host-switching) · [功能矩阵](#8-功能特性矩阵与系统能力对照表)
+
+</div>
 
 ## 1. 实时智能体交互与会话流 (Live Conversational Remote Control)
 
@@ -105,7 +118,7 @@ Whale 围绕高吞吐、低延迟的智能体（Agent）流式对话场景设计
 - **任意节点会话分支 (Session Fork)**：
   - 在转录流的任意用户或智能体消息气泡上长按，可选择「分叉会话 (Fork Session)」。
   - 客户端向宿主发送携带 `parentSessionId` 与指定消息 `seq` 的 `session.fork` 指令。
-  - 宿主从源会话该序列号处切断并派生出全新的独立 Session，继承前序对话历史与环境上下文，使宝宝能够并行探索不同的技术方案而完全不污染主会话上下文。
+  - 宿主从源会话该序列号处切断并派生出全新的独立 Session，继承前序对话历史与环境上下文，使用户能够并行探索不同的技术方案而完全不污染主会话上下文。
 
 ---
 
@@ -431,7 +444,7 @@ Whale 确立了业界领先的数据安全与隐私保护标杆，构建了多�
 
 ## 7. 多主机切换 (Multi-Host Switching)
 
-Whale 具备在单台 iOS 设备上管理、切换多台 DSH 宿主工作站的能力，并建立端到端加密的多主机配对云端同步机制。本节系统记录已落地的数据面、服务面与状态机实现（界面层的主机芯片与切换面板等交互在下一轮合入）。
+Whale 具备在单台 iOS 设备上管理、切换多台 DSH 宿主工作站的能力，并建立端到端加密的多主机配对云端同步机制。本节记录数据面、服务面与状态机；界面入口是会话页的宿主标识（`HostChip`）与切换面板（`HostSwitcherSheet`）。
 
 ### 7.1 本地主机账本 (HostLedger & PairedHost)
 - **多主机本地数据模型 (PairedHost)**：定义 9 个标量字段的宿主状态持久化结构：`id`（本地唯一标识，配对时生成）、`alias`（显示别名，重名自动追加数字消歧）、`origin`（裸 ws/wss 地址）、`relayOrigin`（可选中继会合点）、`deviceID`（宿主授予的设备标识）、`pairedAt`（配对时刻）、`lastUsedAt`（最后切换或使用时刻，用作排序主键）、`lastSessionID`（最后停留的会话 ID，用于切换直达 landing）、`vaultHostID`（关联的云端 vault 记录标识）。

@@ -1,62 +1,37 @@
-# 账号服务 Go 版（第二切片）
+# Whale 账号与中继服务（Go） · 端点与配置参考
 
-`Server/go/` 是用 Go 重写的账号服务。第一切片做了基础设施与十条端点，第二切片把先前回 501 的
-端点全部补齐：配对 vault、推送中继四条、App Store 通知入账与权益自愈、`/admin`、`/legal/*`，
-以及第一切片欠下的两条限流。路径、请求体、成功响应与错误码逐条对齐 Worker 时代冻结下来的契约
-（被退场的两版实现见 git 历史），不引入 Web 框架，只用标准库 `net/http`。
+<p align="center">
+  <img src="https://img.shields.io/badge/Go-1.23%2B-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="Go 1.23+">
+  &nbsp;
+  <img src="https://img.shields.io/badge/storage-SQLite-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="SQLite">
+  &nbsp;
+  <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License">
+</p>
 
-现在没有任何端点再回 501。
+<p align="center">
+  <strong>accountservice 与 relayservice 的实现参考</strong><br>
+  <em>标准库 net/http · 无 CGO · 真实 HTTP 集成测试 · 凭据只读环境变量</em>
+</p>
 
-## 目录结构
+`Server/go/` 是 Whale 账号服务与自建中继的实现。HTTP 层只用标准库 `net/http`，存储用纯 Go 的 SQLite 驱动，可构建为不依赖 CGO 的单个二进制。部署位置、管理页与安全模型见 [`../README.md`](../README.md)。
 
+- **契约优先：** 路径、请求体、响应与错误码对齐 [`docs/account-and-subscription.md`](../../docs/account-and-subscription.md)。
+- **启动时检查：** 必需变量缺失就拒绝启动；可选能力缺失只关闭对应端点，并在启动报告里按组列出。
+- **测试走真实链路：** 单测用真实 HTTP 监听和临时 SQLite，外部服务换成进程内的本地服务。
+
+## 快速开始
+
+```sh
+cd Server/go
+PORT=18787 DATABASE_PATH=/tmp/account.db APPLE_BUNDLE_ID=<bundle id> go run ./cmd/accountservice
+curl -s http://127.0.0.1:18787/healthz
 ```
-Server/go/
-  go.mod  go.sum                  module dsh/accountservice，Go 1.23，唯一依赖 modernc.org/sqlite
-  cmd/accountservice/main.go      入口：配置、开库、迁移、法律页目录、限流清理定时器、监听、SIGTERM 收尾
-  internal/config/config.go       环境变量白名单与逐条问题清单
-  internal/obs/log.go             每行一个 JSON 的日志
-  internal/store/store.go         开库（WAL/busy_timeout）、迁移执行器、迁移目录探测
-  internal/store/users.go         users / identities / entitlements / pairing_vaults / 删号审计
-  internal/store/sessions.go      会话：签发、按 sha256 查、撤销、滑动续期
-  internal/store/billing.go       订阅流水、权益重算、试用时刻、audit_log
-  internal/store/appstore.go      appstore_events 的幂等写入
-  internal/store/push.go          push_devices 与 push_marks
-  internal/store/pairing.go       配对 vault 的读写
-  internal/store/ratelimit.go     rate_limits 的固定窗口计数与过期清理
-  internal/store/admin.go         管理面的列表、改档、停用恢复
-  internal/api/server.go          路由、健康检查、鉴权后的分发、/v1/me 的权益自愈入口
-  internal/api/json.go            错误信封、JSON 编解码、256 KiB 读体上限
-  internal/api/ratelimit.go       两条限流的桶、429、客户端 IP
-  internal/api/auth.go            Apple/GitHub 登录、身份绑定与解绑、会话鉴权、/v1/me
-  internal/api/github.go          GitHub OAuth 三次调用（兑换、资料、验证邮箱）
-  internal/api/jwtverify.go       RS256 验签与 JWKS 缓存（Apple identityToken）
-  internal/api/assertion.go       ES256 断言签发与 JWKS 公布
-  internal/api/pairing.go         配对 vault 端点（旧单条两条 + 多主机集合三条）
-  internal/api/relaytoken.go      relayToken 的 HS256 签发与校验
-  internal/api/relaygrant.go      relay grant 的签发（会话鉴权）与内部换判定端点（回环 + 共享密钥）
-  internal/api/apns.go            APNs 载荷、provider token 缓存、HTTP/2 投递
-  internal/api/fcm.go             FCM data-only 载荷、RS256 OAuth 缓存、HTTP v1 投递
-  internal/api/googleplay.go      Play subscriptionsv2、OAuth、状态与商品映射
-  internal/api/googleplaynotify.go Play 同步与 Pub/Sub OIDC 通知入账
-  internal/api/push.go            推送四条端点的分派与三档去重限流
-  internal/api/appstore_roots.go  固定的 Apple 根证书（Apple Root CA - G3 / G2）
-  internal/api/appstoreverify.go  JWS 与 x5c 三级链验签
-  internal/api/appstorenotify.go  通知入账、幂等、未知产品与未映射账号
-  internal/api/appstoreapi.go     App Store Server API 查询与 GET /v1/me 的自愈
-  internal/api/admin.go           管理页：ADMIN_TOKEN、列表搜索、改档、停用恢复、303
-  internal/api/adminlookup.go     按邮箱查账号：ADMIN_TOKEN 同源、只回 user_id 与邮箱、审计留掩码
-  internal/api/legal.go           法律页渲染与 docs/legal 的定位
-  internal/api/secretpath.go      短串公钥路由常量（由脚本从两份参考实现抽取，值相同）
-  internal/api/*_test.go          真实 HTTP + 临时 SQLite 的集成测试
-  internal/relay/config.go        自建中继（cmd/relayservice）的配置、公开后缀与主机名判据
-  internal/relay/control.go       claim/release、错误词表与档位准入闸
-  internal/relay/grant.go         relay grant 的换判定客户端与档位 → 额度映射
-  internal/relay/quota.go         按实例记的并发上限与当日出口字节账本
-  internal/relay/store.go         租约库（relay_leases）与数值额度列
-  internal/relay/bridge.go        连接器会合点、流表与顶替语义
-  internal/relay/stream.go        HTTP/WebSocket 流的搬运与出口字节记账
-  internal/relay/server.go        路由、连接器与下游两条入口、两条限流窗口
-  cmd/relayservice/main.go        入口：配置、开租约库、24 小时 GC、监听
+
+构建两个二进制：
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o account-service ./cmd/accountservice
+CGO_ENABLED=0 go build -trimpath -o relay-service ./cmd/relayservice
 ```
 
 ## 端点与源码对应表
@@ -65,7 +40,7 @@ Server/go/
 |---|---|---|
 | GET | `/healthz` | `internal/api/server.go`（不碰库，返回 `{"ok":true,"rev":<BUILD_REV 或 null>}`） |
 | GET | `/readyz` | `internal/api/server.go` + `store.Ping` |
-| GET | 短串公钥路由与 `/.well-known/jwks.json` | `internal/api/assertion.go`，`cache-control: public, max-age=300` |
+| GET | `/v1/keys` 与 `/.well-known/jwks.json` | `internal/api/assertion.go`，`cache-control: public, max-age=300` |
 | GET | `/legal/privacy`、`/legal/terms` | `internal/api/legal.go`（渲染 `docs/legal/*.md`，填充 `{{CONTACT_EMAIL}}`） |
 | GET/POST | `/admin`、`/admin/*` | `internal/api/admin.go`（列表搜索、改档、停用恢复，303 + Location） |
 | POST | `/v1/admin/users/lookup` | `internal/api/adminlookup.go`（ADMIN_TOKEN 与 `/admin` 同源，按邮箱查账号：200 `{"user_id","email"}`、400 `invalid_request`、401 `unauthorized`、404 `user_not_found`；每次查询留一行审计，邮箱掩码成 `a***@example.com`） |
@@ -125,51 +100,94 @@ Server/go/
 
 ## 推送与计费面
 
-- relayToken 是 HS256 JWT，`sub` 是用户、`fp` 是设备指纹、有效期 90 天；行的
-  `relay_issued_at`/`relay_expires_at` 必须与令牌逐字相同，否则旧令牌一律不认。
-- 中心侧三档去重：同一事件 30 秒、同一会话 10 秒、同一设备每分钟 30 条；被挡下的请求回
-  `{"ok":true,"delivered":0,"dead":0}`，不落标记、不排队、不补发。
+- relayToken 是 HS256 JWT，`sub` 是用户、`fp` 是设备指纹、有效期 90 天；行的 `relay_issued_at`/`relay_expires_at` 必须与令牌逐字相同，否则旧令牌一律不认。
+- 中心侧三档去重：同一事件 30 秒、同一会话 10 秒、同一设备每分钟 30 条；被挡下的请求回 `{"ok":true,"delivered":0,"dead":0}`，不落标记、不排队、不补发。
 - APNs 的 410 / `BadDeviceToken` / `Unregistered` 清令牌：通知删整行，实况卡只摘那一张卡。
 - FCM 只有明确 `UNREGISTERED` / `NOT_FOUND` 才删整行；其它错误不删、不重试。Android 通知为 data-only，服务账号私钥与 OAuth token 不入库、不进日志。
-- 通知入账的幂等键是 `notificationUUID`，没有时退回整段载荷的 sha256；x5c 三级链必须收敛到
-  两张固定的 Apple 根，任一环不合就是 401 `bad_signature`。
-- `GET /v1/me` 只在权益空或已过期、且同一行 60 秒内没查过时打一次 App Store Server API；
-  查不到、查失败都只打一行 warn，本次响应照旧 200。
+- 通知入账的幂等键是 `notificationUUID`，没有时退回整段载荷的 sha256；x5c 三级链必须收敛到两张固定的 Apple 根，任一环不合就是 401 `bad_signature`。
+- `GET /v1/me` 只在权益空或已过期、且同一行 60 秒内没查过时打一次 App Store Server API；查不到、查失败都只打一行 warn，本次响应照旧 200。
 
 ## 自建中继与档位准入
 
 自建中继（`cmd/relayservice`，`internal/relay`）与账号服务是两个进程、两个库，靠三段边界分工：
 
-- **账号服务只签发与判定**：`POST /v1/relay/grant` 给 plus/pro 会话签一枚 30 天的 HS256 JWT
-  （claims 是 `sub` / `scp=relay.claim` / `iat` / `exp`），free 会话 403 `tier-required`；
-  `POST /internal/relay/grant` 只认回环来源加 `x-relay-internal` 共享密钥，把一枚 grant
-  换成当场档位（`{"tier","expiresAt"}`），任何失败一律 403 `grant-invalid`。
-- **中继只问不判**：宿主的 claim 正文带可选键 `grant`，中继把它原样送到上面那条内部端点。
-  没有 grant、或判定得到 free 都是 403 `tier-required`；凭据换不动是 403 `grant-invalid`；
-  账号服务自身出事回 500 `internal`——那一次不是对凭据的判定，宿主该按退避重试。
-  前两条在宿主那边同一档待遇（释放第二租约、停止公告、6 小时冷却、新 grant 一到立刻重试），
-  所以 `grant-invalid` 不是终局。接了账号服务时，claim 的窗口额度在档位闸**之前**就花掉：
-  被 grant 拒掉的那一次同样计费，于是“握着合法 id+secret、grant 却是坏的宿主”没法把
-  账号服务那条回环端点当放大器用。
-- **额度落在租约行上**：plus 64 并发流 / 每日 2 GiB 出口，pro 128 / 8 GiB；超限只拒新流
-  （429 `quota-exceeded`），已经建立的流继续跑，日计数按 UTC 零点归零且只在内存里。
-  租约表只多两列数值（`stream_limit`、`daily_bytes`），**没有任何一列指向账号**：
-  grant 的 `sub` 只在中继的内存里用来问一次档位，问完即弃。
-- **附挂要求租约新鲜**：宿主每 6 小时 claim 一次，所以 `claimed_at` 超过 24 小时的行在
-  连接器入口回 403 `lease-stale`——停掉 claim 的机器不能永久占着会合点，它重新 claim
-  一次就恢复。已经建立的连接不打断：这道门只在附挂那一刻判。
+- **账号服务只签发与判定**：`POST /v1/relay/grant` 给 plus/pro 会话签一枚 30 天的 HS256 JWT（claims 是 `sub` / `scp=relay.claim` / `iat` / `exp`），free 会话 403 `tier-required`；`POST /internal/relay/grant` 只认回环来源加 `x-relay-internal` 共享密钥，把一枚 grant 换成当场档位（`{"tier","expiresAt"}`），任何失败一律 403 `grant-invalid`。
+- **中继只问不判**：宿主的 claim 正文带可选键 `grant`，中继把它原样送到上面那条内部端点。没有 grant、或判定得到 free 都是 403 `tier-required`；凭据换不动是 403 `grant-invalid`；账号服务自身出事回 500 `internal`——那一次不是对凭据的判定，宿主该按退避重试。前两条在宿主那边同一档待遇（释放第二租约、停止公告、6 小时冷却、新 grant 一到立刻重试），所以 `grant-invalid` 不是终局。接了账号服务时，claim 的窗口额度在档位闸**之前**就花掉：被 grant 拒掉的那一次同样计费，于是“握着合法 id+secret、grant 却是坏的宿主”没法把账号服务那条回环端点当放大器用。
+- **额度落在租约行上**：plus 64 并发流 / 每日 2 GiB 出口，pro 128 / 8 GiB；超限只拒新流（429 `quota-exceeded`），已经建立的流继续跑，日计数按 UTC 零点归零且只在内存里。租约表只多两列数值（`stream_limit`、`daily_bytes`），**没有任何一列指向账号**：grant 的 `sub` 只在中继的内存里用来问一次档位，问完即弃。
+- **附挂要求租约新鲜**：宿主每 6 小时 claim 一次，所以 `claimed_at` 超过 24 小时的行在连接器入口回 403 `lease-stale`——停掉 claim 的机器不能永久占着会合点，它重新 claim 一次就恢复。已经建立的连接不打断：这道门只在附挂那一刻判。
 
-两侧的环境变量是同一份契约，名字逐字相同：`RELAY_INTERNAL_SECRET`（账号服务校验、中继发送）
-与中继侧的 `RELAY_GRANT_URL`（缺省 `http://127.0.0.1:18787/internal/relay/grant`，只许回环：
-grant 是 30 天的凭据）。中继侧没配 `RELAY_INTERNAL_SECRET` 时它不判档位。
+两侧的环境变量是同一份契约，名字逐字相同：`RELAY_INTERNAL_SECRET`（账号服务校验、中继发送）与中继侧的 `RELAY_GRANT_URL`（缺省 `http://127.0.0.1:18787/internal/relay/grant`，只许回环：grant 是 30 天的凭据）。中继侧没配 `RELAY_INTERNAL_SECRET` 时它不判档位。
 
-协议层不动：`proto` 仍 1、`minor` 仍 21。`hello.r` 的能力名 `relay.tier.v1`、`hello.r.relay`、
-`relay.grant` 帧与名册 schema 4 都在宿主与手机那一侧；Go 中继只是透传管道，它读的只有
-claim 正文里那一个 `grant` 键。
+协议层不动：`proto` 仍 1、`minor` 仍 21。`hello.r` 的能力名 `relay.tier.v1`、`hello.r.relay`、`relay.grant` 帧与名册 schema 4 都在宿主与手机那一侧；Go 中继只是透传管道，它读的只有 claim 正文里那一个 `grant` 键。
 
-## 与参考实现的已知偏差
+## 目录结构
 
-第一切片的两条偏差（501 排在鉴权前、限流未实现）随本切片消失，下面每一条都是有意的、可解释的差异。
+```text
+Server/go/
+  go.mod  go.sum                  module dsh/accountservice，Go 1.23；直接依赖 modernc.org/sqlite 与 gorilla/websocket
+  cmd/accountservice/main.go      入口：配置、开库、迁移、法律页目录、限流清理定时器、监听、SIGTERM 收尾
+  internal/config/config.go       环境变量白名单与逐条问题清单
+  internal/obs/log.go             每行一个 JSON 的日志
+  internal/store/store.go         开库（WAL/busy_timeout）、迁移执行器、迁移目录探测
+  internal/store/users.go         users / identities / entitlements / pairing_vaults / 删号审计
+  internal/store/sessions.go      会话：签发、按 sha256 查、撤销、滑动续期
+  internal/store/billing.go       订阅流水、权益重算、试用时刻、audit_log
+  internal/store/appstore.go      appstore_events 的幂等写入
+  internal/store/push.go          push_devices 与 push_marks
+  internal/store/pairing.go       配对 vault 的读写
+  internal/store/ratelimit.go     rate_limits 的固定窗口计数与过期清理
+  internal/store/admin.go         管理面的列表、改档、停用恢复
+  internal/api/server.go          路由、健康检查、鉴权后的分发、/v1/me 的权益自愈入口
+  internal/api/json.go            错误信封、JSON 编解码、256 KiB 读体上限
+  internal/api/ratelimit.go       两条限流的桶、429、客户端 IP
+  internal/api/auth.go            Apple/GitHub 登录、身份绑定与解绑、会话鉴权、/v1/me
+  internal/api/github.go          GitHub OAuth 三次调用（兑换、资料、验证邮箱）
+  internal/api/jwtverify.go       RS256 验签与 JWKS 缓存（Apple identityToken）
+  internal/api/assertion.go       ES256 断言签发与 JWKS 公布
+  internal/api/pairing.go         配对 vault 端点（旧单条两条 + 多主机集合三条）
+  internal/api/relaytoken.go      relayToken 的 HS256 签发与校验
+  internal/api/relaygrant.go      relay grant 的签发（会话鉴权）与内部换判定端点（回环 + 共享密钥）
+  internal/api/apns.go            APNs 载荷、provider token 缓存、HTTP/2 投递
+  internal/api/fcm.go             FCM data-only 载荷、RS256 OAuth 缓存、HTTP v1 投递
+  internal/api/googleplay.go      Play subscriptionsv2、OAuth、状态与商品映射
+  internal/api/googleplaynotify.go Play 同步与 Pub/Sub OIDC 通知入账
+  internal/api/push.go            推送四条端点的分派与三档去重限流
+  internal/api/appstore_roots.go  固定的 Apple 根证书（Apple Root CA - G3 / G2）
+  internal/api/appstoreverify.go  JWS 与 x5c 三级链验签
+  internal/api/appstorenotify.go  通知入账、幂等、未知产品与未映射账号
+  internal/api/appstoreapi.go     App Store Server API 查询与 GET /v1/me 的自愈
+  internal/api/admin.go           管理页：ADMIN_TOKEN、列表搜索、改档、停用恢复、303
+  internal/api/adminlookup.go     按邮箱查账号：ADMIN_TOKEN 同源、只回 user_id 与邮箱、审计留掩码
+  internal/api/legal.go           法律页渲染与 docs/legal 的定位
+  internal/api/secretpath.go      短串公钥路由常量（由脚本从两份参考实现抽取，值相同）
+  internal/api/*_test.go          真实 HTTP + 临时 SQLite 的集成测试
+  internal/relay/config.go        自建中继（cmd/relayservice）的配置、公开后缀与主机名判据
+  internal/relay/control.go       claim/release、错误词表与档位准入闸
+  internal/relay/grant.go         relay grant 的换判定客户端与档位 → 额度映射
+  internal/relay/quota.go         按实例记的并发上限与当日出口字节账本
+  internal/relay/store.go         租约库（relay_leases）与数值额度列
+  internal/relay/bridge.go        连接器会合点、流表与顶替语义
+  internal/relay/stream.go        HTTP/WebSocket 流的搬运与出口字节记账
+  internal/relay/server.go        路由、连接器与下游两条入口、两条限流窗口
+  cmd/relayservice/main.go        入口：配置、开租约库、24 小时 GC、监听
+```
+
+## 测试与验收
+
+```sh
+cd Server/go
+CGO_ENABLED=0 go vet ./...
+CGO_ENABLED=0 go test ./... -count=1
+CGO_ENABLED=0 go build -trimpath -o /tmp/accountservice ./cmd/accountservice
+```
+
+测试用临时 SQLite 文件加真实 HTTP 监听；Apple 的 JWKS、GitHub 的两次 REST、APNs 与 App Store Server API 的出口都换成进程内的本地服务，签名与验签都是真算法，没有对被测代码打桩。覆盖：Apple/GitHub 建号与身份复用、identityToken 的 nonce/aud/exp/iss/算法失败、绑定与解绑的四种拒绝码、会话过期/撤销/停用/滑动续期、注销账号、断言可被 JWKS 验签、两条健康检查、迁移幂等、配对 vault 的往返与覆盖与越权与体积、推送登记复用与撤销与载荷与 provider token 与失效令牌清理与三档限流、通知入账与幂等与链验失败与未知产品与未映射账号与 EXPIRED 回落、权益自愈的四条分支、管理页的三条访问控制与改档与停用恢复的 303、法律页的标题渲染与占位符填充、按邮箱查账号的四种响应与掩码审计、两条 429、relay grant 的签发与内部换判定与两道门与回环判据与 grant 不进日志、中继的档位准入四态（无 grant / free / 坏凭据 / 账号服务出事）与错误顺序、额度两档的并发上限（64 / 128）与日出口字节与跨 UTC 零点归零、以及“额度进列、grant 与身份不落库”。
+
+手工验收：`DATABASE_PATH=/tmp/account.db APPLE_BUNDLE_ID=<bundle> PORT=0 ./accountservice`，随后 `curl` 两条健康检查；`PORT=0` 时真实端口打在 `listening` 那行日志里。`go build` 的产物不进仓库。
+
+## 与参考实现的差异
+
+参考实现是已退役的 Worker 版与 selfhost 版（见 git 历史）。下面每一条都是有意的差异。
 
 1. **客户端 IP 来源**：参考实现读 `X-Forwarded-For` 的第一段，其次 `X-Real-IP`，都缺时退到套接字对端地址。nginx 用 `$proxy_add_x_forwarded_for` 把客户端自己写的那一段留在最前面、把自己看到的那一段追加在最后，于是首段可以逐请求换一个、换一个新的限流桶。这里只在对端是回环地址时才采信转发头（`/internal/relay/grant` 那条内部端点仍是只看套接字对端，不放宽），采信时先 `X-Real-IP`（nginx 直接写的 `$remote_addr`）、再 `X-Forwarded-For` 的**最后**一段，都没有才退回对端地址；对端不是回环地址时这些头一概不看。账号服务的登录窗口与中继的 claim、附挂两条窗口用的是同一套判据。
 2. **限流过期清理**：参考实现挂在 10 分钟定时器上，这里同样是 10 分钟定时器，清理 SQL 相同（`rate_limits` 与 `push_marks`）。
@@ -189,34 +207,13 @@ claim 正文里那一个 `grant` 键。
 16. **迁移器跳过点号开头的隐藏文件**：macOS 打包会往迁移目录塞 `._*.sql`，参考实现把它当迁移执行，账本会多出垃圾记录。
 17. **SQLite 连接池上限固定为 1**：单写者的 SQLite 用一条连接最省心，也不会撞上 `SQLITE_BUSY`。
 18. **出站 HTTP 客户端带超时**；Apple/GitHub/APNs/StoreKit 的基地址在配置结构里可改（测试用），不额外读环境变量。
-19. **中继的档位闸是配置出来的能力**：部署里没给中继配 `RELAY_INTERNAL_SECRET` 时，claim 不判档位、额度列写零，行为与本切片之前逐字相同——那种部署不是这条链路的一环，硬要求 grant 只会让它整体不可用。
+19. **中继的档位闸是配置出来的能力**：部署里没给中继配 `RELAY_INTERNAL_SECRET` 时，claim 不判档位、额度列写零——那种部署不是这条链路的一环，硬要求 grant 只会让它整体不可用。
 
-## 测试与验收
+## 已知限制
 
-```sh
-cd Server/go
-CGO_ENABLED=0 go vet ./...
-CGO_ENABLED=0 go test ./... -count=1
-CGO_ENABLED=0 go build -trimpath -o /tmp/accountservice ./cmd/accountservice
-```
+- 没有许可证签发，也没有 `/v1/license` 端点。
+- SQLite 连接池固定为 1，服务按单机单写者设计。
 
-测试用临时 SQLite 文件加真实 HTTP 监听；Apple 的 JWKS、GitHub 的两次 REST、APNs 与
-App Store Server API 的出口都换成进程内的本地服务，签名与验签都是真算法，没有对被测代码打桩。
-覆盖：Apple/GitHub 建号与身份复用、identityToken 的 nonce/aud/exp/iss/算法失败、绑定与解绑的四种拒绝码、
-会话过期/撤销/停用/滑动续期、注销账号、断言可被 JWKS 验签、两条健康检查、迁移幂等、
-配对 vault 的往返与覆盖与越权与体积、推送登记复用与撤销与载荷与 provider token 与失效令牌清理与三档限流、
-通知入账与幂等与链验失败与未知产品与未映射账号与 EXPIRED 回落、权益自愈的四条分支、
-管理页的三条访问控制与改档与停用恢复的 303、法律页的标题渲染与占位符填充、
-按邮箱查账号的四种响应与掩码审计、两条 429、
-relay grant 的签发与内部换判定与两道门与回环判据与 grant 不进日志、
-中继的档位准入四态（无 grant / free / 坏凭据 / 账号服务出事）与错误顺序、
-额度两档的并发上限（64 / 128）与日出口字节与跨 UTC 零点归零、
-以及“额度进列、grant 与身份不落库”。
+## 许可证
 
-手工验收：`DATABASE_PATH=/tmp/account.db APPLE_BUNDLE_ID=<bundle> PORT=0 ./accountservice`，
-随后 `curl` 两条健康检查；`PORT=0` 时真实端口打在 `listening` 那行日志里。
-`go build` 的产物不进仓库。
-
-## 本切片之外仍未实现
-
-- 许可证签发与 `/v1/license`：参考实现已回滚该端点，Go 版不追这条。
+Apache License 2.0，见 [`LICENSE`](../../LICENSE)。

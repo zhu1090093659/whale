@@ -1,20 +1,27 @@
-# Whale DSH 反馈机器人
+# Whale 反馈机器人 · Discord 论坛自动回帖与分流
 
-零依赖 Node 实现：Discord Gateway 长连接 + magpie 模型调用，只做一件事——在 FEEDBACK 分类的三个论坛频道里自动回帖、打标签，答不了就转人工。
+<p align="center">
+  <img src="https://img.shields.io/badge/Node.js-26-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="Node.js 26">
+  &nbsp;
+  <img src="https://img.shields.io/badge/dependencies-0-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="零依赖">
+  &nbsp;
+  <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License">
+</p>
 
-Discord 里露给用户的东西一律英文：分类名（`FEEDBACK` / `COMMUNITY` / `VOICE`）、频道名、topic、标签名、置顶模板帖正文、机器人回复、系统提示词。日志、CLI 报错与本文档保持简体中文。
+<p align="center">
+  <strong>在反馈论坛里回帖、打标签，答不了就转人工</strong><br>
+  <em>Discord Gateway · 严格 JSON 输出 · 按模板追问 · 失败降级 · launchd 常驻</em>
+</p>
 
-运行环境：Node v26（用到 global WebSocket、global fetch、node:test；v24 与 v25 下单测同样全绿）。不装任何 npm 包。
+这个机器人服务于 Whale（DeepSeek Harness (DSH) 的手机遥控客户端）的社区服务器。它用 Discord Gateway 长连接接收新帖，经本机 magpie 网关调用模型，只在 FEEDBACK 分类的三个论坛频道里自动回复。
 
-## 实例与身份
+- **缺什么问什么：** 必填信息不全时，由程序拼出只含缺项的模板来追问，不替用户猜。
+- **不刷屏：** 同一帖最多自动回复 3 次；缺项没有变化就不再回帖。
+- **出错有退路：** 模型不可用时回复固定话术、打上 `Needs human`，并在 bot-ops 频道留一条摘要。
 
-- 目标服务器：Whale DSH，guild id 1565894382421286972，owner id 1005862327775662162。
-- 机器人实例：用户名 Whale，application id 1565900726763520040。
-- 常驻服务：本机 launchd 托管，label 为 dev.whale.discord-bot。
-- 环境变量与令牌：文件路径 ~/.config/whale-discord-bot/env（权限 chmod 600），令牌绝不写入仓库或代码。
-- 运行日志：discord/bot/state/bot.out.log 与 discord/bot/state/bot.err.log（即 bot.{out,err}.log）。
+Discord 里给用户看的内容一律是英文：分类名、频道名、topic、标签名、模板帖、机器人回复和系统提示词。日志、CLI 报错和本文档是中文。
 
-## 目录
+## 功能
 
 | 路径 | 作用 |
 | --- | --- |
@@ -28,17 +35,9 @@ Discord 里露给用户的东西一律英文：分类名（`FEEDBACK` / `COMMUNI
 
 频道结构的单一事实源是 `discord/structure.json`（由调度方维护，机器人只读）。文件缺失或损坏时回落到 index.mjs 里的内置默认值（`DEFAULT_STRUCTURE`），并在日志里留一行 `structure.fallback`。`DEFAULT_STRUCTURE` 与 `discord/structure.json` 保持逐字段零差异（实测 differences: 0），单测已锁定结构一致性，任一边漂移立即红灯。
 
-## 模型网关与选型
+## 快速开始
 
-- 模型通道：本机 magpie 网关 http://127.0.0.1:3425，提供 OpenAI 兼容的 /v1/chat/completions 接口。
-- 模型取值：MAGPIE_MODEL=antigravity/gemini-3.8-flash。
-- 选型理由与实测对比：
-  对同一个真实反馈提示词进行基准实测（该次实测发生在中文版本）：
-  - antigravity/gemini-3.8-flash：4.0 秒返回合法 JSON。
-  - ollama-cloud/deepseek-v4.1-flash:1017：需要 21.8 秒且 reasoning 吃掉大量 token。
-  由于机器人面向 Discord 社区用户实时交互，4 秒与 22 秒是交互体验的质变，且无需为 reasoning 消耗额外 token，因此选定 gemini-3.8-flash。
-
-## 启动
+需要 Node 26（用到全局 WebSocket、全局 fetch 与 `node:test`；24 与 25 下单测同样通过），不安装任何 npm 包。
 
 ```sh
 mkdir -p discord/bot/state
@@ -48,7 +47,7 @@ DISCORD_BOT_TOKEN=... MAGPIE_BASE_URL=http://127.0.0.1:3425 MAGPIE_MODEL=antigra
 
 缺 `DISCORD_BOT_TOKEN` 时立刻打印 `缺少环境变量 DISCORD_BOT_TOKEN：请先导出机器人令牌再启动。` 并以退出码 1 结束，不会连网。
 
-## 自检
+### 自检
 
 ```sh
 DISCORD_BOT_TOKEN=dummy node discord/bot/index.mjs --selfcheck
@@ -62,14 +61,32 @@ selfcheck ok checks=17/17 failed=0
 
 失败项会逐行打到 stderr，退出码 1。
 
-## 单元测试
+### 单元测试
 
 ```sh
 node --test discord/bot/test/                    # 目录形式（靠 test/index.js 兼容）
 node --test 'discord/bot/test/*.test.mjs'        # glob 形式，永远可用
 ```
 
-## launchctl 装载与卸载
+## 配置
+
+- 目标服务器：Whale DSH，guild id 1565894382421286972，owner id 1005862327775662162。
+- 机器人实例：用户名 Whale，application id 1565900726763520040。
+- 常驻服务：本机 launchd 托管，label 为 dev.whale.discord-bot。
+- 环境变量与令牌：文件路径 ~/.config/whale-discord-bot/env（权限 chmod 600），令牌绝不写入仓库或代码。
+- 运行日志：discord/bot/state/bot.out.log 与 discord/bot/state/bot.err.log（即 bot.{out,err}.log）。
+
+### 模型网关与选型
+
+- 模型通道：本机 magpie 网关 http://127.0.0.1:3425，提供 OpenAI 兼容的 /v1/chat/completions 接口。
+- 模型取值：MAGPIE_MODEL=antigravity/gemini-3.8-flash。
+- 选型理由与实测对比：
+  对同一个真实反馈提示词进行基准实测（该次实测发生在中文版本）：
+  - antigravity/gemini-3.8-flash：4.0 秒返回合法 JSON。
+  - ollama-cloud/deepseek-v4.1-flash:1017：需要 21.8 秒且 reasoning 吃掉大量 token。
+  由于机器人面向 Discord 社区用户实时交互，4 秒与 22 秒是交互体验的质变，且无需为 reasoning 消耗额外 token，因此选定 gemini-3.8-flash。
+
+## 常驻运行
 
 配置文件与日志路径：
 - env 配置文件：~/.config/whale-discord-bot/env（必须 chmod 600）。
@@ -148,3 +165,7 @@ tail -f discord/bot/state/bot.out.log | grep -v '"level":"debug"'
 - 「缺项未变化就不回帖」的判据放在进程内存里：重启后第一轮跟帖会再答一次（此后恢复去重），3 次配额是按帖落盘的，不受影响。
 - 打标签失败只留一行 `tags.apply-failed`，回帖照样成功，表现为「机器人回了但工单状态没变」。
 - Gateway 不做 resume：令牌失效或 Bot 页面的 Message Content intent 被关掉时，会进入「重连 8 次 → 退出码 1 → KeepAlive 10 秒后拉起」的死循环，日志快速增行并持续消耗 IDENTIFY 配额，需要手动 `launchctl bootout` 止损。
+
+## 许可证
+
+Apache License 2.0，见 [`LICENSE`](../../LICENSE)。

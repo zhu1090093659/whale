@@ -1,19 +1,38 @@
-# Whale account service（Go）
+# Whale 服务端 · DeepSeek Harness (DSH) 遥控客户端的账号与中继服务
 
-契约：§docs/account-and-subscription.md§（唯一对齐源）。本目录只实现服务端，客户端在 `ios/`。
+<p align="center">
+  <img src="https://img.shields.io/badge/Go-1.23%2B-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="Go 1.23+">
+  &nbsp;
+  <img src="https://img.shields.io/badge/storage-SQLite-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="SQLite">
+  &nbsp;
+  <img src="https://img.shields.io/badge/CGO-disabled-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="CGO disabled">
+  &nbsp;
+  <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License">
+</p>
 
-服务是 §go/internal§ 下的一个 Go 程序，端点表、环境变量、构建与测试的权威描述在 [go/README.md](go/README.md)。
+<p align="center">
+  <strong>Whale 的可选后端：单个 Go 二进制加一个 SQLite 文件</strong><br>
+  <em>账号登录 · 订阅权益 · 加密配对保险库 · 推送中继 · 自建中继准入</em>
+</p>
 
-## 资源
+服务端为 Whale 客户端提供账号、订阅、配对同步和推送中继。它是可选的：手机直接配对自己的 DeepSeek Harness (DSH) 宿主时不需要它，会话内容也从不经过它。
 
-| 资源 | 值 |
-|---|---|
-| 服务 | 一个 Go 二进制，§/opt/whale-go/account/account-go§，systemd 单元 §whale-account-go.service§ |
-| 域名 | §account.chatwithai.icu§，nginx 终止 TLS 后转发到 §127.0.0.1:18787§ |
-| 数据 | 一个 SQLite 文件，路径由 §DATABASE_PATH§ 指定 |
-| 构建 | §cd Server/go && CGO_ENABLED=0 go build -trimpath -o account-service ./cmd/accountservice§ |
+- **两个独立进程：** `accountservice` 管账号、权益与推送，`relayservice` 管自建中继；各有自己的库，只通过一条回环端点问答档位。
+- **缺配置就关功能：** 除数据库路径与 bundle id 外，凭据都是可选的。缺哪一组，就只关掉那一条路径，其余端点照常。
+- **服务端看不到配对凭据：** 配对保险库在手机上加密，服务端只存密文。
 
-## 本地
+接口契约以 [`docs/account-and-subscription.md`](../docs/account-and-subscription.md) 为准；端点、环境变量与测试的完整说明在 [`go/README.md`](go/README.md)。
+
+## 功能
+
+- **登录**：Apple 与 GitHub，一个账号可以绑定多种登录方式。
+- **订阅权益**：校验 App Store 与 Google Play 的购买和通知，统一写入权益。
+- **配对保险库**：按宿主保存密文，供同一账号的手机同步。
+- **推送中继**：代发 APNs 与 FCM，带去重和限流。
+- **团队断言**：签发 5 分钟以内的 ES256 断言，供 Team Hub 认人。
+- **管理页与法律页**：`/admin` 管理账号，`/legal/*` 渲染 `docs/legal/` 的正文。
+
+## 快速开始
 
 ```sh
 cd Server/go
@@ -22,48 +41,55 @@ go test ./...          # 真 HTTP + 临时 SQLite 的集成测试
 PORT=18787 DATABASE_PATH=/tmp/account.db APPLE_BUNDLE_ID=<bundle id> go run ./cmd/accountservice
 ```
 
-迁移在进程启动时应用（账本表 §schema_migrations§）；法律页正文从仓库根下的 §docs/legal/*.md§ 读取，目录由 §ResolveLegalDir§ 按显式配置、工作目录、可执行文件位置依次探测。
+迁移在进程启动时应用（账本表 `schema_migrations`）；法律页正文从仓库根下的 `docs/legal/*.md` 读取，目录由 `ResolveLegalDir` 按显式配置、工作目录、可执行文件位置依次探测。
 
 ## 部署
 
-目录、环境文件、systemd 单元与 nginx 配置见 dsh-web 仓库的 `docs/archive/2026-10-30-selfhost-services-deployment-handoff.md`；那一份的路径已经过时，线上实测是：
+| 资源 | 值 |
+|---|---|
+| 服务 | 一个 Go 二进制，`/opt/whale-go/account/account-go`，systemd 单元 `whale-account-go.service` |
+| 域名 | `account.chatwithai.icu`，nginx 终止 TLS 后转发到 `127.0.0.1:18787` |
+| 数据 | 一个 SQLite 文件，路径由 `DATABASE_PATH` 指定 |
+| 构建 | `cd Server/go && CGO_ENABLED=0 go build -trimpath -o account-service ./cmd/accountservice` |
+
+线上位置：
 
 | 项 | 线上位置 |
 |---|---|
-| 账号服务 | §/opt/whale-go/account/§（环境文件 §account.env§，单元 §whale-account-go.service§） |
-| 团队中枢 | §/opt/whale-go/hub/§（环境文件 §hub.env§，单元 §whale-hub-go.service§） |
-| 数据库 | §/var/lib/whale-go/account.db§、§/var/lib/whale-go/hub.db§ |
-| 登录 | 本机 SSH 别名 §dj§（§43.153.135.11§，用户 §ubuntu§，免密 §sudo§） |
+| 账号服务 | `/opt/whale-go/account/`（环境文件 `account.env`，单元 `whale-account-go.service`） |
+| 团队中枢 | `/opt/whale-go/hub/`（环境文件 `hub.env`，单元 `whale-hub-go.service`） |
+| 数据库 | `/var/lib/whale-go/account.db`、`/var/lib/whale-go/hub.db` |
+| 登录 | 本机 SSH 别名 `dj`（`43.153.135.11`，用户 `ubuntu`，免密 `sudo`） |
 
 ### 管理页
 
-§https://account.chatwithai.icu/admin§ 认 §ADMIN_TOKEN§（请求头 §x-admin-token§ 或查询参数 §?token=§）。下面这条从服务器环境文件取令牌并直接开页，值不经过剪贴板、也不进对话记录：
+`https://account.chatwithai.icu/admin` 认 `ADMIN_TOKEN`（请求头 `x-admin-token` 或查询参数 `?token=`）。下面这条从服务器环境文件取令牌并直接开页，值不经过剪贴板、也不进对话记录：
 
 ```sh
 open "https://account.chatwithai.icu/admin?token=$(ssh dj "grep '^ADMIN_TOKEN=' /opt/whale-go/account/account.env | cut -d= -f2-")"
 ```
 
-只看值：§ssh dj "grep '^ADMIN_TOKEN=' /opt/whale-go/account/account.env"§。
+只看值：`ssh dj "grep '^ADMIN_TOKEN=' /opt/whale-go/account/account.env"`。
 
-令牌只需要带在第一跳：开着令牌打开一次之后，服务把它种成一枚 §Path=/admin§ 的会话 cookie（§HttpOnly§、§SameSite=Lax§，经 https 时再加 §Secure§），搜索、改档、停用这些表单提交与 303 回列表都靠它。理由见 [.agents/notes/implemented/bug-fix/2026-10-31-admin-page-token-lives-in-the-url-only.md](../.agents/notes/implemented/bug-fix/2026-10-31-admin-page-token-lives-in-the-url-only.md)。换过令牌之后要重新用带 §token=§ 的地址打开一次。
+令牌只需要带在第一跳：开着令牌打开一次之后，服务把它种成一枚 `Path=/admin` 的会话 cookie（`HttpOnly`、`SameSite=Lax`，经 https 时再加 `Secure`），搜索、改档、停用这些表单提交与 303 回列表都靠它。理由见 [.agents/notes/implemented/bug-fix/2026-10-31-admin-page-token-lives-in-the-url-only.md](../.agents/notes/implemented/bug-fix/2026-10-31-admin-page-token-lives-in-the-url-only.md)。换过令牌之后要重新用带 `token=` 的地址打开一次。
 
-没有凭据的请求会拿到 403 页：那一页自己列了三种凭据，并带一个令牌输入框——把令牌粘进去按「进入」，等价于在地址栏加 §?token=§，同样会种下这枚 cookie。
+没有凭据的请求会拿到 403 页：那一页自己列了三种凭据，并带一个令牌输入框——把令牌粘进去按「进入」，等价于在地址栏加 `?token=`，同样会种下这枚 cookie。
 
-轮换：改 §account.env§ 里的 §ADMIN_TOKEN=§ 后 §sudo systemctl restart whale-account-go.service§，旧值立刻作废。§?token=§ 会留在浏览器历史里，用完关掉标签页。
+轮换：改 `account.env` 里的 `ADMIN_TOKEN=` 后 `sudo systemctl restart whale-account-go.service`，旧值立刻作废。`?token=` 会留在浏览器历史里，用完关掉标签页。
 
 ## 配置（值不入库，也不进文档）
 
-全部配置都是环境变量，生产由 §/opt/whale-go/account/account.env§ 经 systemd 的 §EnvironmentFile§ 注入；逐条缺省值与作用见 [go/README.md](go/README.md) 的环境变量一节。下面只记每组缺省时关掉哪条路径：
+全部配置都是环境变量，生产由 `/opt/whale-go/account/account.env` 经 systemd 的 `EnvironmentFile` 注入；逐条缺省值与作用见 [go/README.md](go/README.md) 的环境变量一节。下面只记每组缺省时关掉哪条路径：
 
-- §ADMIN_TOKEN§：Access 之外的兜底管理凭证（请求头 §x-admin-token§ 或 §?token=§）。没有它、也没有 Access 会话时，§/admin§ 一律 403。
-- §CONTACT_EMAIL§：法律页里 §{{CONTACT_EMAIL}}§ 的替换值。未配置时页面照常 200 并把占位符原样显示，§/healthz§ 的 §contactEmailConfigured§ 为 §false§。
-- §APPSTORE_IAP_KEY_ID§ / §APPSTORE_ISSUER_ID§ / §APPSTORE_PRIVATE_KEY§：App Store Server API 的 ES256 凭据。缺任意一项时 §GET /v1/me§ 不查 App Store，照常返回现有结论，§/healthz§ 的 §appStoreServerApiConfigured§ 为 §false§。
-- §APNS_KEY_ID§ / §APNS_TEAM_ID§ / §APNS_BUNDLE_ID§ / §APNS_PRIVATE_KEY_P8§：推送中继的 APNs 凭据（与 team-hub 同名）。私钥只在环境里，不入库、不进日志与错误响应。缺任意一项时 iOS 的 §/v1/push/relay§ 回 §503 NOT_CONFIGURED§，登记与状态查询照常工作。
-- §FCM_PROJECT_ID§ / §FCM_CLIENT_EMAIL§ / §FCM_PRIVATE_KEY§ / §FCM_ANDROID_APPLICATION_ID§：Android FCM HTTP v1 的服务账号与应用配置。缺任意一项时 Android relay 回 §503 NOT_CONFIGURED§；私钥和 OAuth token 只在进程内使用，不入库、不进日志。
-- §GOOGLE_PLAY_PACKAGE_NAME§ / §GOOGLE_PLAY_CLIENT_EMAIL§ / §GOOGLE_PLAY_PRIVATE_KEY§：Android Publisher 服务账号与 package。通知还需 §GOOGLE_PLAY_NOTIFICATION_AUDIENCE§ / §GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT§；缺省时对应同步或通知路径关闭，不影响 App Store 与免费遥控。
-- §RELAY_TOKEN_SECRET§：中继令牌的 HS256 密钥。缺它时 §/v1/push/*§ 一律 §503 NOT_CONFIGURED§（签不出、也验不了那枚令牌）。
-- §GITHUB_CLIENT_ID§ / §GITHUB_CLIENT_SECRET§：GitHub OAuth App 的凭据。缺任意一项时 §/v1/auth/github§ 与 §link(provider=github)§ 一律 §503§（未配置即关闭这条登录方式，Apple 登录不受影响）。
-- §ACCOUNT_ASSERTION_KEY_JWK§：短期断言的 ES256 签名私钥，值是一个完整的 P-256 私钥 JWK（§kty§/§crv§/§x§/§y§/§d§/§kid§）。私钥只在环境里，不入库、不进日志与错误响应；缺它时 §GET /v1/keys§ 与 §POST /v1/auth/assertion§ 一起 §503 {"error":"not_configured"}§，Apple 与 GitHub 两条登录路径一步都不读它。kid 与 x/y 与私钥同处一个值，所以 JWKS 的 kid 与 JWT header 的 kid 不可能是两份各自维护的事实。
+- `ADMIN_TOKEN`：Access 之外的兜底管理凭证（请求头 `x-admin-token` 或 `?token=`）。没有它、也没有 Access 会话时，`/admin` 一律 403。
+- `CONTACT_EMAIL`：法律页里 `{{CONTACT_EMAIL}}` 的替换值。未配置时页面照常 200 并把占位符原样显示，`/healthz` 的 `contactEmailConfigured` 为 `false`。
+- `APPSTORE_IAP_KEY_ID` / `APPSTORE_ISSUER_ID` / `APPSTORE_PRIVATE_KEY`：App Store Server API 的 ES256 凭据。缺任意一项时 `GET /v1/me` 不查 App Store，照常返回现有结论，`/healthz` 的 `appStoreServerApiConfigured` 为 `false`。
+- `APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_BUNDLE_ID` / `APNS_PRIVATE_KEY_P8`：推送中继的 APNs 凭据（与 team-hub 同名）。私钥只在环境里，不入库、不进日志与错误响应。缺任意一项时 iOS 的 `/v1/push/relay` 回 `503 NOT_CONFIGURED`，登记与状态查询照常工作。
+- `FCM_PROJECT_ID` / `FCM_CLIENT_EMAIL` / `FCM_PRIVATE_KEY` / `FCM_ANDROID_APPLICATION_ID`：Android FCM HTTP v1 的服务账号与应用配置。缺任意一项时 Android relay 回 `503 NOT_CONFIGURED`；私钥和 OAuth token 只在进程内使用，不入库、不进日志。
+- `GOOGLE_PLAY_PACKAGE_NAME` / `GOOGLE_PLAY_CLIENT_EMAIL` / `GOOGLE_PLAY_PRIVATE_KEY`：Android Publisher 服务账号与 package。通知还需 `GOOGLE_PLAY_NOTIFICATION_AUDIENCE` / `GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT`；缺省时对应同步或通知路径关闭，不影响 App Store 与免费遥控。
+- `RELAY_TOKEN_SECRET`：中继令牌的 HS256 密钥。缺它时 `/v1/push/*` 一律 `503 NOT_CONFIGURED`（签不出、也验不了那枚令牌）。
+- `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`：GitHub OAuth App 的凭据。缺任意一项时 `/v1/auth/github` 与 `link(provider=github)` 一律 `503`（未配置即关闭这条登录方式，Apple 登录不受影响）。
+- `ACCOUNT_ASSERTION_KEY_JWK`：短期断言的 ES256 签名私钥，值是一个完整的 P-256 私钥 JWK（`kty`/`crv`/`x`/`y`/`d`/`kid`）。私钥只在环境里，不入库、不进日志与错误响应；缺它时 `GET /v1/keys` 与 `POST /v1/auth/assertion` 一起 `503 {"error":"not_configured"}`，Apple 与 GitHub 两条登录路径一步都不读它。kid 与 x/y 与私钥同处一个值，所以 JWKS 的 kid 与 JWT header 的 kid 不可能是两份各自维护的事实。
 - 这些名字只从进程环境读：没有任何一份清单文件需要同步声明，缺项在启动报告里按组打印（已配置 / 缺失），密钥本身永不打印。
 
 ## 契约边界
@@ -105,7 +131,7 @@ team-hub 不再自己判断「这个人是哪个成员」：账号服务签一�
 
 ## 安全模型
 
-身份与登录方式。这一节是 GitHub 登录与 `identities` 的形状依据；`docs/account-and-subscription.md` 的对应段落待补，本阶段不动那份规格。
+身份与登录方式的规则如下，它是 GitHub 登录与 `identities` 表的形状依据。
 
 - **一个账号可以绑多种登录方式**：`identities(provider TEXT, subject TEXT, user_id TEXT, created_at INTEGER, PRIMARY KEY (provider, subject))`，一行一个外部身份，`idx_identities_user` 按 `user_id` 建索引。`provider` 目前有 `apple` 与 `github`；`subject` 是提供方侧不可变的主体标识——Apple identityToken 的 `sub`、GitHub 数值 id 的十进制串。登录认人只看这张表。`users` 不再保存任何单一来源的身份列：`migrations/0004_identities.sql` 删掉了原来的 `users.apple_sub`，删之前已把每条 sub 回填成一行 `apple` 身份。
 - **三条合并规则，顺序不可换**（`internal/api/auth.go` 的 `signInWithGithub`）：
@@ -136,12 +162,20 @@ team-hub 不再自己判断「这个人是哪个成员」：账号服务签一�
 
 ## 结构
 
-- `migrations/0001_account_schema.sql`：契约 `4 的表，逐字对应。
+- `migrations/0001_account_schema.sql`：契约 §4 的表，逐字对应。
 - `migrations/0002_rate_limits.sql`：限流计数表（实现内部，不属于账号数据契约）。
-- `migrations/0003_push.sql`：推送中继的两张表（`push_devices` / `push_marks`，实现内部，形状见契约 `10.8）。
+- `migrations/0003_push.sql`：推送中继的两张表（`push_devices` / `push_marks`，实现内部，形状见契约 §10.8）。
 - `migrations/0004_identities.sql`：统一身份第一阶段的 `identities` 表、既有 Apple sub 的回填，以及去掉 `users.apple_sub` 的整表重建（见上「安全模型」）。
 - `migrations/0007_googleplay.sql`：Play Pub/Sub messageId 去重表。
 - `go/`：服务本体，逐文件职责见 [go/README.md](go/README.md)。路由与鉴权编排在 `internal/api/server.go`；登录、身份绑定与会话在 `internal/api/auth.go`；GitHub OAuth 在 `internal/api/github.go`；短期断言与 JWKS 在 `internal/api/assertion.go`；数据访问与权益重算在 `internal/store/`；推送中继在 `internal/api/push.go` 与 `apns.go`；法律页在 `internal/api/legal.go`。
 - 法律页正文的唯一来源是仓库根下的 `docs/legal/*.md`：服务端在首次请求时读文件并缓存，不在服务端复制正文，也不在构建期烘焙。
 - `scripts/gen-assertion-key.mjs` 生成 `ACCOUNT_ASSERTION_KEY_JWK` 需要的 P-256 私钥 JWK。
 
+## 已知限制
+
+- 中继的当日出口额度只在内存里累计，进程重启后归零。
+- 未配置 APNs、FCM、App Store 或 Google Play 凭据时，对应端点返回 503 或跳过联机校验。
+
+## 许可证
+
+Apache License 2.0，见 [`LICENSE`](../LICENSE)。

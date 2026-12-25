@@ -1,35 +1,57 @@
-# discord/
+# Whale 社区运维工具 · Discord 频道开通与反馈归集
 
-Discord 服务器 Whale DSH 的频道结构与开通脚本。全部产出只在本目录内，不触碰 Swift 包。
+<p align="center">
+  <img src="https://img.shields.io/badge/Node.js-26-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="Node.js 26">
+  &nbsp;
+  <img src="https://img.shields.io/badge/dependencies-0-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="零依赖">
+  &nbsp;
+  <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License">
+</p>
 
-## 文件
+<p align="center">
+  <strong>Whale DSH 社区服务器的频道结构、模板帖与反馈流程</strong><br>
+  <em>幂等开通 · 只读预演 · 英文模板帖 · 反馈机器人 · 每日归集</em>
+</p>
 
-- structure.json：频道结构的单一事实源（分类、频道、类型、topic、论坛标签、existingId、待清理空分类、ackTag / escalationTag 两个机器人状态标签、运维频道名、发帖模板 postFormats 与频道的 format 引用）。分类与频道里凡是会显示给用户看的文字一律英文。
-- provision.mjs：幂等开通脚本，按 structure.json 建/校正分类与频道及其权限覆盖，维护每个论坛频道的置顶模板帖，并清理空分类。
-- test/provision.test.mjs：node:test 单测，全部注入 mock fetch，不联网、不需要令牌。
-- bot/README.md：反馈机器人（Gateway 长连接 + 模型调用）的说明，单独维护，见该文件。
+这里是 Whale（DeepSeek Harness (DSH) 的手机遥控客户端）社区服务器的运维工具，由维护者在本机运行。它不属于 App，客户端的构建与运行都不依赖它。
 
-## 环境变量
+- **一个事实源：** 频道、标签和模板帖都写在 [`structure.json`](structure.json)，脚本按它建立或校正线上结构，重复运行结果不变。
+- **先看后写：** `--dry-run` 只读取并列出计划，`--apply` 才写入。
+- **两部分分工：** 本文讲频道开通与反馈归集；自动回帖的机器人见 [`bot/README.md`](bot/README.md)。
 
-- DISCORD_BOT_TOKEN：Discord 机器人令牌（Bot token），只在 --apply 时需要。
+## 功能
 
-令牌只从环境变量读取，日志与报错不会打印它；脚本内也不写入任何令牌。
+- **`structure.json`**：频道结构的单一事实源（分类、频道、类型、topic、论坛标签、existingId、待清理空分类、ackTag / escalationTag 两个机器人状态标签、运维频道名、发帖模板 postFormats 与频道的 format 引用）。分类与频道里凡是会显示给用户看的文字一律英文。
+- **`provision.mjs`**：幂等开通脚本，按 structure.json 建/校正分类与频道及其权限覆盖，维护每个论坛频道的置顶模板帖，并清理空分类。
+- **`test/`**：node:test 单测，全部注入 mock fetch，不联网、不需要令牌。
+- **`bot/`**：反馈机器人，自动回帖、打标签并在需要时转人工。
+- **`feedback/`**：每日反馈摘要的归档，规则见 [`feedback/README.md`](feedback/README.md)。
 
-## 用法
+## 快速开始
 
 先 dry-run，再 apply：
 
-    node discord/provision.mjs --dry-run
-    DISCORD_BOT_TOKEN=... node discord/provision.mjs --apply
+```sh
+node discord/provision.mjs --dry-run
+DISCORD_BOT_TOKEN=... node discord/provision.mjs --apply
+```
 
-跑单测（Node 26 下目录参数可用；Node 24、25 上 `discord/test/` 这一条要用 glob 或裸 `--test`，见下面的已知限制）：
+跑单测（Node 26 下目录参数可用；Node 24、25 上 `discord/test/` 这一条要用 glob 或裸 `--test`，见「已知限制」）：
 
-    node --test 'discord/test/**/*.test.mjs'
-    node --test
+```sh
+node --test 'discord/test/**/*.test.mjs'
+node --test
+```
 
 --dry-run 只发 GET（读现有频道、服务器信息、机器人身份），打印新建 / 更新 / 不变 / 删除空分类 / 保留分类五类清单；没有令牌时不发任何请求，按 Discord 建服默认快照（「文字频道」「语音频道」两个分类与各自的「常规」频道）推演。
 
 --apply 真实调用 Discord REST v10 写入；没有令牌时直接以退出码 1 结束并打印中文错误。
+
+## 配置
+
+| 变量 | 必需 | 说明 |
+| --- | --- | --- |
+| `DISCORD_BOT_TOKEN` | 仅 `--apply` | Discord 机器人令牌。只从环境变量读取，不写入文件，日志与报错也不打印 |
 
 ## 匹配与写入规则
 
@@ -74,8 +96,10 @@ Discord 服务器 Whale DSH 的频道结构与开通脚本。全部产出只在�
 
 改 structure.json 的 postFormats 里对应项的 title / fields / template / example，再 apply 一次：
 
-    node discord/provision.mjs --dry-run
-    DISCORD_BOT_TOKEN=... node discord/provision.mjs --apply
+```sh
+node discord/provision.mjs --dry-run
+DISCORD_BOT_TOKEN=... node discord/provision.mjs --apply
+```
 
 apply 对每个带 format 的论坛频道幂等维护唯一一条模板帖：
 
@@ -88,37 +112,41 @@ apply 对每个带 format 的论坛频道幂等维护唯一一条模板帖：
 
 注意 title 是匹配键：改标题等于换了一条帖子，旧标题那条不会被重命名，apply 会当成「找不到」而新建一条。要换标题就先在 Discord 里删掉旧模板帖再 apply。线上三条模板帖已删掉中文版后按英文标题重建（新 id 1565937226922328084 / 1565937234308243536 / 1565937241677766656），并通过 PATCH flags=2 置顶。
 
-## 输出样例（无令牌 dry-run，实测输出）
+## 输出样例
 
-    模式：dry-run（只读，不发送任何写请求）
-    服务器 guild：1565894382421286972
-    未提供 DISCORD_BOT_TOKEN：按 Discord 建服默认快照推演，owner_id 与机器人 id 待 --apply 时解析。
-    structure.json 的 existingId 1565903263457611776 在服务器上不存在，「FEEDBACK」将新建。
-    structure.json 的 existingId 1565903271078527126 在服务器上不存在，「COMMUNITY」将新建。
+没有令牌时 dry-run 的实测输出：
 
-    Dry-run 计划（未发送任何写请求）
-    新建（8）
-      [create] 分类「FEEDBACK」（type=category）
-      [create] 频道「bug-reports」（type=forum，parent=FEEDBACK，tags=Pending/AI replied/Needs human/Fixed/Cannot reproduce，topic=Post with the template: device and OS, Whale version, steps to reproduce, expected vs actual. With those I can usually pinpoint it on the first pass; a one-liner or a bare screenshot always costs three rounds of questions.）
-      [create] 频道「feature-requests」（type=forum，parent=FEEDBACK，tags=Pending/AI replied/Needs human/Evaluating/Planned/Implemented/Not planned，topic=Post with the template: the scenario, the shape of the feature you want, and how you work around it today. 'Please add X' alone gives me nothing to judge.）
-      [create] 频道「help」（type=forum，parent=FEEDBACK，tags=Pending/AI replied/Needs human/Resolved，topic=Post with the template: what you are trying to do, exactly where you get stuck (paste the error text), and what you already tried. Those three usually get you an answer in one round.）
-      [create] 分类「COMMUNITY」（type=category）
-      [create] 频道「announcements」（type=text，parent=COMMUNITY，topic=Read-only announcements.）
-      [create] 频道「changelog」（type=text，parent=COMMUNITY，topic=Release notes, read-only.）
-      [create] 频道「bot-ops」（type=text，parent=COMMUNITY，topic=Bot runtime logs and failures. Visible to the bot and server admins only.）
-    更新（3）
-      [update] 频道「general」 id=1565894383126188188：name：常规 -> general；topic：（空） -> Anything goes here. Bugs and feature requests belong in the FEEDBACK channels.；parent_id：1565894383126188185 -> <新建:COMMUNITY>；position：1 -> 7
-      [update] 分类「VOICE」 id=1565894383126188187：name：语音频道 -> VOICE；position：2 -> 9
-      [update] 频道「Voice Lounge」 id=1565894383126188189：name：常规 -> Voice Lounge；position：3 -> 10
-    模板帖计划（3）
-      [template-plan] 频道「bug-reports」（format=bug）模板帖「How to post a bug report (read this first)」：不存在则新建并 PATCH flags=2 置顶，已存在则校正首帖正文（dry-run 不查线上帖子）
-      [template-plan] 频道「feature-requests」（format=feature）模板帖「How to request a feature (read this first)」：不存在则新建并 PATCH flags=2 置顶，已存在则校正首帖正文（dry-run 不查线上帖子）
-      [template-plan] 频道「help」（format=help）模板帖「How to ask for help (read this first)」：不存在则新建并 PATCH flags=2 置顶，已存在则校正首帖正文（dry-run 不查线上帖子）
-    删除空分类（1）
-      [prune] 分类 id=1565894383126188185「文字频道」已空，删除
+```text
+模式：dry-run（只读，不发送任何写请求）
+服务器 guild：1565894382421286972
+未提供 DISCORD_BOT_TOKEN：按 Discord 建服默认快照推演，owner_id 与机器人 id 待 --apply 时解析。
+structure.json 的 existingId 1565903263457611776 在服务器上不存在，「FEEDBACK」将新建。
+structure.json 的 existingId 1565903271078527126 在服务器上不存在，「COMMUNITY」将新建。
 
-    汇总：created=8 updated=3 unchanged=0 pruned=1 skipped-prune=0
-    模板帖（template-posts）：created=0 updated=0 unchanged=0
+Dry-run 计划（未发送任何写请求）
+新建（8）
+  [create] 分类「FEEDBACK」（type=category）
+  [create] 频道「bug-reports」（type=forum，parent=FEEDBACK，tags=Pending/AI replied/Needs human/Fixed/Cannot reproduce，topic=Post with the template: device and OS, Whale version, steps to reproduce, expected vs actual. With those I can usually pinpoint it on the first pass; a one-liner or a bare screenshot always costs three rounds of questions.）
+  [create] 频道「feature-requests」（type=forum，parent=FEEDBACK，tags=Pending/AI replied/Needs human/Evaluating/Planned/Implemented/Not planned，topic=Post with the template: the scenario, the shape of the feature you want, and how you work around it today. 'Please add X' alone gives me nothing to judge.）
+  [create] 频道「help」（type=forum，parent=FEEDBACK，tags=Pending/AI replied/Needs human/Resolved，topic=Post with the template: what you are trying to do, exactly where you get stuck (paste the error text), and what you already tried. Those three usually get you an answer in one round.）
+  [create] 分类「COMMUNITY」（type=category）
+  [create] 频道「announcements」（type=text，parent=COMMUNITY，topic=Read-only announcements.）
+  [create] 频道「changelog」（type=text，parent=COMMUNITY，topic=Release notes, read-only.）
+  [create] 频道「bot-ops」（type=text，parent=COMMUNITY，topic=Bot runtime logs and failures. Visible to the bot and server admins only.）
+更新（3）
+  [update] 频道「general」 id=1565894383126188188：name：常规 -> general；topic：（空） -> Anything goes here. Bugs and feature requests belong in the FEEDBACK channels.；parent_id：1565894383126188185 -> <新建:COMMUNITY>；position：1 -> 7
+  [update] 分类「VOICE」 id=1565894383126188187：name：语音频道 -> VOICE；position：2 -> 9
+  [update] 频道「Voice Lounge」 id=1565894383126188189：name：常规 -> Voice Lounge；position：3 -> 10
+模板帖计划（3）
+  [template-plan] 频道「bug-reports」（format=bug）模板帖「How to post a bug report (read this first)」：不存在则新建并 PATCH flags=2 置顶，已存在则校正首帖正文（dry-run 不查线上帖子）
+  [template-plan] 频道「feature-requests」（format=feature）模板帖「How to request a feature (read this first)」：不存在则新建并 PATCH flags=2 置顶，已存在则校正首帖正文（dry-run 不查线上帖子）
+  [template-plan] 频道「help」（format=help）模板帖「How to ask for help (read this first)」：不存在则新建并 PATCH flags=2 置顶，已存在则校正首帖正文（dry-run 不查线上帖子）
+删除空分类（1）
+  [prune] 分类 id=1565894383126188185「文字频道」已空，删除
+
+汇总：created=8 updated=3 unchanged=0 pruned=1 skipped-prune=0
+模板帖（template-posts）：created=0 updated=0 unchanged=0
+```
 
 无令牌 dry-run 时 [update] 里的 parent_id 目标显示为 <新建:COMMUNITY>（尚未创建的父分类没有真实 id）。
 
@@ -149,34 +177,6 @@ apply 对每个带 format 的论坛频道幂等维护唯一一条模板帖：
 重新授权与邀请链接形态：
 使用 guild_id 锁定目标服务器，并带上 disable_guild_select=true 防止授权时选错服务器：
 https://discord.com/oauth2/authorize?client_id=1565900726763520040&permissions=292326337616&scope=bot%20applications.commands&guild_id=1565894382421286972&disable_guild_select=true
-
-## 机器人
-
-反馈机器人（discord/bot/）的运行方式、环境变量与目录结构写在 discord/bot/README.md，本文档只覆盖频道开通脚本，不重复那部分内容。
-
-## 风险
-
-以下三条为落地过程中真实踩过的坑（均已实测排查，附带当时现象与正确做法）：
-
-1. 用户 id 的频道权限覆盖必须用成员类型（type=1）：
-   - 当时现象：用户 id 写成角色类型（type=0）时 Discord REST API 不报错，但整条覆盖被服务端静默丢弃；创建 bot-ops 后实测 permission_overwrites 只剩 @everyone 一条，导致管理员与机器人均无法访问该私密频道。
-   - 正确做法：用户 id（如 owner_id 与机器人自身的 application_id/user_id）的权限覆盖必须显式传入成员类型 type=1，仅角色使用 type=0。
-2. 对 @everyone 关闭「查看频道」的私密频道自锁（403 Missing Access）：
-   - 当时现象：对 @everyone 关闭 VIEW_CHANNEL 的频道若未在创建时显式加入机器人自身的放行覆盖，机器人随后发出的 PATCH 与 DELETE 全部返回 403 Missing Access 发生自锁，机器人既看不见该频道也无法修改自己的覆盖，只能由服务器 owner 在客户端界面手工删除或放行。
-   - 正确做法：创建该私密频道时一次性带上机器人的成员覆盖（实测创建路径返回 201 成功并完整保留三条覆盖）。
-3. 修改别人创建的论坛帖的 applied_tags 需要 MANAGE_THREADS 权限（1 << 34）：
-   - 当时现象：早期误将 MANAGE_THREADS 算成 1 << 30（该位实际为 MANAGE_GUILD_EXPRESSIONS），导致真实用户发帖后机器人修改 applied_tags 稳定返回 403 Forbidden，只有机器人自己创建的帖子才能成功打上标签。
-   - 正确做法：赋予机器人 MANAGE_THREADS（1 << 34 = 17179869184）权限，修好权限后实测 tags.applied 成功。
-
-其余工程风险：
-- 显式校正 permission_overwrites 等于「以 structure.json 为准」：在托管频道里手工添加的覆盖会被清掉。
-- 权限位按契约发整数；Discord 文档写的是字符串形式，实测接受数字，但若有严格校验需改成字符串。
-- PATCH 的 available_tags 会按契约顺序重排；Discord 端已有标签若被人工改名，脚本会新建同名标签而不是改旧标签。标签英文化这一轮是整组换名：三个论坛频道的前三个标签统一为 Pending / AI replied / Needs human，后面才是各频道自己的产品阶段标签（Fixed / Cannot reproduce、Evaluating / Planned / Implemented / Not planned、Resolved）。标签按名字匹配，所以这一轮整组都算新标签，PATCH 里传的全是英文名；实测 available_tags 整表替换后中文标签没有残留，无需在客户端手工清理旧标签。
-- structure.json 的 ackTag / escalationTag 与论坛标签是同一次改动的一部分：两者加上机器人内置的 pendingTag 默认值 Pending，必须同时指向频道上真实存在的标签名，否则机器人打标会静默变成 tags.skipped。改标签名时这三处要一起改。
-- 频道级 GET /channels/{forumId}/threads/active 在实测环境里返回 {"message":"404: Not Found","code":0}（路由级 404，不是权限问题），Guild 级 GET /guilds/{guildId}/threads/active 才可用；模板帖因此走 guild 级列表 + parent_id 过滤。
-- prune 判断基于本次运行的本地投影（现有频道 + 本次创建/改动），不重读远端；若期间他人往待清理分类里加了频道，本地看不见。
-- position 用全局连续序号分配，若将来有人在 Discord 里手工拖动排序，下一次 apply 会把顺序拉回契约顺序。
-- 目录参数的可移植写法：Node 26.13.1 下 `node --test discord/test/` 与 `node --test discord/bot/test/` 都直接展开；Node 24.22.3 与 25.8.1 上 `node --test discord/test/` 会把目录当模块路径加载并报 MODULE_NOT_FOUND（`bot/test/` 因为有 `test/index.js` 兼容入口而照常工作），这两个版本要用 glob 或裸 `node --test`。这是运行时行为，不是测试本身失败。
 
 ## 反馈小队与看板定时批量归集
 
@@ -221,3 +221,31 @@ https://discord.com/oauth2/authorize?client_id=1565900726763520040&permissions=2
 ### 语言与交互纪律
 
 本层严格遵循既有约束：Discord 社区内面向用户展示的文字（频道名称、标签、模板、机器人回帖内容）一律使用英文；仓库文档、配置说明与归档摘要正文使用中文。
+
+## 已知限制
+
+以下三条都经过实测，修改权限相关代码前先读：
+
+1. 用户 id 的频道权限覆盖必须用成员类型（type=1）：
+   - 当时现象：用户 id 写成角色类型（type=0）时 Discord REST API 不报错，但整条覆盖被服务端静默丢弃；创建 bot-ops 后实测 permission_overwrites 只剩 @everyone 一条，导致管理员与机器人均无法访问该私密频道。
+   - 正确做法：用户 id（如 owner_id 与机器人自身的 application_id/user_id）的权限覆盖必须显式传入成员类型 type=1，仅角色使用 type=0。
+2. 对 @everyone 关闭「查看频道」的私密频道自锁（403 Missing Access）：
+   - 当时现象：对 @everyone 关闭 VIEW_CHANNEL 的频道若未在创建时显式加入机器人自身的放行覆盖，机器人随后发出的 PATCH 与 DELETE 全部返回 403 Missing Access 发生自锁，机器人既看不见该频道也无法修改自己的覆盖，只能由服务器 owner 在客户端界面手工删除或放行。
+   - 正确做法：创建该私密频道时一次性带上机器人的成员覆盖（实测创建路径返回 201 成功并完整保留三条覆盖）。
+3. 修改别人创建的论坛帖的 applied_tags 需要 MANAGE_THREADS 权限（1 << 34）：
+   - 当时现象：早期误将 MANAGE_THREADS 算成 1 << 30（该位实际为 MANAGE_GUILD_EXPRESSIONS），导致真实用户发帖后机器人修改 applied_tags 稳定返回 403 Forbidden，只有机器人自己创建的帖子才能成功打上标签。
+   - 正确做法：赋予机器人 MANAGE_THREADS（1 << 34 = 17179869184）权限，修好权限后实测 tags.applied 成功。
+
+其他限制：
+- 显式校正 permission_overwrites 等于「以 structure.json 为准」：在托管频道里手工添加的覆盖会被清掉。
+- 权限位按契约发整数；Discord 文档写的是字符串形式，实测接受数字，但若有严格校验需改成字符串。
+- PATCH 的 available_tags 会按契约顺序重排；Discord 端已有标签若被人工改名，脚本会新建同名标签而不是改旧标签。标签英文化这一轮是整组换名：三个论坛频道的前三个标签统一为 Pending / AI replied / Needs human，后面才是各频道自己的产品阶段标签（Fixed / Cannot reproduce、Evaluating / Planned / Implemented / Not planned、Resolved）。标签按名字匹配，所以这一轮整组都算新标签，PATCH 里传的全是英文名；实测 available_tags 整表替换后中文标签没有残留，无需在客户端手工清理旧标签。
+- structure.json 的 ackTag / escalationTag 与论坛标签是同一次改动的一部分：两者加上机器人内置的 pendingTag 默认值 Pending，必须同时指向频道上真实存在的标签名，否则机器人打标会静默变成 tags.skipped。改标签名时这三处要一起改。
+- 频道级 GET /channels/{forumId}/threads/active 在实测环境里返回 {"message":"404: Not Found","code":0}（路由级 404，不是权限问题），Guild 级 GET /guilds/{guildId}/threads/active 才可用；模板帖因此走 guild 级列表 + parent_id 过滤。
+- prune 判断基于本次运行的本地投影（现有频道 + 本次创建/改动），不重读远端；若期间他人往待清理分类里加了频道，本地看不见。
+- position 用全局连续序号分配，若将来有人在 Discord 里手工拖动排序，下一次 apply 会把顺序拉回契约顺序。
+- 目录参数的可移植写法：Node 26.13.1 下 `node --test discord/test/` 与 `node --test discord/bot/test/` 都直接展开；Node 24.22.3 与 25.8.1 上 `node --test discord/test/` 会把目录当模块路径加载并报 MODULE_NOT_FOUND（`bot/test/` 因为有 `test/index.js` 兼容入口而照常工作），这两个版本要用 glob 或裸 `node --test`。这是运行时行为，不是测试本身失败。
+
+## 许可证
+
+Apache License 2.0，见 [`LICENSE`](../LICENSE)。

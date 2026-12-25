@@ -1,8 +1,19 @@
-# Android 架构与验收边界
+# Whale Android 架构 · 域职责、恢复与安全边界
+
+<p align="center">
+  <strong>Android 客户端的内部分工，以及哪些事已验证、哪些还没有</strong><br>
+  <em>单一 WebSocket · 按宿主隔离 · Keystore 配对 · 服务端裁决权益</em>
+</p>
+
+Android 与 `ios/` 平级，是协议 v1 的原生客户端。技术栈是 Kotlin 2、Jetpack Compose 与 Material 3，minSdk 31，target 与 compileSdk 35。构建、安装和发布见 [`android/README.md`](../android/README.md)。
+
+- **手机只是遥控器：** 不运行模型、工具或代码，也不引入 Tailscale、VPN 或第二套 DSH 桥协议。
+- **宿主说了算：** 本地缓存只用于首屏，联网后一律以宿主基线为准。
+- **宿主之间互不相通：** 凭据、数据库与缓存都按规范化 origin 分开。
 
 ## 1. 定位
 
-Android 与 `ios/` 平级，是协议 v1 的原生客户端。技术栈为 Kotlin 2 / Jetpack Compose / Material 3，minSdk 31、target/compileSdk 35。手机不运行模型、工具或代码，也不引入 Tailscale、VPN 或第二套 DSH 桥协议。
+Android 与 iOS 共用 [`protocol-v1.md`](protocol-v1.md) 和路径 `/ios/v1`。界面按 Android 习惯组织，不追求与 iOS 逐屏一致；例如第三个标签页在 Android 上叫「智能体」，在 iOS 上叫「小队」。
 
 ## 2. 数据域边界
 
@@ -15,7 +26,7 @@ Android 与 `ios/` 平级，是协议 v1 的原生客户端。技术栈为 Kotli
 | `account` | 账号、OAuth、HostLedger、零知识 vault、FCM relay ticket、Play Billing |
 | `team` | Team Hub 独立 HTTP/WS、双 token、401 单 flight、Hub 游标 |
 | `platform` | 通知、FCM、分享、扫码、小组件、图片、微前端沙箱 |
-| `ui` | 五个 Compose 功能栏与紧凑/宽屏导航 |
+| `ui` | 五个 Compose 标签页与紧凑、宽屏导航；`ui/theme` 是颜色与排版令牌，`ui/components` 是页面共用的组件 |
 
 `AndroidServices` 在 Application 作用域持有全部 Store。除 Team Hub 自己的云通道外，所有 DSH 方法共享一个 `BridgeClient`，页面不得自行创建 WebSocket。
 
@@ -42,8 +53,16 @@ Android 与 `ios/` 平级，是协议 v1 的原生客户端。技术栈为 Kotli
 
 Whale Server 按 `platform` 分流 APNs/FCM，并实现 Play subscriptionsv2 purchaseToken 校验与 Pub/Sub OIDC 通知。App Store 与 Play 统一进入 `subscriptions → entitlements`，客户端购买回调本身不授权益。
 
-## 6. 验证与外部归属
+## 6. 验证状态
 
-Android 本快照只完成源码与静态检查，未安装 Android SDK，未执行 Gradle/JUnit 或真机 UI 验收。发布前必须运行 `make android-test` / `make android-build` 并补物理设备证据。
+| 项目 | 状态 |
+| --- | --- |
+| 单元测试、Lint、签名构建 | 每次推送由 [CI](../.github/workflows/android.yml) 执行 |
+| 界面版面 | 用示例数据渲染深浅两套图，由人检查 |
+| 真机上的配对、重连、通知、宽屏布局 | 未验收 |
+| FCM 与 Google Play 端到端 | 未验收；服务端代码只用本地替身测试过 |
 
-Server 的 FCM、GitHub PKCE、Play 代码已用 Go 单测、vet 和 race 检查验证，外部服务均用本地 stub。`dsh-web/packages/dsh-remote-bridge` 的 §40 能力公告、设备名册和直连 FCM 属另一仓；Apple Services ID、Firebase、Play Console、Pub/Sub 与实际 Team Hub allowlist 属部署配置，均未在本仓冒充端到端完成。
+以下部分不在本仓，因此本仓的测试不能证明它们可用：
+
+- 宿主侧的 §40 能力公告、设备名册与直连 FCM，属于 `dsh-web` 仓库的 `packages/dsh-remote-bridge`。
+- Apple Services ID、Firebase、Play Console、Pub/Sub 与 Team Hub 的实际配置，属于部署环境。

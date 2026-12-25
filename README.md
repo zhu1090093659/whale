@@ -1,176 +1,215 @@
-# Whale
+# Whale · Mobile Remote for DeepSeek Harness (DSH)
 
 English | [简体中文](README.zh-CN.md)
 
-Whale is an open-source mobile remote client for **DeepSeek Harness (DSH)**. It connects a phone to a DSH host over Protocol v1 (JSON frames over WebSocket), so you can follow agent sessions, answer questions and approvals, steer models and reasoning effort, and coordinate multi-agent work from a phone. Whale is a remote control, not an on-device agent runtime: models, tools, and code execution stay on the host.
+Whale is an open-source iOS and Android client that connects a phone to a running DeepSeek Harness (DSH) host. Follow agent sessions as they stream, answer questions and approvals, switch models, and run the task board from anywhere the host is reachable. Models, tools and code execution stay on the host; the phone only displays and controls.
 
-The iOS client lives in [`ios/`](ios/) and the native Android client lives in [`android/`](android/). Both implement Protocol v1 with the same frame envelope, pairing flow, and WebSocket path (`/ios/v1`, kept unchanged for wire compatibility). Android uses Kotlin, Jetpack Compose, and Android 12+ (API 31).
+<p align="center">
+  <a href="https://github.com/zhu1090093659/whale/releases"><img src="https://img.shields.io/github/v/release/zhu1090093659/whale?include_prereleases&amp;style=flat-square" alt="Release"></a>
+  &nbsp;
+  <a href="https://github.com/zhu1090093659/whale/actions/workflows/android.yml"><img src="https://img.shields.io/github/actions/workflow/status/zhu1090093659/whale/android.yml?branch=main&amp;style=flat-square&amp;label=android" alt="Android CI"></a>
+  &nbsp;
+  <img src="https://img.shields.io/github/stars/zhu1090093659/whale?style=flat-square" alt="Stars">
+  &nbsp;
+  <img src="https://img.shields.io/badge/iOS-26.0%2B-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="iOS 26.0+">
+  &nbsp;
+  <img src="https://img.shields.io/badge/Android-12%2B-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="Android 12+">
+  &nbsp;
+  <img src="https://img.shields.io/badge/DSH-%3E%3D0.3.0--rc.4-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="DSH >=0.3.0-rc.4">
+  &nbsp;
+  <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License">
+</p>
 
-## Platform status
+<p align="center">
+  <strong>Native mobile remote for DeepSeek Harness (DSH) agents</strong><br>
+  <em>Live Sessions · Approvals and Questions · Task Board · Agent Squads · Team Hub · Notifications · Multi-Host</em>
+</p>
 
-| Component | Location | Stack | Status |
-|---|---|---|---|
-| iOS / iPadOS client | [`ios/`](ios/) | SwiftUI + `RemoteKit` Swift package, iOS 26.0+ deployment target | Implemented; verified on physical iPhone hardware |
-| Android client | [`android/`](android/) | Kotlin + Jetpack Compose / Material 3, Android 12+ (API 31) | Source implemented; build and device verification still required |
-| Protocol v1 | [`docs/protocol-v1.md`](docs/protocol-v1.md) | WebSocket (`GET /ios/v1`), JSON text frames, max 10 MiB per frame | Frozen wire specification |
-| Account & relay services | [`Server/`](Server/) | Go 1.23 (`net/http` + SQLite via `modernc.org/sqlite`) | Implemented (optional for direct host pairing) |
+<div align="center">
 
-## Core capabilities
+[What It Is](#what-it-is) · [Features](#features) · [Quick Start](#quick-start) · [Compatibility](#compatibility) · [Build from Source](#build-from-source) · [FAQ](#faq) · [Known Limitations](#known-limitations) · [Documentation](#documentation) · [Contributing](#contributing)
 
-**Protocol-level capabilities (platform-independent):**
+</div>
 
-- **Live sessions and streaming:** per-connection sequence tracking and gap detection (`SeqTracker`), reconnect backoff and snapshot catch-up, streaming token rendering, collapsible reasoning blocks with duration, syntax-highlighted code, GFM tables, and structured tool cards for arguments, diffs, and search results.
-- **Human-in-the-loop control:** interactive question cards (single-choice, multi-choice, free-form text, or skip) and tool approval cards with one-time settlement and replay prevention; mid-session model and reasoning-effort switching; task interruption, follow-up queueing, and paged history.
-- **Multi-agent orchestration:** subagent nested threads, roster grouping by workspace and run state, Squads directory and dispatch, and a five-column Kanban task board with schedules and hierarchical subtasks.
-- **Team collaboration:** Team Hub public and private channels, `@` mentions, a unified actionable inbox, and issue tracking mirrored with Kanban tasks.
-- **Controlled micro-frontends (`ui.v1`):** agents can present self-contained interactive cards rendered in a sandboxed web view (`WKWebView` on iOS) with restricted network/navigation policy, message bridging back to the host as tool results, one-time read-only receipts after submission, and viewport-based instance pooling.
-- **Device pairing and security:** one-time bootstrap tokens minted on the host's loopback interface (30-second lifetime), P-256 challenge-response pairing (`pair.begin` → sign nonce → `pair.finish`) backed by the Secure Enclave when available, Keychain storage for device credentials, and an optional zero-knowledge cloud pairing vault (AES-GCM encrypted on device).
+## What It Is
 
-**Platform integrations:** iOS provides Live Activities, WidgetKit, Control Center controls, Siri/App Shortcuts, Share Extension, and APNs. Android provides ongoing session notifications, notification actions for live cards, Glance widgets, app shortcuts, share drafts, CameraX/ML Kit QR pairing, FCM, Google Play Billing, and a CSP-hardened WebView for `ui.v1`.
+Whale is a remote control for DSH, in two native apps that speak the same protocol. Both open one WebSocket to the host, pair with a hardware-backed key where the device has one, and re-read the host after every reconnect, so the host remains the only source of truth.
 
-## Repository layout
+| Sessions | Approvals | Task board |
+| --- | --- | --- |
+| ![Whale for Android session list grouped by workspace, with running and waiting filters](docs/screenshots/android/en/sessions.png) | ![Whale for Android conversation with a tool approval card offering Reject and Allow once](docs/screenshots/android/en/approval.png) | ![Whale for Android task board on the Running column](docs/screenshots/android/en/board.png) |
+
+Android app in the dark theme, rendered with sample data by the UI test suite rather than captured on a phone.
+
+### Quick Index by Use Case
+
+| Use Case | Capability | Quick Entry |
+| --- | --- | --- |
+| Watch a long agent run and step in when it needs you | Streaming sessions with approval and question cards | [Live Sessions](#live-sessions-and-human-in-the-loop) |
+| Plan work, schedule it, and rerun a failed card | Five-column task board with schedules and subtasks | [Task Board](#task-board-and-agent-squads) |
+| Start a reviewer or a whole squad from the phone | Agent squads, members, runs and presets | [Agent Squads](#task-board-and-agent-squads) |
+| Answer teammates and review issues | Team Hub inbox, issues and mentions | [Team Hub](#team-hub) |
+| Switch between a laptop and a workstation | Multiple paired hosts with separate credentials | [Pairing and Hosts](#pairing-hosts-and-security) |
+| Install the Android build | Signed APK published by CI | [Quick Start](#quick-start) |
+| Run your own account or relay service | Go services with SQLite | [`Server/`](Server/README.md) |
+
+### Platform Status
+
+| Component | Stack | Status |
+| --- | --- | --- |
+| [iOS / iPadOS client](ios/README.md) | SwiftUI and the `RemoteKit` Swift package, iOS 26.0+ | Implemented; verified on a physical iPhone |
+| [Android client](android/README.md) | Kotlin, Jetpack Compose and Material 3, Android 12+ (API 31) | Implemented; built, tested and signed by CI; not yet accepted on a physical device |
+| [Protocol v1](docs/protocol-v1.md) | WebSocket at `/ios/v1`, JSON text frames, 10 MiB per frame | Frozen wire specification |
+| [Account and relay services](Server/README.md) | Go 1.23, `net/http`, SQLite | Implemented; not needed for direct pairing |
+
+## Features
+
+### Live Sessions and Human in the Loop
+
+Open any session on the host and read it as it streams. The roster groups sessions by workspace and marks which ones are running or waiting for you.
+
+- **Readable streams**: replies render as Markdown with highlighted code and tables, reasoning folds with its duration, and each tool call becomes a compact card with its arguments, diff or search results.
+- **Decisions on the phone**: tool approvals and multiple-choice or free-text questions arrive as cards. Each settles once, and requests still open are delivered again after a reconnect.
+- **Control mid-run**: switch model and reasoning effort, change the permission mode, interrupt a turn, queue a follow-up, fork from a message, or page back through history.
+
+### Task Board and Agent Squads
+
+The board reads and writes the same ledger as the DSH desktop, so a change on either side shows up on the other.
+
+| Task detail | Agent runs | Settings |
+| --- | --- | --- |
+| ![Whale for Android task detail with prompt, run settings and a pinned action bar](docs/screenshots/android/en/task.png) | ![Whale for Android agent runs with running, settled and failed states](docs/screenshots/android/en/agents.png) | ![Whale for Android settings with account, paired hosts and services](docs/screenshots/android/en/settings.png) |
+
+- **Five-column board**: create, edit, run, rerun, archive and force-settle cards, with labels, subtasks, one-shot or cron schedules, and a model and permission per card.
+- **Agent squads**: browse squads, members and presets, start one member or a whole squad, and open the session behind any run.
+- **Subagent threads**: a spawned agent keeps its own thread under the parent session, so its work can be followed without losing the main conversation.
+
+### Team Hub
+
+Team Hub is an optional cloud service for shared issues. Its inbox collects assignments, reviews, questions and unread mentions; issues mirror onto the task board. Tool approvals never pass through it.
+
+### Interactive Cards (`ui.v1`)
+
+An agent can present a self-contained page as its question. Whale renders it in a sandboxed web view with restricted network and navigation, returns the first action as the tool result, and keeps a read-only receipt afterwards.
+
+### Platform Integrations
+
+- **iOS**: Live Activities and Dynamic Island, WidgetKit widgets, Control Center controls, Siri and App Shortcuts, a share extension, and APNs.
+- **Android**: ongoing session notifications with card actions, Glance widgets, app shortcuts, share drafts, CameraX and ML Kit QR pairing, optional FCM, and Google Play Billing.
+
+### Pairing, Hosts and Security
+
+- **One-time pairing**: the host issues a token that lasts 30 seconds and works once. The phone signs a P-256 challenge and receives its own revocable device token.
+- **Keys stay on the device**: signing keys live in the Secure Enclave or Android Keystore when available, and device tokens in the Keychain or Keystore-wrapped storage.
+- **Several hosts**: each host keeps its own credentials and cache. An optional encrypted vault syncs pairings between phones; the server stores ciphertext only.
+
+## Quick Start
+
+### System Requirements
+
+- A DSH host with [`dsh-remote-bridge`](https://github.com/zhu1090093659/dsh-web/tree/main/packages/dsh-remote-bridge), which requires DSH `>=0.3.0-rc.4`. The bridge lives in the `dsh-web` repository, not here.
+- An Android 12+ phone, or an iPhone or iPad on iOS 26.0+.
+- A route from the phone to the host: the same network, a tunnel, or a relay.
+
+### Get Started in 3 Steps
+
+1. **Prepare the host**: install the bridge with `dsh plugin --profile web add @linxin666/dsh-remote-bridge@latest`, then restart `dsh web`. The aggregate `@linxin666/dsh-web-all` already includes it.
+2. **Install the app**: on Android, download the APK from [Releases](https://github.com/zhu1090093659/whale/releases). On iOS, [build from source](ios/README.md#build-and-sign); beta news is posted on [Discord](https://discord.gg/JdKTTdpUH).
+3. **Pair**: open **Settings → Remote Connection** on the host to show a pairing QR code, then scan it from Whale's connection page.
+
+Without the desktop page, request a token on the host itself and paste the response into Whale together with the origin. Enter the origin only, such as `ws://<host>:<port>` or `wss://<relay>`; the client adds `/ios/v1`.
+
+```sh
+curl -s http://127.0.0.1:<port>/remote-bridge/pair/token
+```
+
+The endpoint answers only loopback requests, so it cannot be reached through a tunnel.
+
+## Compatibility
+
+| Item | Supported |
+| --- | --- |
+| Host | DSH `>=0.3.0-rc.4` with `dsh-remote-bridge` |
+| Protocol | v1 on `/ios/v1`; optional features are negotiated as capabilities during the handshake |
+| iOS / iPadOS | 26.0 or newer |
+| Android | 12 (API 31) or newer |
+| Origins | `wss://` anywhere; Android accepts `ws://` only for loopback, private LAN and `.local` hosts |
+| Languages | English and Simplified Chinese |
+
+## Build from Source
+
+`make help` lists every repository task. The platform guides own the full instructions.
+
+| Part | Needs | Command | Guide |
+| --- | --- | --- | --- |
+| Offline gate | macOS, Xcode 27.1, Node.js 20+, Python 3 | `make check` | [Development guide](docs/DEVELOPMENT.md) |
+| iOS app | Xcode 27.1; an Apple account to sign | `xcodebuild` | [`ios/README.md`](ios/README.md#build-and-sign) |
+| Android app | JDK 17, Android SDK 35 | `make android-test`, `make android-build` | [`android/README.md`](android/README.md#build-and-test) |
+| Services | Go 1.23+ | `go test ./...` in `Server/go` | [`Server/README.md`](Server/README.md) |
+| Formal models | Java 21, TLA+ tools, Python with `z3-solver` | `bash formal/run.sh` | [`formal/REPORT.md`](formal/REPORT.md) |
+
+### Repository Layout
 
 ```text
-ios/                  iOS client: SwiftUI app, widgets, share extension, RemoteKit Swift package, project.yml
-android/              Android client: Compose app, protocol/session/orchestration/account domains, widgets and notifications
-Server/               Optional backend services:
-  go/                 Go module with cmd/accountservice and cmd/relayservice
-  migrations/         SQLite schema migrations
-docs/                 Protocol, architecture, feature, account, and legal specs (mostly Chinese)
-formal/               TLA+ and Z3 models and verification report
-scripts/              Offline repo gates, host/relay probes, benchmarks, and device helpers
-discord/              Maintainer-run Discord community bot (Node.js ops tooling, not part of the app)
-.agents/notes/        Per-change decision records (Chinese)
-Makefile              Unified entry point for local tasks (make help)
-LICENSE, NOTICE       Apache License 2.0 and copyright attribution
+ios/                  iOS client: SwiftUI app, widgets, share extension, RemoteKit package
+android/              Android client: Compose app, protocol, session, board, account and team domains
+Server/               Optional Go account and relay services, SQLite migrations
+docs/                 Protocol, architecture, feature, account and legal documents
+formal/               TLA+ and Z3 models with their report
+scripts/              Offline gates, protocol probes, benchmarks and device helpers
+discord/              Community bot run by the maintainers; not part of the app
+.github/workflows/    Android checks and release publishing
+.agents/notes/        Decision records
 ```
 
-Raw device logs and screenshots (`docs/evidence/`) are local-only acceptance evidence, are excluded via `.gitignore`, and are intentionally not published.
+## FAQ
 
-## Connecting to a DSH host
+**Does the phone run a model or my code?** No. Everything runs on the DSH host. The phone sends prompts and decisions and shows the results.
 
-The host-side bridge is **not** in this repository. It ships as `dsh-remote-bridge` in the DSH host plugin ecosystem ([`dsh-web`](https://github.com/zhu1090093659/dsh-web), package path `packages/dsh-remote-bridge`).
+**Do I need an account?** No. Pairing directly with your own host works without one. Sign-in adds the encrypted pairing vault, push relay credentials, subscriptions and relay access.
 
-1. **Origin:** In Whale, set the host origin that is reachable from the phone (LAN address, tunnel, or relay, e.g. `ws://<host>:<port>` or `wss://<relay>`). Enter the origin only — the client appends `/ios/v1` itself.
-2. **Mint a bootstrap token on the host machine:** `GET /remote-bridge/pair/token` is restricted to loopback clients with a loopback `Host` header, so it must be requested on the host itself (for example `curl -s http://127.0.0.1:<port>/remote-bridge/pair/token`, not through a public tunnel). The returned token lasts 30 seconds and is consumed on first use.
-3. **Pair:** Enter the origin and paste the token / bootstrap JSON, or scan a QR code carrying them. Pairing runs `pair.begin` → P-256 signature over the decoded nonce → `pair.finish`, and stores the issued device token in platform secure storage (Keychain on iOS, Android Keystore-wrapped storage on Android).
+**Pairing says the token is invalid. What now?** Tokens expire after 30 seconds and work once. Show a new code and scan it again.
 
-Direct WebSocket pairing to your own DSH host does **not** require running the Go account server. The account/relay services in `Server/` are needed for cloud account sign-in (Apple / GitHub), cross-device encrypted pairing-vault sync, APNs/FCM relay credentials, App Store/Google Play subscription entitlements, and self-hosted relay grants.
+**Can I connect from outside my home network?** Yes, through the bridge's relay or a tunnel. See the [bridge documentation](https://github.com/zhu1090093659/dsh-web/tree/main/packages/dsh-remote-bridge).
 
-## Build and test
+**Android refuses to install the update. Why?** Android accepts updates only from the same signing key. A phone with a locally built debug app must uninstall it once and pair again; later releases install over each other.
 
-`make help` lists the repository task entry points. Most local gates run offline on macOS without a device or simulator.
+**Why does Android use a path named `/ios/v1`?** The path is part of the frozen protocol, and both clients share it.
 
-### Offline checks (recommended first run)
+## Known Limitations
 
-Prerequisites: macOS with Xcode 27.1 (Swift 6 toolchain; iOS 26.0+ SDK) for Swift tests, plus Node.js 20+ and Python 3 for scripts.
-
-```sh
-make check        # make structure + make test + make alignment
-make test         # cd ios && xcrun swift test (RemoteKitTests on macOS; no simulator needed)
-make bench        # release-mode RemoteKitBench microbenchmarks
-```
-
-### iOS app build and signing
-
-The generated `ios/Whale.xcodeproj` is committed, so XcodeGen is **not** required for ordinary builds. Install `xcodegen` only if you modify `ios/project.yml` and want to regenerate the project (`cd ios && xcodegen generate`). SwiftPM fetches the third-party packages declared in `project.yml` (`swift-markdown-ui`, `iconoir-swift`) and builds the local `RemoteKit` package.
-
-**Unsigned compile check (no Apple Developer account required):**
-
-```sh
-cd ios
-xcodebuild -project Whale.xcodeproj -scheme Whale \
-  -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug \
-  CODE_SIGNING_ALLOWED=NO build
-```
-
-**Signed build on your own device:** `ios/project.yml` defaults to the original maintainer's App IDs (`dev.dsh.Whale`, `dev.dsh.Whale.WhaleWidgets`, `dev.dsh.Whale.WhaleShare`), App Group `group.dev.dsh.Whale`, and examples use team `P7595YVTRB`. Apple does not allow another team to register already-owned bundle IDs, so to sign with your own Apple Developer account:
-
-1. Replace the bundle IDs in `ios/project.yml` (`bundleIdPrefix` and the three `PRODUCT_BUNDLE_IDENTIFIER` values) with identifiers under your own domain.
-2. Replace `group.dev.dsh.Whale` with an App Group ID registered under your own team in the three entitlements files (`ios/App/Whale.entitlements`, `ios/Widgets/WhaleWidgets.entitlements`, `ios/ShareExtension/WhaleShare.entitlements`) and in `ios/Sources/RemoteKit/SharedSnapshot.swift`.
-3. Regenerate the project (`cd ios && xcodegen generate`) and register the App Group in your Apple Developer portal — Xcode's automatic signing creates App IDs and provisioning profiles, but does not create App Group identifiers (details in [`ios/README.md`](ios/README.md)).
-4. Build and install:
-
-   ```sh
-   cd ios
-   xcodebuild -project Whale.xcodeproj -scheme Whale \
-     -sdk iphoneos -destination 'generic/platform=iOS' \
-     -configuration Debug -derivedDataPath build/dd-foundation \
-     DEVELOPMENT_TEAM=<your_team_id> CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates build
-   ```
-
-Push notifications (APNs), Sign in with Apple, and in-app purchases additionally require your own App Store Connect app, APNs key, and matching backend configuration.
-
-### Android build and tests
-
-Prerequisites: JDK 17 and Android SDK 35. The Gradle wrapper is committed; no Android Studio project generation step is needed.
-
-```sh
-make android-test   # JVM unit tests for protocol, session, orchestration, account and Team domains
-make android-build  # assemble the Debug APK
-```
-
-`android/app/google-services.json` is intentionally ignored. When it is present, the optional Google Services plugin enables FCM resource generation; without it the app still compiles and remote push is reported as unconfigured. Play purchase verification and Pub/Sub notifications require the server settings in [`docs/account-and-subscription.md`](docs/account-and-subscription.md).
-
-Pushes to `main` that touch `android/` publish a signed APK under [Releases](https://github.com/zhu1090093659/whale/releases) as a pre-release; see [android/README.md](android/README.md#releases) for signing and versioning.
-
-### Backend services (`Server/`)
-
-Go 1.23+ is required. No CGO or external web framework is used (`CGO_ENABLED=0` static builds).
-
-```sh
-cd Server/go
-go vet ./...
-go test ./...
-CGO_ENABLED=0 go build -trimpath -o account-service ./cmd/accountservice
-CGO_ENABLED=0 go build -trimpath -o relay-service ./cmd/relayservice
-```
-
-`accountservice` requires `DATABASE_PATH` and `APPLE_BUNDLE_ID` to start (defaults: `HOST=127.0.0.1`, `PORT=8787`); all credentials and optional providers are supplied via environment variables (see [`Server/go/README.md`](Server/go/README.md)). Legal pages served at `/legal/privacy` and `/legal/terms` render `docs/legal/*.md` and substitute `{{CONTACT_EMAIL}}` from the `CONTACT_EMAIL` environment variable. If you operate a public deployment, review [`docs/legal/README.md`](docs/legal/README.md): the legal text also contains operator fields marked `待填` (legal entity name, address, jurisdiction, etc.) that you must complete for your own entity.
-
-### Formal models and community bot
-
-- `formal/` holds TLA+ and Z3 models plus `bash formal/run.sh`. The script needs Java 21 (`openjdk@21`), `tla2tools.jar`, and a Python environment with `z3-solver`; `JAVA`, `TLA_JAR`, `PYTHON`, and `STATES_ROOT` can be overridden via environment variables (defaults point to the maintainer's local `/tmp/formal-tools` and Homebrew paths). See [`formal/REPORT.md`](formal/REPORT.md).
-- `discord/` is maintainer-only community operations tooling. Its tests run offline with `node --test discord/test/ discord/bot/test/`; running the bot requires your own Discord token placed outside the repository.
+- Android builds are pre-releases. Unit tests, lint and signing run in CI, but the app has not passed acceptance on a physical device.
+- The published APK carries no Firebase configuration, so FCM remote push is off; notifications while connected still work. FCM also needs a host that announces `push.fcm.v1`.
+- A few errors that come straight from the host or the protocol layer appear in English.
+- Foldable and narrow-screen iOS layouts have not been verified on hardware; acceptance runs on one iPhone 17.
+- App Store distribution of the official app excludes the EU. This does not affect the license of the source code.
 
 ## Documentation
 
-Most specifications under `docs/` and all decision records under `.agents/notes/` are written in Chinese; `README.md` and `ios/README.md` are in English.
+Documents under `docs/`, `Server/` and `discord/` and the decision records are in Chinese; the two platform guides are in English. The [documentation index](docs/README.md) lists everything.
 
 | Document | Language | Contents |
-|---|---|---|
-| [`docs/protocol-v1.md`](docs/protocol-v1.md) | Chinese | Frozen Protocol v1 wire specification: envelopes, methods, topics, errors, pairing, capability negotiation, and extensions |
-| [`ios/README.md`](ios/README.md) | English | iOS module layout, XcodeGen and signing details, App Groups, pairing, debug launch driver, measurement lanes |
-| [`android/README.md`](android/README.md) | English | Android module layout, build/test commands, FCM and Play setup |
-| [`docs/android-architecture.md`](docs/android-architecture.md) | Chinese | Android domain boundaries, security and system integration decisions |
-| [`Server/go/README.md`](Server/go/README.md) | Chinese | Go account and relay service reference: endpoints, environment variables, rate limits, relay admission |
-| [`Server/README.md`](Server/README.md) | Chinese | Backend service overview, build commands, and deployment notes |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Chinese | Three-plane architecture (direct control, relay plane, account/management plane) and security boundaries |
-| [`docs/FEATURES.md`](docs/FEATURES.md) | Chinese | Feature behavior and interaction specification |
-| [`docs/account-and-subscription.md`](docs/account-and-subscription.md) | Chinese | Account, subscription, and entitlement contract |
-| [`docs/legal/README.md`](docs/legal/README.md) | Chinese | Privacy policy and terms-of-service source notes and operator checklist |
-| [`formal/REPORT.md`](formal/REPORT.md) | Chinese | Formal verification models, counterexamples, and fix verification report |
-
-Note: some historical documents under `docs/` describe earlier build lanes or the retired root Tailscale measurement package (`Package.swift`, removed in `79d9334`). For current build commands, trust this README, `ios/README.md`, `Server/go/README.md`, and `make help`.
-
-## Roadmap
-
-- **Android verification:** the native source is present; run the full Gradle/JVM gates and physical-device UI, pairing, FCM and Play acceptance before a release. The external `dsh-web` bridge must implement Protocol v1 §40 for end-to-end FCM.
-- **Non-goal:** running models or executing agent tools on the phone itself. Whale remains a remote controller for DSH hosts.
+| --- | --- | --- |
+| [`ios/README.md`](ios/README.md) | English | iOS build, signing, pairing, launch arguments and measurement lanes |
+| [`android/README.md`](android/README.md) | English | Android build, pairing, FCM, Play Billing and releases |
+| [`docs/protocol-v1.md`](docs/protocol-v1.md) | Chinese | Frozen wire specification: envelopes, methods, topics, errors, pairing and extensions |
+| [`docs/FEATURES.md`](docs/FEATURES.md) | Chinese | Feature behavior in detail |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Chinese | System planes, protocol core, security and services |
+| [`docs/android-architecture.md`](docs/android-architecture.md) | Chinese | Android domains, recovery and security boundaries |
+| [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | Chinese | Toolchain, build lanes, device verification and gates |
+| [`docs/account-and-subscription.md`](docs/account-and-subscription.md) | Chinese | Account, subscription and entitlement contract |
+| [`Server/README.md`](Server/README.md) | Chinese | Service overview, deployment and security model |
+| [`Server/go/README.md`](Server/go/README.md) | Chinese | Endpoints, environment variables and relay admission |
+| [`docs/legal/README.md`](docs/legal/README.md) | Chinese | Source of the legal pages and what an operator must fill in |
+| [`formal/REPORT.md`](formal/REPORT.md) | Chinese | Models, counterexamples and their fixes |
 
 ## Contributing
 
-- Run `make check` before submitting changes. If you touch `Server/go`, also run `go test ./...` inside `Server/go`; if you touch `discord/`, run `node --test discord/test/ discord/bot/test/`.
-- Keep both mobile clients free of Tailscale and other VPN/transport frameworks; they speak plain WebSocket protocol v1.
-- Never commit credentials, `.p8` keys, pairing tokens, or `docs/evidence/` artifacts.
-- Non-trivial design, process, or testing decisions are recorded under `.agents/notes/` following [`.agents/notes/README.md`](.agents/notes/README.md).
+- Run `make check` before submitting. Also run `make android-test` for `android/`, `go test ./...` for `Server/go`, and `node --test discord/test/ discord/bot/test/` for `discord/`.
+- Keep both clients free of Tailscale and other VPN or transport frameworks; they speak plain WebSocket.
+- Never commit credentials, signing keys, pairing tokens, `google-services.json` or anything under `docs/evidence/`.
+- Record non-trivial decisions under `.agents/notes/`, following [its README](.agents/notes/README.md).
 
 ## License
 
-Whale is licensed under the **Apache License, Version 2.0**; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
-
-Copyright 2026 zhu1090093659.
-
-Third-party libraries fetched through SwiftPM and Go modules remain under their respective open-source licenses; refer to each dependency's repository for its license text.
-
-App Store distribution of the official Whale app excludes the EU. That App Store distribution policy is separate from the Apache-2.0 license governing this source code.
+Apache License 2.0; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Copyright 2026 zhu1090093659. Third-party libraries keep their own licenses.
