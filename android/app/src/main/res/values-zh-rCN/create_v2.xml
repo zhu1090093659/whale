@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="create_v2_back">返回</string>
+    <string name="create_v2_close">关闭</string>
+    <string name="create_v2_workspace_label">工作区</string>
+    <string name="create_v2_workspace_none">请选择工作区</string>
+    <string name="create_v2_workspace_picker_title">选择工作区</string>
+    <string name="create_v2_workspace_search">搜索工作区名称或路径</string>
+    <string name="create_v2_workspace_empty">没有匹配的目录，可在下方输入自定义路径。</string>
+    <string name="create_v2_custom_section">自定义目录</string>
+    <string name="create_v2_custom_label">宿主机上的绝对路径</string>
+    <string name="create_v2_custom_use">使用此目录</string>
+    <string name="create_v2_preset_label">预设模式</string>
+    <string name="create_v2_preset_picker_title">选择预设模式</string>
+    <string name="create_v2_preset_default_option_title">跟随宿主默认预设</string>
+    <string name="create_v2_preset_default_option_detail">不指定 agentPreset，由宿主机按默认配置创建会话</string>
+    <string name="create_v2_preset_default_badge">默认</string>
+    <string name="create_v2_preset_fallback_note">预设列表暂不可用，本次创建将使用宿主的默认预设。</string>
+    <string name="create_v2_workspace_attached_tag">已关联</string>
+    <string name="create_v2_path_only_tag">目录</string>
+    <string name="create_v2_attachment_note_workspace">新会话将在 %1$s 中创建并归入该工作区。</string>
+    <string name="create_v2_attachment_note_cwd">新会话将直接在目录 %1$s 中运行。</string>
+    <string name="create_v2_refresh_workspaces">刷新工作区列表</string>
+    <string name="create_v2_refresh_presets">刷新预设列表</string>
+</resources>

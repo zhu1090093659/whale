@@ -32,6 +32,7 @@ import dev.dsh.whale.ui.components.PageHeader
 import dev.dsh.whale.ui.components.RowDivider
 import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.SwitchRow
 import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.theme.WhaleTheme
 
@@ -54,6 +55,10 @@ internal data class SettingsHomeState(
     val activeHostId: String? = null,
     val serverConfigured: Boolean = true,
     val version: String = "",
+    val autoCheckUpdates: Boolean = true,
+    val updateChecking: Boolean = false,
+    val updateAvailableVersion: String? = null,
+    val updateReadyToInstall: Boolean = false,
 )
 
 /** One list for everything that used to sit behind two nested rows of tabs. Rows state the current value; pages change it. */
@@ -64,6 +69,8 @@ internal fun SettingsHome(
     onSelectHost: (PairedHost) -> Unit,
     onOpenPrivacy: () -> Unit,
     modifier: Modifier = Modifier,
+    onCheckUpdates: () -> Unit = {},
+    onToggleAutoUpdate: (Boolean) -> Unit = {},
 ) {
     val colors = WhaleTheme.colors
     Column(modifier.fillMaxSize().background(colors.canvas)) {
@@ -137,7 +144,30 @@ internal fun SettingsHome(
                 ListGroup(title = stringResource(R.string.settings_group_about)) {
                     ListRow(stringResource(R.string.settings_open_source), icon = WhaleIcons.Legal, chevron = true, onClick = onOpenPrivacy)
                     RowDivider(49.dp)
-                    ListRow(stringResource(R.string.settings_version), icon = WhaleIcons.Info, value = state.version)
+                    SwitchRow(
+                        title = stringResource(R.string.update_ui_auto_check_title),
+                        subtitle = stringResource(R.string.update_ui_auto_check_subtitle),
+                        checked = state.autoCheckUpdates,
+                        onCheckedChange = onToggleAutoUpdate,
+                        icon = WhaleIcons.Refresh,
+                    )
+                    RowDivider(49.dp)
+                    val updateSubtitle = when {
+                        state.updateReadyToInstall -> stringResource(R.string.update_ui_row_ready)
+                        state.updateAvailableVersion != null -> stringResource(R.string.update_ui_row_available, state.updateAvailableVersion)
+                        state.updateChecking -> stringResource(R.string.update_ui_row_checking)
+                        else -> stringResource(R.string.update_ui_row_idle)
+                    }
+                    val updateHighlighted = state.updateAvailableVersion != null || state.updateReadyToInstall
+                    ListRow(
+                        stringResource(R.string.settings_version),
+                        subtitle = updateSubtitle,
+                        icon = if (updateHighlighted) WhaleIcons.Download else WhaleIcons.Info,
+                        iconHue = if (updateHighlighted) colors.accent else null,
+                        value = state.version,
+                        chevron = true,
+                        onClick = onCheckUpdates,
+                    )
                 }
             }
         }

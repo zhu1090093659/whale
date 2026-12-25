@@ -59,6 +59,9 @@ import dev.dsh.whale.ui.settings.SettingsHome
 import dev.dsh.whale.ui.settings.SettingsHomeState
 import dev.dsh.whale.ui.settings.SettingsPage
 import dev.dsh.whale.ui.team.TeamRoute
+import dev.dsh.whale.ui.update.UpdateSheet
+import dev.dsh.whale.update.UpdateDownloadState
+import dev.dsh.whale.update.UpdateUiState
 import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -102,6 +105,7 @@ fun WhaleAppRoot(
         val boardFlow = remember(hostRevision) { services.board.state }
         val sessionState by sessionFlow.collectAsState()
         val boardState by boardFlow.collectAsState()
+        val updateUi by services.core.updates.state.collectAsState()
         val issueSessionIds = boardState.snapshot?.onBoardTasks.orEmpty().mapNotNull { card ->
             val issue = TeamMirrorLink.of(card)?.issueId ?: return@mapNotNull null
             val execution = card.executions.firstOrNull { it.isOpen && !it.sessionId.isNullOrBlank() }
@@ -210,10 +214,12 @@ fun WhaleAppRoot(
                     BackHandler(enabled = tab == WhaleTab.SETTINGS && settingsPage != SettingsPage.HOME) { settingsPage = SettingsPage.HOME }
                     when {
                         settingsPage == SettingsPage.HOME -> SettingsHome(
-                            state = settingsHomeState(services, sessionState),
+                            state = settingsHomeState(services, sessionState, updateUi),
                             onOpen = { settingsPage = it },
                             onSelectHost = { services.selectHost(it.id) },
                             onOpenPrivacy = { openOAuth(services.serviceAddresses.accountService.trimEnd('/') + "/legal/privacy") },
+                            onCheckUpdates = { services.core.updates.openFromSettings() },
+                            onToggleAutoUpdate = { services.core.updates.setAutoCheckEnabled(it) },
                         )
                         settingsPage == SettingsPage.CONNECTION -> ConnectionScreen(
                             core = services.core,
@@ -281,6 +287,14 @@ fun WhaleAppRoot(
                 )
             }
         }
+
+        if (updateUi.dialogVisible) {
+            UpdateSheet(
+                controller = services.core.updates,
+                state = updateUi,
+                onOpenUrl = { url -> openOAuth(url) },
+            )
+        }
     }
 }
 
@@ -305,7 +319,7 @@ internal fun CompactFrame(
 }
 
 @Composable
-private fun settingsHomeState(services: AndroidServices, session: SessionState): SettingsHomeState {
+private fun settingsHomeState(services: AndroidServices, session: SessionState, update: UpdateUiState): SettingsHomeState {
     val account by services.account.state.collectAsState()
     val entitlement by services.account.entitlement.collectAsState()
     val user = (account as? AccountState.SignedIn)?.session?.user
@@ -322,5 +336,9 @@ private fun settingsHomeState(services: AndroidServices, session: SessionState):
         activeHostId = services.hosts.activeId,
         serverConfigured = account !is AccountState.NotConfigured,
         version = BuildConfig.VERSION_NAME,
+        autoCheckUpdates = update.autoCheckEnabled,
+        updateChecking = update.checking,
+        updateAvailableVersion = update.offer?.latest?.version?.name,
+        updateReadyToInstall = update.download is UpdateDownloadState.Ready,
     )
 }

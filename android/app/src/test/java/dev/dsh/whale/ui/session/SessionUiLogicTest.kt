@@ -620,8 +620,33 @@ class SessionUiLogicTest {
         val ws1 = Workspace("w1", "/work/one", "One")
         val ws2 = Workspace("w2", "/work/two", "Two")
         val opts = createChoices(listOf(ws1, ws2), listOf(session("s", cwd = "/work/fallback")))
-        assertEquals(2, opts.size)
+        assertEquals(3, opts.size)
         assertEquals("w1", opts[0].workspaceId)
+        assertEquals("/work/fallback", opts[2].path)
+        assertNull(opts[2].workspaceId)
+
+        // A workspace whose sessions are all archived stays in the registry and in persisted known paths.
+        val archivedOnly = Workspace("w-arch", "/work/archived-only", "Archived")
+        val known = listOf(
+            dev.dsh.whale.session.model.KnownWorkspace("/work/known-cwd", "w-known"),
+            dev.dsh.whale.session.model.KnownWorkspace(archivedOnly.path, archivedOnly.id, archivedOnly.title),
+        )
+        val merged = createChoices(listOf(archivedOnly), emptyList(), known, registryLoaded = true)
+        assertEquals(2, merged.size)
+        assertEquals("w-arch", merged[0].workspaceId)
+        assertEquals("/work/known-cwd", merged[1].path)
+        assertNull("host already listed its workspaces, so a non-member falls back to cwd", merged[1].workspaceId)
+        val offlineMerge = createChoices(emptyList(), emptyList(), known, registryLoaded = false)
+        assertEquals("w-known", offlineMerge.first { it.path == "/work/known-cwd" }.workspaceId)
+
+        val presetsForEffective = AgentPresetRoster(listOf(
+            AgentPreset("default-p", isDefault = true, name = "Default"),
+            AgentPreset("broken", broken = "missing"),
+            AgentPreset("code", name = "Code"),
+        ))
+        assertEquals("default-p", effectivePresetForCreate(presetsForEffective, "broken")?.id)
+        assertEquals("code", effectivePresetForCreate(presetsForEffective, "code")?.id)
+        assertEquals("default-p", effectivePresetForCreate(presetsForEffective, null)?.id)
 
         val pathOpts = createChoices(emptyList(), listOf(session("s", cwd = "/work/fallback")))
         assertEquals(1, pathOpts.size)

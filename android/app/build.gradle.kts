@@ -25,7 +25,7 @@ android {
         minSdk = 31
         targetSdk = 35
         versionCode = env("WHALE_VERSION_CODE")?.toInt() ?: 1
-        versionName = "0.1.0"
+        versionName = env("WHALE_VERSION_NAME") ?: "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "FCM_CONFIGURED", fcmConfigured.toString())
         vectorDrawables.useSupportLibrary = true

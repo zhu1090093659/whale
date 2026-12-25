@@ -18,6 +18,7 @@ internal object WhaleIcons {
     val Up: ImageVector get() = Lucide.ChevronUp
     val Switch: ImageVector get() = Lucide.ChevronsUpDown
     val External: ImageVector get() = Lucide.ArrowUpRight
+    val Download: ImageVector get() = Lucide.Download
 
     // Actions
     val Add: ImageVector get() = Lucide.Plus

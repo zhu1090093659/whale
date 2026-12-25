@@ -62,6 +62,17 @@ import dev.dsh.whale.team.TeamHubTokens
 import dev.dsh.whale.ui.account.AccountSettingsRoute
 import dev.dsh.whale.ui.session.NewSessionSheet
 import dev.dsh.whale.ui.settings.SettingsPage
+import dev.dsh.whale.ui.update.UpdateSheet
+import dev.dsh.whale.update.ApkInstalling
+import dev.dsh.whale.update.AppRelease
+import dev.dsh.whale.update.AppReleaseVersion
+import dev.dsh.whale.update.ReleaseAsset
+import dev.dsh.whale.update.UpdateCheckStatus
+import dev.dsh.whale.update.UpdateController
+import dev.dsh.whale.update.UpdateOffer
+import dev.dsh.whale.update.UpdatePreferences
+import dev.dsh.whale.update.UpdateReleaseSource
+import dev.dsh.whale.update.UpdateUiState
 import dev.dsh.whale.ui.team.TeamRoute
 import dev.dsh.whale.session.model.SessionPermissions
 import dev.dsh.whale.session.model.ToolCallInput
@@ -198,13 +209,47 @@ class ScreenRenderTest(private val dark: Boolean) {
 
     @Test fun sessionOptionsMenu() { showRoster(roster); tap("列表选项"); awaitText("手动排序"); shoot("sessions-options") }
 
+    private val createSessionPreviewState = roster.copy(
+        hostCapabilities = setOf(ProtocolV1.Capability.AGENTS, ProtocolV1.Capability.WORKSPACE),
+        workspaces = dev.dsh.whale.session.model.WorkspaceList(
+            workspaces = listOf(
+                dev.dsh.whale.session.model.Workspace("w-whale", whale, "whale"),
+                dev.dsh.whale.session.model.Workspace("w-dsh", dshWeb, "dsh-web"),
+                dev.dsh.whale.session.model.Workspace("w-archived", "C:\\work\\archived-only", "归档后无活跃会话的工作区"),
+            ),
+        ),
+        agentPresets = dev.dsh.whale.session.model.AgentPresetRoster(
+            listOf(
+                dev.dsh.whale.session.model.AgentPreset("standard", isDefault = true, name = "标准模式", description = "均衡的工具集与上下文，适合日常编码与问题排查"),
+                dev.dsh.whale.session.model.AgentPreset("code", name = "代码模式", description = "侧重仓库检索、代码编写与自动测试验证"),
+                dev.dsh.whale.session.model.AgentPreset("minimal", name = "极简模式", description = "精简工具描述，减少上下文占用"),
+                dev.dsh.whale.session.model.AgentPreset("review", name = "评审模式", description = "专注代码审查、边界条件与风险核对"),
+            ),
+        ),
+    )
+
     @Test fun newSession() {
-        page(0) { NewSessionSheet(sessionStore, roster, null, {}, {}, {}, {}) }
+        page(0) { NewSessionSheet(sessionStore, createSessionPreviewState, null, {}, {}, {}, {}) }
         awaitText("新建会话"); shoot("new-session")
     }
 
-    @Test fun sessionListOffline() {
-        showRoster(SessionState(link = LinkState.Failed("connect timed out"), paired = true)); shoot("sessions-offline")
+    @Test fun newSessionArchivedOnlyWorkspacePicker() {
+        page(0) { NewSessionSheet(sessionStore, createSessionPreviewState, null, {}, {}, {}, {}) }
+        awaitText("新建会话")
+        tapText("工作区")
+        awaitText("选择工作区")
+        shoot("new-session-workspaces")
+        tapText("归档后无活跃会话的工作区")
+        rule.waitUntil(3_000) { rule.onAllNodes(hasText("归档后无活跃会话的工作区")).fetchSemanticsNodes().size == 1 }
+        shoot("new-session-archived-picked")
+    }
+
+    @Test fun newSessionPresetPicker() {
+        page(0) { NewSessionSheet(sessionStore, createSessionPreviewState, null, {}, {}, {}, {}) }
+        awaitText("新建会话")
+        tapText("预设模式")
+        awaitText("跟随宿主默认预设")
+        shoot("new-session-presets")
     }
 
     private fun call(id: String, tool: String, args: String, result: String = "ok", done: Boolean = true, error: Boolean = false) = TranscriptItem(
@@ -344,6 +389,94 @@ class ScreenRenderTest(private val dark: Boolean) {
             )
         }
         shoot("settings")
+    }
+
+    private fun previewUpdateController(): UpdateController {
+        val prefs = object : UpdatePreferences {
+            private val m = HashMap<String, Any>()
+            override fun getBoolean(key: String, default: Boolean) = m[key] as? Boolean ?: default
+            override fun putBoolean(key: String, value: Boolean) { m[key] = value }
+            override fun getLong(key: String, default: Long) = m[key] as? Long ?: default
+            override fun putLong(key: String, value: Long) { m[key] = value }
+            override fun getString(key: String) = m[key] as? String
+            override fun putString(key: String, value: String) { m[key] = value }
+        }
+        val installer = object : ApkInstalling {
+            override suspend fun downloadAndVerify(asset: ReleaseAsset, currentVersionCode: Long, onProgress: (Long, Long?) -> Unit) = File("unused.apk")
+            override fun canInstallPackages() = true
+            override fun openInstallPermissionSettings() = true
+            override fun launchInstaller(apk: File) = true
+        }
+        return UpdateController(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            source = UpdateReleaseSource { dev.dsh.whale.update.UpdateCheckOutcome.Unavailable("not called") },
+            installer = installer,
+            currentVersionName = "0.1.0",
+            currentVersionCode = 5L,
+            prefs = prefs,
+        )
+    }
+
+    private fun previewRelease(tag: String, version: String, build: Long, notes: String) = AppRelease(
+        tag = tag,
+        version = AppReleaseVersion.parse(version, build)!!,
+        title = "Whale Android $version",
+        notesMarkdown = notes,
+        htmlUrl = "https://github.com/zhu1090093659/whale/releases/tag/$tag",
+        publishedAt = "2026-12-25T12:00:00Z",
+        apk = ReleaseAsset("whale-android-$version.apk", "https://github.com/zhu1090093659/whale/releases/download/$tag/whale.apk", 26_400_000L, "a".repeat(64)),
+    )
+
+    @Test fun updateSheetAggregatesMultipleVersions() {
+        val controller = previewUpdateController()
+        val r3 = previewRelease("android-v0.1.2-build.20", "0.1.2", 20L, """## What's Changed
+* 新增应用内自动更新与跨版本更新说明聚合
+* 新建会话页支持顶部选择工作区与预设模式
+* 工作区会话全部归档后仍可创建新会话
+
+---
+Automated build of abc123 for Android 12 or newer.
+Signing certificate SHA-256: `AAAA`""")
+        val r2 = previewRelease("android-v0.1.1-build.18", "0.1.1", 18L, "## What's Changed\n* 修复长会话历史分页偶发闪烁\n* 优化弱网下的重连退避策略")
+        val r1 = previewRelease("android-v0.1.0-build.15", "0.1.0", 15L, "## What's Changed\n* 修复小组件在深色模式下的对比度问题")
+        val state = UpdateUiState(
+            currentVersionName = "0.1.0",
+            currentVersionCode = 5L,
+            offer = UpdateOffer(listOf(r3, r2, r1)),
+            latestRelease = r3,
+            dialogVisible = true,
+        )
+        page(4, bar = false) { UpdateSheet(controller, state, {}) }
+        awaitText("发现新版本 0.1.2"); shoot("update-aggregated")
+        controller.close()
+    }
+
+    @Test fun updateSheetUpToDateStillShowsReleaseNotes() {
+        val controller = previewUpdateController()
+        val latest = previewRelease("android-v0.1.2-build.20", "0.1.2", 20L, "## What's Changed\n* 新增自动更新\n* 优化会话创建体验")
+        val state = UpdateUiState(
+            currentVersionName = "0.1.2",
+            currentVersionCode = 20L,
+            checkStatus = UpdateCheckStatus.UP_TO_DATE,
+            latestRelease = latest,
+            dialogVisible = true,
+        )
+        page(4, bar = false) { UpdateSheet(controller, state, {}) }
+        awaitText("已是最新版本"); shoot("update-up-to-date")
+        controller.close()
+    }
+
+    @Test fun settingsWithAvailableUpdate() {
+        page(4) {
+            SettingsHome(
+                SettingsHomeState(
+                    linkLabel = "在线", linkColor = WhaleTheme.colors.success, version = "0.1.0",
+                    autoCheckUpdates = true, updateAvailableVersion = "0.1.2",
+                ),
+                {}, {}, {},
+            )
+        }
+        shoot("settings-update")
     }
 
     @Test fun pairing() {

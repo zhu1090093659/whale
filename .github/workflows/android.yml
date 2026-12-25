@@ -7,6 +7,12 @@ on:
   pull_request:
     paths: ["android/**", ".github/workflows/android.yml"]
   workflow_dispatch:
+    inputs:
+      version_bump:
+        description: 'Semantic version bump when creating a new Android release'
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 permissions:
   contents: read
@@ -33,6 +39,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Unit tests and lint
         run: ./gradlew testDebugUnitTest lintDebug --console=plain
+      - name: Release version script tests
+        run: node --test tools/release-version.test.mjs
       - name: Keep page renders and reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -61,6 +69,12 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Compute the next release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ github.event.inputs.version_bump || 'patch' }}
+        run: node tools/release-version.mjs plan
       - name: Restore the release key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -72,47 +86,54 @@ jobs:
           printf %s "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.keystore"
       - name: Build the signed APK
         env:
+          WHALE_VERSION_NAME: ${{ steps.version.outputs.version_name }}
           WHALE_KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
           WHALE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           WHALE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: ./gradlew assembleRelease --console=plain
       - name: Verify and name the APK
         id: apk
+        env:
+          EXPECTED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          EXPECTED_TAG: ${{ steps.version.outputs.tag }}
+          EXPECTED_TITLE: ${{ steps.version.outputs.title }}
         run: |
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           apk=app/build/outputs/apk/release/app-release.apk
           "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt"
           version=$("$tools/aapt2" dump badging "$apk" | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p")
           test -n "$version"
+          test "$version" = "$EXPECTED_VERSION_NAME"
           name="whale-android-$version-build.$WHALE_VERSION_CODE.apk"
           cp "$apk" "$RUNNER_TEMP/$name"
           (cd "$RUNNER_TEMP" && sha256sum "$name" > "$name.sha256")
           {
             echo "file=$RUNNER_TEMP/$name"
-            echo "tag=android-v$version-build.$WHALE_VERSION_CODE"
-            echo "title=Whale Android $version (build $WHALE_VERSION_CODE)"
+            echo "file_name=$name"
+            echo "tag=$EXPECTED_TAG"
+            echo "title=$EXPECTED_TITLE"
             echo "cert=$(sed -n 's/.*certificate SHA-256 digest: //p' "$RUNNER_TEMP/certs.txt" | head -1)"
+            echo "sha256=$(cut -d' ' -f1 "$RUNNER_TEMP/$name.sha256")"
           } >> "$GITHUB_OUTPUT"
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           FILE: ${{ steps.apk.outputs.file }}
+          FILE_NAME: ${{ steps.apk.outputs.file_name }}
           TAG: ${{ steps.apk.outputs.tag }}
           TITLE: ${{ steps.apk.outputs.title }}
           CERT: ${{ steps.apk.outputs.cert }}
+          APK_SHA256: ${{ steps.apk.outputs.sha256 }}
+          PREVIOUS_TAG: ${{ steps.version.outputs.previous_tag }}
+          OUT_FILE: ${{ runner.temp }}/notes.md
         run: |
-          cat > "$RUNNER_TEMP/notes.md" <<EOF
-          Automated build of $GITHUB_SHA for Android 12 or newer.
-
-          Unit tests and lint passed. This build has not been accepted on a physical device, so it is published as a pre-release.
-
-          Signing certificate SHA-256: \`$CERT\`
-          EOF
-          # A re-run keeps its run number, so it refreshes the same release.
+          node tools/release-version.mjs notes
+          # A re-run keeps its run number and version, so it refreshes the same release and its notes.
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$FILE" "$FILE.sha256" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$OUT_FILE"
           else
-            gh release create "$TAG" "$FILE" "$FILE.sha256" --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --prerelease
+            gh release create "$TAG" "$FILE" "$FILE.sha256" --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$OUT_FILE" --prerelease
           fi
       - name: Remove the key
         if: ${{ always() }}
