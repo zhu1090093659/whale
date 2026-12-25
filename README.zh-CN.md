@@ -114,7 +114,7 @@ Team Hub 是可选的云端服务，用来共享工单。收件箱汇总指派�
 ### 三步上手
 
 1. **准备宿主**：运行 `dsh plugin --profile web add @linxin666/dsh-remote-bridge@latest` 安装桥接插件，然后重启 `dsh web`。聚合包 `@linxin666/dsh-web-all` 已包含它。
-2. **安装 App**：Android 从 [Releases](https://github.com/zhu1090093659/whale/releases) 下载 APK；iOS 需[从源码构建](ios/README.md#build-and-sign)，测试版消息发布在 [Discord](https://discord.gg/JdKTTdpUH)。
+2. **安装 App**：Android 从 [Releases](https://github.com/zhu1090093659/whale/releases) 下载 APK——正式包会自动检查 GitHub Releases，并可在应用内下载、校验并安装更新，同时聚合展示当前版本与最新版本之间的全部更新说明；调试包仍需手动安装。iOS 需[从源码构建](ios/README.md#build-and-sign)，测试版消息发布在 [Discord](https://discord.gg/JdKTTdpUH)。
 3. **配对**：在宿主上打开 **设置 → 远程连接**，显示配对二维码，再用 Whale 的连接页扫描。
 
 没有桌面页面时，在宿主本机请求一个令牌，把返回内容和 origin 一起填进 Whale。只填 origin，例如 `ws://<host>:<port>` 或 `wss://<relay>`，`/ios/v1` 由客户端补全。

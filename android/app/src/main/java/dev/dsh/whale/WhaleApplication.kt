@@ -6,6 +6,10 @@ import android.os.Bundle
 import android.content.Context
 import dev.dsh.whale.core.BridgeClient
 import dev.dsh.whale.core.EventLog
+import dev.dsh.whale.update.ApkUpdateInstaller
+import dev.dsh.whale.update.GitHubReleaseSource
+import dev.dsh.whale.update.SharedPreferencesUpdatePreferences
+import dev.dsh.whale.update.UpdateController
 import dev.dsh.whale.platform.NotificationController
 import dev.dsh.whale.security.CredentialStore
 import dev.dsh.whale.security.DeviceIdentity
@@ -23,6 +27,14 @@ class CoreContainer(context: Context) {
     val notifications = NotificationController(appContext)
     val widgetSnapshots = dev.dsh.whale.platform.WidgetSnapshotStore(appContext)
     val fcmTokens = dev.dsh.whale.platform.FcmTokenStore(appContext)
+    val updates = UpdateController(
+        scope = scope,
+        source = GitHubReleaseSource(),
+        installer = ApkUpdateInstaller(appContext),
+        currentVersionName = BuildConfig.VERSION_NAME,
+        currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
+        prefs = SharedPreferencesUpdatePreferences(appContext),
+    )
 
     var origin: String
         get() = preferences.getString(KEY_ORIGIN, DEFAULT_ORIGIN) ?: DEFAULT_ORIGIN
@@ -58,13 +70,19 @@ class WhaleApplication : Application() {
         super.onCreate()
         core = CoreContainer(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityResumed(activity: Activity) { foregroundActivity = activity }
+            override fun onActivityResumed(activity: Activity) {
+                foregroundActivity = activity
+                core.updates.onActivityResumed()
+            }
             override fun onActivityPaused(activity: Activity) { if (foregroundActivity === activity) foregroundActivity = null }
             override fun onActivityDestroyed(activity: Activity) { if (foregroundActivity === activity) foregroundActivity = null }
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) {
                 startedActivities += 1
-                if (startedActivities == 1) core.notificationCoordinator.setAppForeground(true)
+                if (startedActivities == 1) {
+                    core.notificationCoordinator.setAppForeground(true)
+                    core.updates.onAppForeground()
+                }
             }
             override fun onActivityStopped(activity: Activity) {
                 startedActivities = (startedActivities - 1).coerceAtLeast(0)

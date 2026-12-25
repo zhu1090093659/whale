@@ -1,5 +1,19 @@
 package dev.dsh.whale.ui.session
 
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.Icon
+import androidx.compose.ui.platform.LocalContext
+import dev.dsh.whale.session.model.Roster
+import dev.dsh.whale.ui.components.IconAction
+import dev.dsh.whale.ui.components.IconTile
+import dev.dsh.whale.ui.components.MetaTag
+import dev.dsh.whale.ui.components.SearchField
+import dev.dsh.whale.ui.components.SectionCard
+import dev.dsh.whale.ui.components.WhaleIcons
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -10,6 +24,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -91,6 +106,12 @@ internal fun SheetErrorBanners(
     }
 }
 
+private enum class CreateSheetPage { MAIN, WORKSPACE, PRESET }
+
+private const val CREATE_DEFAULTS_PREFS = "whale.create.defaults.v1"
+private const val KEY_LAST_CREATE_WORKSPACE = "last_workspace"
+private const val KEY_LAST_CREATE_PRESET = "last_preset"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NewSessionSheet(
@@ -102,181 +123,382 @@ internal fun NewSessionSheet(
     onDismiss: () -> Unit,
     onOpenSession: (String) -> Unit,
 ) {
-    LaunchedEffect(Unit) {
-        sessionStore.loadWorkspaces()
-        sessionStore.loadAgentPresets()
-    }
+    val colors = WhaleTheme.colors
+    val context = LocalContext.current
+    val defaultsPrefs = remember { context.applicationContext.getSharedPreferences(CREATE_DEFAULTS_PREFS, Context.MODE_PRIVATE) }
+    var pageName by rememberSaveable { mutableStateOf(CreateSheetPage.MAIN.name) }
+    val page = runCatching { CreateSheetPage.valueOf(pageName) }.getOrDefault(CreateSheetPage.MAIN)
     var selectedWorkspace by remember { mutableStateOf<CreateWorkspaceOption?>(null) }
-    var customCwd by remember(seed?.workspace) { mutableStateOf("") }
     var presetId by remember { mutableStateOf<String?>(null) }
     var workspaceSeeded by remember { mutableStateOf(false) }
     var presetSeeded by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<String?>(null) }
+    var workspaceQuery by rememberSaveable { mutableStateOf("") }
+    var customInput by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
-    val baseChoices = remember(state.workspaces, state.sessions) {
-        createChoices(state.workspaces?.workspaces.orEmpty(), state.sessions)
-    }
-    val seedOption = remember(baseChoices, seed?.workspace, state.sessions) {
-        val recent = state.sessions.maxByOrNull { it.updatedAt }?.workspacePath
-        resolveSeedWorkspace(baseChoices, seed?.workspace, recent)
-    }
-    val options = remember(baseChoices, seedOption) {
-        if (seedOption != null && baseChoices.none { it.id == seedOption.id }) listOf(seedOption) + baseChoices else baseChoices
+    // Always re-read on open: a workspace created on desktop or emptied by archiving must show up immediately.
+    LaunchedEffect(Unit) {
+        launch { sessionStore.refreshWorkspaces() }
+        sessionStore.refreshAgentPresets()
     }
 
-    LaunchedEffect(options, workspaceSeeded) {
-        if (!workspaceSeeded && options.isNotEmpty() && seedOption != null) {
+    val baseChoices = remember(state.workspaces, state.sessions, state.knownWorkspaces) {
+        createChoices(state.workspaces?.workspaces.orEmpty(), state.sessions, state.knownWorkspaces, registryLoaded = state.workspaces != null)
+    }
+    val seedOption = remember(baseChoices, seed?.workspace, state.sessions, defaultsPrefs) {
+        val recent = state.sessions.maxByOrNull { it.updatedAt }?.workspacePath
+        resolveSeedWorkspace(baseChoices, seed?.workspace, recent, defaultsPrefs.getString(KEY_LAST_CREATE_WORKSPACE, null))
+    }
+    val options = remember(baseChoices, seedOption) {
+        if (seedOption != null && baseChoices.none { it.path == seedOption.path }) listOf(seedOption) + baseChoices else baseChoices
+    }
+
+    LaunchedEffect(options, seedOption) {
+        if (!workspaceSeeded && seedOption != null) {
             selectedWorkspace = seedOption
             workspaceSeeded = true
+        } else {
+            val current = selectedWorkspace
+            when {
+                current != null -> selectedWorkspace = options.firstOrNull { it.path == current.path } ?: current
+                options.isNotEmpty() -> selectedWorkspace = options.first()
+            }
         }
     }
     LaunchedEffect(state.agentPresets, presetSeeded, seed?.preset) {
-        if (!presetSeeded && state.agentPresets != null) {
-            presetId = resolveSeedPreset(state.agentPresets, seed?.preset)
+        if (!presetSeeded && (state.agentPresets != null || state.agentPresetFailure != null)) {
+            val remembered = defaultsPrefs.getString(KEY_LAST_CREATE_PRESET, null)?.takeIf { it.isNotBlank() }
+            presetId = resolveSeedPreset(state.agentPresets, seed?.preset ?: remembered)
             presetSeeded = true
         }
     }
 
-    val effectiveWorkspaceId = selectedWorkspace?.workspaceId
-    val effectiveCwd = when {
-        customCwd.isNotBlank() -> customCwd.trim()
-        selectedWorkspace != null && selectedWorkspace?.workspaceId == null -> selectedWorkspace?.path
-        else -> null
-    }
     val capabilityMissing = !state.hasCapability(ProtocolV1.Capability.AGENTS)
+    val shownPreset = effectivePresetForCreate(state.agentPresets, presetId)
 
-    WhaleSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(stringResource(R.string.session_new_session), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Text(
-                text = stringResource(R.string.session_new_session_subtitle),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    BackHandler(enabled = page != CreateSheetPage.MAIN && !creating) { pageName = CreateSheetPage.MAIN.name }
 
-            if (report != null) SessionBanner(text = report!!, isError = true, onDismiss = { report = null })
-            SheetErrorBanners(state = state, sessionStore = sessionStore)
-            LinkStatusBanner(state = state, sessionStore = sessionStore, onOpenPairing = onOpenPairing, onOpenConnection = onOpenConnection)
-
-            if (capabilityMissing) {
-                SessionBanner(text = SessionStrings.CREATE_CAPABILITY_MISSING, isError = true)
-            }
-            createBlockedReason(state)?.let { blocked ->
-                SessionBanner(
-                    text = blocked,
-                    isError = true,
-                    actionLabel = if (!state.isLive) stringResource(R.string.session_reconnect) else null,
-                    onAction = if (!state.isLive) ({ sessionStore.reconnect("create-sheet") }) else null,
-                )
-            }
-
-            SectionLabel(stringResource(R.string.session_workspace_label))
-            state.workspaceFailure?.let { failure ->
-                if (state.workspaces == null || failure != SessionStrings.WORKSPACE_EMPTY) {
-                    SessionBanner(
-                        text = stringResource(R.string.session_workspace_failure_suffix, failure),
-                        isError = failure != SessionStrings.WORKSPACE_EMPTY,
-                    )
+    WhaleSheet(onDismissRequest = { if (!creating) onDismiss() }) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).imePadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = if (page == CreateSheetPage.MAIN) 20.dp else 6.dp, end = 10.dp, top = 2.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (page != CreateSheetPage.MAIN) {
+                    IconAction(WhaleIcons.Back, stringResource(R.string.create_v2_back), { pageName = CreateSheetPage.MAIN.name }, tint = colors.textMuted)
                 }
-            }
-            options.forEach { option ->
-                ChoiceRow(
-                    title = option.title,
-                    detail = option.detail,
-                    selected = customCwd.isBlank() && selectedWorkspace?.id == option.id,
-                    enabled = !creating,
-                    onClick = {
-                        selectedWorkspace = option
-                        customCwd = ""
-                    },
-                )
-            }
-            if (options.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.session_no_workspace_history),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            WhaleTextField(
-                value = customCwd,
-                onValueChange = { customCwd = it },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !creating,
-                singleLine = true,
-                label = { Text(stringResource(R.string.session_working_directory_optional)) },
-                placeholder = { Text("/path/to/project") },
-            )
-
-            SectionLabel(stringResource(R.string.session_agent_preset_label))
-            val roster = state.agentPresets
-            if (roster != null && roster.presets.isNotEmpty()) {
-                roster.presets.forEach { preset ->
-                    ChoiceRow(
-                        title = if (preset.isDefault) stringResource(R.string.session_preset_default_title, preset.title) else preset.title,
-                        detail = if (preset.isUsable) preset.description else (preset.broken ?: stringResource(R.string.session_preset_unavailable_on_host)),
-                        selected = presetId == preset.id,
-                        enabled = preset.isUsable && !creating,
-                        onClick = { presetId = if (presetId == preset.id) null else preset.id },
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        when (page) {
+                            CreateSheetPage.MAIN -> stringResource(R.string.session_new_session)
+                            CreateSheetPage.WORKSPACE -> stringResource(R.string.create_v2_workspace_picker_title)
+                            CreateSheetPage.PRESET -> stringResource(R.string.create_v2_preset_picker_title)
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                }
-                Text(
-                    text = if (presetId == null) {
-                        stringResource(R.string.session_preset_none_picked_hint)
-                    } else {
-                        stringResource(R.string.session_preset_selected_hint, presetId.orEmpty())
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Text(
-                    text = if (state.agentPresetFailure != null) stringResource(R.string.session_preset_roster_failed_full, state.agentPresetFailure.orEmpty()) else stringResource(R.string.session_preset_roster_unavailable_full),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            PrimaryButton(
-                onClick = {
-                    if (creating) return@PrimaryButton
-                    creating = true
-                    report = null
-                    scope.launch {
-                        val outcome = sessionStore.createSession(
-                            workspaceId = effectiveWorkspaceId,
-                            cwd = effectiveCwd,
-                            presetId = presetId,
+                    if (page == CreateSheetPage.MAIN) {
+                        Text(
+                            stringResource(R.string.session_new_session_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        creating = false
-                        when (outcome) {
-                            is SessionCreateOutcome.Created -> {
-                                onDismiss()
-                                onOpenSession(outcome.id)
+                    }
+                }
+                if (page == CreateSheetPage.WORKSPACE) {
+                    IconAction(
+                        WhaleIcons.Refresh,
+                        stringResource(R.string.create_v2_refresh_workspaces),
+                        { scope.launch { sessionStore.refreshWorkspaces() } },
+                        tint = colors.textMuted,
+                    )
+                }
+                if (page == CreateSheetPage.PRESET) {
+                    IconAction(
+                        WhaleIcons.Refresh,
+                        stringResource(R.string.create_v2_refresh_presets),
+                        { scope.launch { sessionStore.refreshAgentPresets() } },
+                        tint = colors.textMuted,
+                    )
+                }
+                IconAction(WhaleIcons.Close, stringResource(R.string.create_v2_close), { if (!creating) onDismiss() }, tint = colors.textMuted)
+            }
+            HorizontalDivider(thickness = 0.75.dp, color = colors.hairline)
+
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (page) {
+                    CreateSheetPage.MAIN -> Column(
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (report != null) SessionBanner(text = report!!, isError = true, onDismiss = { report = null })
+                        SheetErrorBanners(state = state, sessionStore = sessionStore)
+                        LinkStatusBanner(state = state, sessionStore = sessionStore, onOpenPairing = onOpenPairing, onOpenConnection = onOpenConnection)
+                        if (capabilityMissing) SessionBanner(text = SessionStrings.CREATE_CAPABILITY_MISSING, isError = true)
+                        createBlockedReason(state)?.let { blocked ->
+                            SessionBanner(
+                                text = blocked,
+                                isError = true,
+                                actionLabel = if (!state.isLive) stringResource(R.string.session_reconnect) else null,
+                                onAction = if (!state.isLive) ({ sessionStore.reconnect("create-sheet") }) else null,
+                            )
+                        }
+                        state.workspaceFailure?.let { failure ->
+                            if (state.workspaces == null && failure != SessionStrings.WORKSPACE_EMPTY) {
+                                SessionBanner(
+                                    text = stringResource(R.string.session_workspace_failure_suffix, failure),
+                                    isError = false,
+                                )
                             }
-                            is SessionCreateOutcome.NotCreated -> {
-                                report = outcome.text + (sessionStore.createUnavailableDiagnostic?.let { "\n$it" } ?: "")
+                        }
+
+                        // Top entry 1: workspace (DSHGO-style summary selector, rendered in Whale's card language).
+                        SectionCard(onClick = { if (!creating) { workspaceQuery = ""; pageName = CreateSheetPage.WORKSPACE.name } }) {
+                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                IconTile(WhaleIcons.Folder, hue = colors.accent, size = 42.dp)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(stringResource(R.string.create_v2_workspace_label), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                                        selectedWorkspace?.let { ws ->
+                                            MetaTag(
+                                                text = stringResource(if (ws.workspaceId != null) R.string.create_v2_workspace_attached_tag else R.string.create_v2_path_only_tag),
+                                                emphasized = ws.workspaceId != null,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        selectedWorkspace?.title ?: stringResource(R.string.create_v2_workspace_none),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val detail = selectedWorkspace?.detail
+                                    if (!detail.isNullOrBlank() && detail != selectedWorkspace?.title) {
+                                        Text(detail, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = colors.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Icon(WhaleIcons.Forward, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        // Top entry 2: preset mode card + light preset pill row right below (like DSHGO's option row).
+                        SectionCard(onClick = { if (!creating) pageName = CreateSheetPage.PRESET.name }) {
+                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                IconTile(WhaleIcons.Skill, hue = colors.running, size = 42.dp)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(stringResource(R.string.create_v2_preset_label), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                                        if (shownPreset?.isDefault == true || presetId == null) {
+                                            MetaTag(text = stringResource(R.string.create_v2_preset_default_badge))
+                                        }
+                                    }
+                                    Text(
+                                        shownPreset?.title ?: stringResource(R.string.create_v2_preset_default_option_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val desc = if (presetId == null && shownPreset == null) {
+                                        stringResource(R.string.create_v2_preset_default_option_detail)
+                                    } else {
+                                        shownPreset?.description?.takeIf { it.isNotBlank() } ?: stringResource(R.string.create_v2_preset_default_option_detail)
+                                    }
+                                    Text(desc, style = MaterialTheme.typography.bodySmall, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                Icon(WhaleIcons.Forward, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        val presetList = state.agentPresets?.presets.orEmpty()
+                        if (presetList.isNotEmpty()) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val activePresetId = presetId ?: shownPreset?.id
+                                presetList.forEach { preset ->
+                                    FilterPill(
+                                        selected = preset.id == activePresetId,
+                                        onClick = { presetId = preset.id },
+                                        enabled = preset.isUsable && !creating,
+                                        label = { Text(preset.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    )
+                                }
+                            }
+                        } else if (state.agentPresetFailure != null) {
+                            Text(stringResource(R.string.create_v2_preset_fallback_note), style = MaterialTheme.typography.labelSmall, color = colors.textFaint)
+                        }
+
+                        selectedWorkspace?.let { ws ->
+                            Text(
+                                text = stringResource(
+                                    if (ws.workspaceId != null) R.string.create_v2_attachment_note_workspace else R.string.create_v2_attachment_note_cwd,
+                                    ws.path,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textFaint,
+                            )
+                        }
+                    }
+
+                    CreateSheetPage.WORKSPACE -> {
+                        val filtered = options.filter {
+                            val q = workspaceQuery.trim()
+                            q.isEmpty() || it.title.contains(q, ignoreCase = true) || it.path.contains(q, ignoreCase = true)
+                        }
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (options.size > 5) {
+                                item(key = "search") {
+                                    SearchField(
+                                        value = workspaceQuery,
+                                        onValueChange = { workspaceQuery = it },
+                                        placeholder = stringResource(R.string.create_v2_workspace_search),
+                                        clearDescription = stringResource(R.string.create_v2_close),
+                                    )
+                                }
+                            }
+                            if (filtered.isEmpty()) {
+                                item(key = "empty") {
+                                    Text(stringResource(R.string.create_v2_workspace_empty), style = MaterialTheme.typography.bodySmall, color = colors.textMuted, modifier = Modifier.padding(vertical = 8.dp))
+                                }
+                            }
+                            items(items = filtered, key = { option -> "${option.id}|${option.path}" }) { option ->
+                                ChoiceRow(
+                                    title = option.title,
+                                    detail = option.detail,
+                                    selected = selectedWorkspace?.path == option.path,
+                                    enabled = !creating,
+                                    onClick = {
+                                        selectedWorkspace = option
+                                        customInput = ""
+                                        pageName = CreateSheetPage.MAIN.name
+                                    },
+                                )
+                            }
+                            item(key = "custom-directory") {
+                                Column(Modifier.padding(top = 8.dp)) {
+                                    SectionLabel(stringResource(R.string.create_v2_custom_section))
+                                    Spacer(Modifier.height(8.dp))
+                                    WhaleTextField(
+                                        value = customInput,
+                                        onValueChange = { customInput = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        enabled = !creating,
+                                        singleLine = true,
+                                        label = { Text(stringResource(R.string.create_v2_custom_label)) },
+                                        placeholder = { Text("/path/to/project") },
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    SecondaryButton(
+                                        onClick = {
+                                            val path = customInput.trim()
+                                            if (path.isNotEmpty()) {
+                                                selectedWorkspace = options.firstOrNull { it.path == path } ?: CreateWorkspaceOption(
+                                                    id = "cwd:$path", path = path, workspaceId = null,
+                                                    title = Roster.workspaceShortName(path) ?: path, detail = path,
+                                                )
+                                                pageName = CreateSheetPage.MAIN.name
+                                            }
+                                        },
+                                        enabled = customInput.trim().isNotEmpty() && !creating,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text(stringResource(R.string.create_v2_custom_use)) }
+                                }
                             }
                         }
                     }
-                },
-                enabled = !creating && !capabilityMissing,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
-            ) {
-                if (creating) {
-                    androidx.compose.material3.CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(Modifier.width(8.dp))
+
+                    CreateSheetPage.PRESET -> {
+                        val presets = state.agentPresets?.presets.orEmpty()
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            item(key = "host-default-preset") {
+                                ChoiceRow(
+                                    title = stringResource(R.string.create_v2_preset_default_option_title),
+                                    detail = stringResource(R.string.create_v2_preset_default_option_detail),
+                                    selected = presetId == null,
+                                    enabled = !creating,
+                                    onClick = { presetId = null; pageName = CreateSheetPage.MAIN.name },
+                                )
+                            }
+                            items(items = presets, key = { it.id }) { preset ->
+                                ChoiceRow(
+                                    title = if (preset.isDefault) stringResource(R.string.session_preset_default_title, preset.title) else preset.title,
+                                    detail = if (preset.isUsable) preset.description else (preset.broken ?: stringResource(R.string.session_preset_unavailable_on_host)),
+                                    selected = presetId == preset.id,
+                                    enabled = preset.isUsable && !creating,
+                                    onClick = { presetId = preset.id; pageName = CreateSheetPage.MAIN.name },
+                                )
+                            }
+                            if (presets.isEmpty() && state.agentPresetFailure != null) {
+                                item(key = "preset-failure") {
+                                    SessionBanner(text = stringResource(R.string.create_v2_preset_fallback_note), isError = false)
+                                }
+                            }
+                        }
+                    }
                 }
-                Text(if (creating) stringResource(R.string.session_creating) else stringResource(R.string.session_create))
+            }
+
+            if (page == CreateSheetPage.MAIN) {
+                Column(
+                    Modifier.fillMaxWidth().background(colors.canvas).navigationBarsPadding().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 12.dp),
+                ) {
+                    HorizontalDivider(thickness = 0.75.dp, color = colors.hairline, modifier = Modifier.padding(bottom = 10.dp))
+                    PrimaryButton(
+                        onClick = {
+                            if (creating) return@PrimaryButton
+                            creating = true
+                            report = null
+                            val workspace = selectedWorkspace
+                            scope.launch {
+                                val outcome = sessionStore.createSession(
+                                    workspaceId = workspace?.workspaceId,
+                                    cwd = workspace?.path,
+                                    presetId = presetId,
+                                )
+                                creating = false
+                                when (outcome) {
+                                    is SessionCreateOutcome.Created -> {
+                                        defaultsPrefs.edit()
+                                            .putString(KEY_LAST_CREATE_WORKSPACE, workspace?.let { it.workspaceId ?: it.path } ?: "")
+                                            .putString(KEY_LAST_CREATE_PRESET, presetId ?: "")
+                                            .apply()
+                                        onDismiss()
+                                        onOpenSession(outcome.id)
+                                    }
+                                    is SessionCreateOutcome.NotCreated -> {
+                                        report = outcome.text + (sessionStore.createUnavailableDiagnostic?.let { "\n$it" } ?: "")
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !creating && !capabilityMissing,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (creating) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.onAccentFill)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(if (creating) stringResource(R.string.session_creating) else stringResource(R.string.session_create))
+                    }
+                }
             }
         }
     }

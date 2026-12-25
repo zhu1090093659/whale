@@ -11,6 +11,7 @@ import dev.dsh.whale.session.model.CredentialState
 import dev.dsh.whale.session.model.DraftAttachment
 import dev.dsh.whale.session.model.HistoryStatus
 import dev.dsh.whale.session.model.JobView
+import dev.dsh.whale.session.model.KnownWorkspace
 import dev.dsh.whale.session.model.JobsState
 import dev.dsh.whale.session.model.ModelCatalog
 import dev.dsh.whale.session.model.OutboxEntry
@@ -60,6 +61,7 @@ data class SessionState(
     val rosterLoading: Boolean = false,
     val workspaces: WorkspaceList? = null,
     val workspaceFailure: String? = null,
+    val knownWorkspaces: List<KnownWorkspace> = emptyList(),
     val agentPresets: AgentPresetRoster? = null,
     val agentPresetFailure: String? = null,
     val selectedSessionId: String? = null,

@@ -78,6 +78,10 @@ import dev.dsh.whale.session.model.UsageReminderThreshold
 import dev.dsh.whale.session.model.UsageStatsAnswer
 import dev.dsh.whale.session.model.WireRows
 import dev.dsh.whale.session.model.WorkspaceList
+import dev.dsh.whale.session.model.KnownWorkspace
+import dev.dsh.whale.session.model.decodeKnownWorkspaces
+import dev.dsh.whale.session.model.encodeKnownWorkspaces
+import dev.dsh.whale.session.model.mergeKnownWorkspaces
 import dev.dsh.whale.session.store.CardsController
 import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.session.store.TranscriptController
@@ -166,6 +170,7 @@ class SessionStore(
         SessionState(
             topicThreads = initialLedger,
             lowBalanceThreshold = UsageReminderThreshold.load(kv.getDouble(UsageReminderThreshold.KEY)),
+            knownWorkspaces = decodeKnownWorkspaces(kv.getString(KNOWN_WORKSPACES_KV_KEY)),
         ),
     )
     val state: StateFlow<SessionState> = _state.asStateFlow()
@@ -191,6 +196,8 @@ class SessionStore(
     private val cardFlagLock = Any()
     private val openLock = Any()
     private val rosterLock = Any()
+    private val workspaceLoadMutex = Mutex()
+    private val presetLoadMutex = Mutex()
     private val titlesLock = Any()
     private val attachmentLock = Any()
     private val toolImageLock = Any()
@@ -456,6 +463,7 @@ class SessionStore(
             val rawRows = cached.payload.array("sessions")?.mapNotNull { it as? JsonObject } ?: emptyList()
             rosterBody = WireRows(rawRows)
             _state.update { it.copy(sessions = rows, rosterIsCached = true) }
+            rememberWorkspacePaths(rows.map { it.workspacePath })
             log.write("CACHE", "roster painted from disk: " + rows.size + " row(s)")
             return true
         }
@@ -512,6 +520,7 @@ class SessionStore(
                         rosterBody = WireRows(rawRows)
                         synchronized(rosterLock) { rosterToken = parsed.frame.token.ifEmpty { null } }
                         _state.update { s -> s.copy(sessions = merged.rows, rosterIsCached = false, errorMessage = null) }
+                        rememberWorkspacePaths(body.rows.map { it.workspacePath })
                         persistRosterCache(parsed.frame.token, JsonArray(rawRows), answer.bytes)
                         log.write("ACTION", "session.list mode=reset rows=" + body.rows.size)
                         return
@@ -534,6 +543,7 @@ class SessionStore(
                         rosterBody?.fold(rawChanged, body.removed)
                         synchronized(rosterLock) { rosterToken = parsed.frame.token.ifEmpty { null } }
                         _state.update { s -> s.copy(sessions = merged.rows, rosterIsCached = false, errorMessage = null) }
+                        rememberWorkspacePaths(merged.rows.map { it.workspacePath })
                         val orderedRaw = rosterBody?.array(merged.rows.map { it.id })
                         if (orderedRaw != null) persistRosterCache(parsed.frame.token, JsonArray(orderedRaw), answer.bytes)
                         log.write("ACTION", "session.list mode=delta changed=" + body.changed.size + " removed=" + body.removed.size)
@@ -1454,7 +1464,19 @@ class SessionStore(
             return SessionCreateOutcome.NotCreated(SessionStrings.HOST_CANNOT_CREATE_SESSIONS)
         }
         return try {
-            val body = wire.createSession(createRequest(workspaceId, cwd, presetId))
+            val body = try {
+                wire.createSession(createRequest(workspaceId, cwd, presetId))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (firstError: Throwable) {
+                val ws = workspaceId?.trim().orEmpty()
+                val fallbackPath = cwd?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: _state.value.workspaces?.workspace(ws)?.path
+                    ?: _state.value.knownWorkspaces.firstOrNull { it.id == ws }?.path
+                if (ws.isEmpty() || fallbackPath.isNullOrBlank() || firstError.bridgeCodeOrNull() != WORKSPACE_NOT_FOUND_CODE) throw firstError
+                log.write("WARN", "session.create workspaceId not found; retrying with cwd")
+                wire.createSession(createRequest(null, fallbackPath, presetId))
+            }
             val sessionId = createdSessionID(body)
             if (sessionId == null) {
                 SessionCreateOutcome.NotCreated(SessionStrings.CREATE_NO_SESSION_ID + ": " + body.toString())
@@ -1471,20 +1493,20 @@ class SessionStore(
         }
     }
 
-    suspend fun loadAgentPresets() {
-        if (_state.value.agentPresets != null) return
+    suspend fun loadAgentPresets(force: Boolean = false) = presetLoadMutex.withLock {
+        if (!force && _state.value.agentPresets != null) return@withLock
         if (!_state.value.hasCapability(ProtocolV1.Capability.AGENTS)) {
             _state.update { it.copy(agentPresetFailure = SessionStrings.PRESETS_CAPABILITY_MISSING) }
-            return
+            return@withLock
         }
         try {
             val body = wire.presetsList()
             val roster = AgentPresetRoster.parse(body)
             if (roster == null) {
                 _state.update { it.copy(agentPresetFailure = SessionStrings.PRESETS_UNREADABLE) }
-                return
+                return@withLock
             }
-            if (!_state.value.isLive) return
+            if (!_state.value.isLive) return@withLock
             _state.update {
                 it.copy(agentPresets = roster, agentPresetFailure = if (roster.isEmpty) SessionStrings.PRESETS_EMPTY else null)
             }
@@ -1497,36 +1519,55 @@ class SessionStore(
         }
     }
 
-    suspend fun loadWorkspaces() {
-        if (_state.value.workspaces != null) return
+    suspend fun refreshAgentPresets() = loadAgentPresets(force = true)
+
+    suspend fun loadWorkspaces(force: Boolean = false) = workspaceLoadMutex.withLock {
+        if (!force && _state.value.workspaces != null) return@withLock
         if (!_state.value.hasCapability(ProtocolV1.Capability.WORKSPACE)) {
-            _state.update { it.copy(workspaceFailure = SessionStrings.WORKSPACE_CAPABILITY_MISSING) }
-            return
+            if (_state.value.workspaces == null) {
+                _state.update { it.copy(workspaceFailure = SessionStrings.WORKSPACE_CAPABILITY_MISSING) }
+            }
+            return@withLock
         }
         try {
             val body = wire.workspaceList()
             val registry = WorkspaceList.parse(body)
             if (registry == null) {
                 _state.update { it.copy(workspaceFailure = SessionStrings.WORKSPACE_UNREADABLE) }
-                return
+                return@withLock
             }
-            if (!_state.value.isLive) return
+            if (!_state.value.isLive) return@withLock
             _state.update {
                 it.copy(workspaceFailure = if (registry.isEmpty) SessionStrings.WORKSPACE_EMPTY else null, workspaces = registry)
             }
+            rememberKnownWorkspaces(registry.workspaces.map { KnownWorkspace(path = it.path, id = it.id, title = it.title) })
             log.write("ACTION", "workspace.list -> " + registry.workspaces.size + " workspace(s)")
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Throwable) {
+            // A failed refresh never erases a previously known workspace registry from the picker.
             _state.update { it.copy(workspaceFailure = failureDetail(e)) }
             log.write("ERROR", "workspace.list failed: " + failureDetail(e))
         }
     }
 
-    suspend fun refreshWorkspaces() {
-        if (!_state.value.hasCapability(ProtocolV1.Capability.WORKSPACE)) return
-        _state.update { it.copy(workspaces = null, workspaceFailure = null) }
-        loadWorkspaces()
+    suspend fun refreshWorkspaces() = loadWorkspaces(force = true)
+
+    private fun rememberWorkspacePaths(paths: List<String?>) {
+        val entries = paths.mapNotNull { p -> p?.trim()?.takeIf { it.isNotEmpty() }?.let { KnownWorkspace(path = it) } }
+        rememberKnownWorkspaces(entries)
+    }
+
+    private fun rememberKnownWorkspaces(entries: List<KnownWorkspace>) {
+        if (entries.isEmpty()) return
+        synchronized(rosterLock) {
+            val current = _state.value.knownWorkspaces
+            val merged = mergeKnownWorkspaces(current, entries, MAX_KNOWN_WORKSPACES)
+            if (merged != current) {
+                kv.putString(KNOWN_WORKSPACES_KV_KEY, encodeKnownWorkspaces(merged))
+                _state.update { it.copy(knownWorkspaces = merged) }
+            }
+        }
     }
 
     private fun adminUnavailableReason(): String? = when {
@@ -1911,6 +1952,9 @@ class SessionStore(
 
     companion object {
         const val TOPIC_THREADS_KV_KEY = "WhaleTopicThreads"
+        private const val KNOWN_WORKSPACES_KV_KEY = "WhaleKnownWorkspaces.v1"
+        private const val WORKSPACE_NOT_FOUND_CODE = "workspace/not-found"
+        private const val MAX_KNOWN_WORKSPACES = 120
         const val TITLE_PREFETCH_DISTANCE = 10
 
         fun createRequest(workspaceId: String?, cwd: String?, presetId: String?): JsonObject =

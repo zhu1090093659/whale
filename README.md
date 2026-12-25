@@ -114,7 +114,7 @@ An agent can present a self-contained page as its question. Whale renders it in 
 ### Get Started in 3 Steps
 
 1. **Prepare the host**: install the bridge with `dsh plugin --profile web add @linxin666/dsh-remote-bridge@latest`, then restart `dsh web`. The aggregate `@linxin666/dsh-web-all` already includes it.
-2. **Install the app**: on Android, download the APK from [Releases](https://github.com/zhu1090093659/whale/releases). On iOS, [build from source](ios/README.md#build-and-sign); beta news is posted on [Discord](https://discord.gg/JdKTTdpUH).
+2. **Install the app**: on Android, download the APK from [Releases](https://github.com/zhu1090093659/whale/releases) — release builds then check GitHub Releases automatically and can download, verify and install updates in the app with aggregated release notes from every version in between; debug builds still install manually. On iOS, [build from source](ios/README.md#build-and-sign); beta news is posted on [Discord](https://discord.gg/JdKTTdpUH).
 3. **Pair**: open **Settings → Remote Connection** on the host to show a pairing QR code, then scan it from Whale's connection page.
 
 Without the desktop page, request a token on the host itself and paste the response into Whale together with the origin. Enter the origin only, such as `ws://<host>:<port>` or `wss://<relay>`; the client adds `/ios/v1`.

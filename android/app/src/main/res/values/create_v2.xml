@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="create_v2_back">Back</string>
+    <string name="create_v2_close">Close</string>
+    <string name="create_v2_workspace_label">Workspace</string>
+    <string name="create_v2_workspace_none">Choose a workspace</string>
+    <string name="create_v2_workspace_picker_title">Choose workspace</string>
+    <string name="create_v2_workspace_search">Search name or path</string>
+    <string name="create_v2_workspace_empty">No matching directories yet. Enter a custom path below.</string>
+    <string name="create_v2_custom_section">Custom directory</string>
+    <string name="create_v2_custom_label">Absolute path on host</string>
+    <string name="create_v2_custom_use">Use this directory</string>
+    <string name="create_v2_preset_label">Preset mode</string>
+    <string name="create_v2_preset_picker_title">Choose preset mode</string>
+    <string name="create_v2_preset_default_option_title">Host default preset</string>
+    <string name="create_v2_preset_default_option_detail">Omit agentPreset and let the host use its configured default</string>
+    <string name="create_v2_preset_default_badge">Default</string>
+    <string name="create_v2_preset_fallback_note">Preset list unavailable; the host default preset will be used.</string>
+    <string name="create_v2_workspace_attached_tag">Attached</string>
+    <string name="create_v2_path_only_tag">Directory</string>
+    <string name="create_v2_attachment_note_workspace">The new session is created in %1$s and attached to that workspace.</string>
+    <string name="create_v2_attachment_note_cwd">The new session runs in directory %1$s.</string>
+    <string name="create_v2_refresh_workspaces">Refresh workspaces</string>
+    <string name="create_v2_refresh_presets">Refresh presets</string>
+</resources>

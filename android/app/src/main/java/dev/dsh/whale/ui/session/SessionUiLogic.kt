@@ -1,7 +1,11 @@
 package dev.dsh.whale.ui.session
 
 import dev.dsh.whale.session.DeepLink
+import dev.dsh.whale.session.model.AgentPreset
 import dev.dsh.whale.session.model.AgentPresetRoster
+import dev.dsh.whale.session.model.KnownWorkspace
+import dev.dsh.whale.session.model.Workspace
+import dev.dsh.whale.session.model.normalizeWorkspacePath
 import dev.dsh.whale.session.model.ApprovalPrompt
 import dev.dsh.whale.session.model.AttachmentLimits
 import dev.dsh.whale.session.model.AttachmentRejection
@@ -746,26 +750,62 @@ object ComposerControlRules {
 }
 
 fun createChoices(
-    workspaces: List<dev.dsh.whale.session.model.Workspace>,
+    workspaces: List<Workspace>,
     sessions: List<dev.dsh.whale.session.model.RemoteSession>,
+    knownWorkspaces: List<KnownWorkspace> = emptyList(),
+    registryLoaded: Boolean = false,
 ): List<CreateWorkspaceOption> {
-    if (workspaces.isNotEmpty()) {
-        return workspaces.map { CreateWorkspaceOption(id = it.id, path = it.path, workspaceId = it.id, title = it.title, detail = it.path) }
+    val byPath = LinkedHashMap<String, CreateWorkspaceOption>()
+    fun putIfAbsent(option: CreateWorkspaceOption) {
+        val key = normalizeWorkspacePath(option.path)
+        if (key.isNotEmpty() && key !in byPath) byPath[key] = option
     }
-    val seen = LinkedHashSet<String>()
-    for (session in sessions) {
-        val path = session.workspacePath?.trim()
-        if (!path.isNullOrEmpty()) seen.add(path)
-    }
-    return seen.map { path ->
-        CreateWorkspaceOption(
-            id = path,
-            path = path,
-            workspaceId = null,
-            title = Roster.workspaceShortName(path) ?: path,
-            detail = path,
+    // Every registered workspace is selectable regardless of whether it still has unarchived sessions.
+    for (ws in workspaces) {
+        val path = ws.path.trim()
+        if (path.isEmpty()) continue
+        putIfAbsent(
+            CreateWorkspaceOption(
+                id = ws.id,
+                path = path,
+                workspaceId = ws.id,
+                title = ws.title.trim().takeIf { it.isNotEmpty() } ?: (Roster.workspaceShortName(path) ?: path),
+                detail = path,
+            ),
         )
     }
+    val wsByPath = workspaces.associateBy { normalizeWorkspacePath(it.path) }
+    // Persisted paths survive session.list omitting archived sessions and survive transient workspace.list failures.
+    for (known in knownWorkspaces) {
+        val path = known.path.trim()
+        if (path.isEmpty()) continue
+        val liveWs = wsByPath[normalizeWorkspacePath(path)]
+        val wsId = liveWs?.id ?: if (!registryLoaded) known.id?.takeIf { it.isNotBlank() } else null
+        putIfAbsent(
+            CreateWorkspaceOption(
+                id = wsId ?: "cwd:$path",
+                path = path,
+                workspaceId = wsId,
+                title = known.title?.trim()?.takeIf { it.isNotEmpty() } ?: (Roster.workspaceShortName(path) ?: path),
+                detail = path,
+            ),
+        )
+    }
+    // Directories that are not registered workspaces still appear as cwd choices, most recent session first.
+    for (session in sessions.sortedByDescending { it.updatedAt }) {
+        val path = session.workspacePath?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+        if (normalizeWorkspacePath(path) in byPath) continue
+        putIfAbsent(
+            CreateWorkspaceOption(
+                id = "cwd:$path",
+                path = path,
+                workspaceId = null,
+                title = Roster.workspaceShortName(path) ?: path,
+                detail = path,
+            ),
+        )
+    }
+    return byPath.values.toList()
 }
 
 data class CreateWorkspaceOption(
@@ -780,12 +820,24 @@ fun resolveSeedWorkspace(
     options: List<CreateWorkspaceOption>,
     seed: String?,
     recentPath: String?,
+    rememberedKey: String? = null,
 ): CreateWorkspaceOption? {
     if (!seed.isNullOrBlank()) {
-        options.firstOrNull { it.id == seed || it.path == seed }?.let { return it }
+        options.firstOrNull { it.id == seed || normalizeWorkspacePath(it.path) == normalizeWorkspacePath(seed) }?.let { return it }
         return CreateWorkspaceOption(id = seed.trim(), path = seed.trim(), workspaceId = null, title = Roster.workspaceShortName(seed) ?: seed.trim(), detail = seed.trim())
     }
-    return options.firstOrNull { it.path == recentPath } ?: options.firstOrNull()
+    if (!rememberedKey.isNullOrBlank()) {
+        options.firstOrNull { it.id == rememberedKey || it.path == rememberedKey }?.let { return it }
+    }
+    return options.firstOrNull { recentPath != null && normalizeWorkspacePath(it.path) == normalizeWorkspacePath(recentPath) } ?: options.firstOrNull()
+}
+
+/** Preset shown on the top selector: the picked usable preset, else the host default, else the first usable preset. */
+fun effectivePresetForCreate(roster: AgentPresetRoster?, presetId: String?): AgentPreset? {
+    if (roster == null) return null
+    presetId?.let { id -> roster.preset(id)?.takeIf { it.isUsable }?.let { return it } }
+    roster.presets.firstOrNull { it.isDefault && it.isUsable }?.let { return it }
+    return roster.presets.firstOrNull { it.isUsable }
 }
 
 fun resolveSeedPreset(roster: AgentPresetRoster?, seed: String?): String? {
