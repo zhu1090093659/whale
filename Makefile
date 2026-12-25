@@ -8,7 +8,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-.PHONY: help test structure alignment check probe probe-relay bench measure-device
+.PHONY: help test android-test android-build structure alignment check probe probe-relay bench measure-device
 
 help:  ## 列出所有目标
 	@echo "whale — 任务入口"
@@ -17,6 +17,12 @@ help:  ## 列出所有目标
 
 test:  ## 跑 ios/RemoteKitTests：协议核心的唯一回归测试，不联网、不需要设备
 	cd ios && xcrun swift test
+
+android-test:  ## 跑 Android JVM 单元测试（需要 JDK 17 与 Android SDK 35）
+	cd android && ./gradlew testDebugUnitTest
+
+android-build:  ## 构建 Android Debug APK（需要 JDK 17 与 Android SDK 35）
+	cd android && ./gradlew assembleDebug
 
 structure:  ## 结构校验：必需文件、Agent Notes 的路径与格式、文档相对链接
 	bash scripts/check-structure.sh

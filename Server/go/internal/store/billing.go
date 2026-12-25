@@ -17,14 +17,15 @@ type Subscription struct {
 }
 
 const (
-	plusSuffix  = ".plus.monthly"
-	proSuffix   = ".pro.monthly"
-	tierFree    = "free"
-	tierPlus    = "plus"
-	tierPro     = "pro"
-	sourceNone  = "none"
-	sourceAdmin = "admin"
-	sourceStore = "appstore"
+	plusSuffix       = ".plus.monthly"
+	proSuffix        = ".pro.monthly"
+	tierFree         = "free"
+	tierPlus         = "plus"
+	tierPro          = "pro"
+	sourceNone       = "none"
+	sourceAdmin      = "admin"
+	sourceStore      = "appstore"
+	sourceGooglePlay = "googleplay"
 )
 
 func NormalizeTier(v string) string {
@@ -176,7 +177,7 @@ func (s *Store) RecomputeEntitlement(ctx context.Context, userID string) error {
 
 func recomputeEntitlementWith(ctx context.Context, db sqlExecQuerier, userID string) error {
 	rows, err := db.QueryContext(ctx,
-		"SELECT tier, expires_at FROM subscriptions WHERE user_id = ? AND status IN ('active', 'billing_retry', 'grace_period') AND (expires_at IS NULL OR expires_at > ?)",
+		"SELECT tier, expires_at, environment FROM subscriptions WHERE user_id = ? AND status IN ('active', 'billing_retry', 'grace_period') AND (expires_at IS NULL OR expires_at > ?)",
 		userID, time.Now().Unix())
 	if err != nil {
 		return err
@@ -184,15 +185,22 @@ func recomputeEntitlementWith(ctx context.Context, db sqlExecQuerier, userID str
 	defer rows.Close()
 	best := tierFree
 	var bestExpiry *int64
+	bestSource := sourceStore
 	for rows.Next() {
 		var tier string
 		var expiresAt sql.NullInt64
-		if err := rows.Scan(&tier, &expiresAt); err != nil {
+		var env string
+		if err := rows.Scan(&tier, &expiresAt, &env); err != nil {
 			return err
 		}
 		norm, expiry := NormalizeTier(tier), nullInt(expiresAt)
 		if tierRank(norm) > tierRank(best) || (tierRank(norm) == tierRank(best) && norm != tierFree && expiryLater(expiry, bestExpiry)) {
 			best, bestExpiry = norm, expiry
+			if env == "googleplay" {
+				bestSource = sourceGooglePlay
+			} else {
+				bestSource = sourceStore
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -208,7 +216,7 @@ func recomputeEntitlementWith(ctx context.Context, db sqlExecQuerier, userID str
 	source := sourceNone
 	var expiry *int64
 	if best != tierFree {
-		source, expiry = sourceStore, bestExpiry
+		source, expiry = bestSource, bestExpiry
 	}
 	return grantEntitlementWith(ctx, db, userID, best, source, expiry)
 }

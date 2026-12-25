@@ -8,6 +8,7 @@ actor FakeSessionHost: SessionReadTransport {
   enum Serving: Sendable, Equatable {
     case everything
     case noDeepMethod
+    case deepEndpointMissing
     case noHistoryMethod
   }
   struct Call: Sendable, Equatable {
@@ -41,7 +42,7 @@ actor FakeSessionHost: SessionReadTransport {
       return .object(["lastSeq": .int(count), "hasMore": .bool(true), "turns": .array([.object(["entries": .array(seqs.map(durableEntry))])])])
     }
     let servesDeep = serving == .everything
-    let servesLegacy = serving == .everything || serving == .noDeepMethod
+    let servesLegacy = serving == .everything || serving == .noDeepMethod || serving == .deepEndpointMissing
     let served: [Int]
     if method == ProtocolV1.Method.sessionHistoryDeep, servesDeep {
       served = page(before: watermark)
@@ -49,7 +50,8 @@ actor FakeSessionHost: SessionReadTransport {
       served = page(before: watermark)
     } else {
       calls.append(Call(method: method, sessionID: sessionID, before: before, maxBytes: maxBytes, served: []))
-      throw BridgeRequestFailure.refused(BridgeFailure(code: ProtocolV1.Code.unknownMethod, message: "\(method) is not served by this fixture"))
+      let code = serving == .deepEndpointMissing ? "gateway/invocation-unavailable" : ProtocolV1.Code.unknownMethod
+      throw BridgeRequestFailure.refused(BridgeFailure(code: code, message: "\(method) is not served by this fixture"))
     }
     calls.append(Call(method: method, sessionID: sessionID, before: before, maxBytes: maxBytes, served: served))
     let more = (served.first ?? 1) > 1
@@ -249,5 +251,20 @@ private func makeStore(host: FakeSessionHost, log: EventLog) -> SessionStore { m
     #expect(askedAgain.count == asked.count)
     #expect(store.olderHistoryNote == "Older history isn't available from this host")
     #expect(store.olderHistoryFailed == false)
+  }
+  @Test("an Alpha deep endpoint withdrawal falls back to the same legacy cursor") @MainActor func alphaDeepEndpointFallsBack() async {
+    let host = FakeSessionHost(count: 12, newestPage: 2, pageSize: 5, serving: .deepEndpointMissing)
+    let store = makeStore(host: host, log: EventLog())
+    await store.adoptLink(.live(paired: true))
+    await store.open(sessionID: "s1")
+    await store.loadEntireHistory()
+    let deep = await host.calls(of: ProtocolV1.Method.sessionHistoryDeep)
+    let legacy = await host.calls(of: ProtocolV1.Method.sessionHistory)
+    #expect(deep.count == 1)
+    #expect(legacy.map(\.served) == [[6, 7, 8, 9, 10], [1, 2, 3, 4, 5]])
+    #expect(legacy.compactMap { $0.before?.intValue } == [11, 6])
+    #expect(store.transcript.map(\.text) == (1...12).map { "entry \($0)" })
+    #expect(store.olderHistoryNote == nil)
+    #expect(store.canLoadOlderHistory == false)
   }
 }

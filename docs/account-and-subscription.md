@@ -72,13 +72,14 @@ Status: 生效中（2026-10-23 收口）。本文件是**契约**：账号 API�
 `POST /v1/auth/github`
 
 ```json
-{ "code": "<GitHub OAuth 授权码>", "redirectUri": "<客户端发起授权时的重定向 URI>" }
+{ "code": "<GitHub OAuth 授权码>", "redirectUri": "<客户端发起授权时的重定向 URI>",
+  "code_verifier": "<可选，RFC 7636 PKCE verifier>" }
 ```
 
 规则与服务端行为：
 - client secret 只保存在服务端环境文件（`GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`），未配置时直接返回 503 `{"error":"not_configured"}`，不影响 Apple 登录；此 503 判断在限流检查与任何 SQLite 写入之前。
 - 限流：独立 bucket（`ip:github:<hash>`），每 IP 每分钟 20 次，与 Apple 登录限流完全隔离。
-- 授权码在 GitHub 侧单次有效，服务端向 GitHub 单次兑换，失败不重试；`redirectUri` 原样提交给 GitHub，必须与客户端发起授权时逐字一致。
+- 授权码在 GitHub 侧单次有效，服务端向 GitHub 单次兑换，失败不重试；`redirectUri` 原样提交给 GitHub，必须与客户端发起授权时逐字一致。客户端使用 PKCE 时发送 43–128 位 unreserved `code_verifier`，服务端校验后原样转发；未发送时保持旧请求形状。
 - 换取 token 后取 `GET /user` 与 `GET /user/emails`。`subject` 取 GitHub 用户数值 id 的十进制字符串；邮箱只认 `/user/emails` 中 `primary` 且 `verified` 的地址，`/user` 的 `email` 与未验证地址不参与任何判重。
 - 合并规则（顺序不可换）：(1) `(github, subject)` 命中 identities 已有身份 → 认回该用户登录，更新 `last_seen_at`（账号无邮箱且本次拿到有效邮箱时补齐）；(2) 没命中、但 GitHub 验证主邮箱与既有账号相同（大小写不敏感）→ 不自动合并（改 GitHub 邮箱即可接管含订阅与配对 vault 的账号），返回 409 `{"error":"link_required"}`；(3) 都没命中 → 创建新 user 并在 identities 写入一条 `(github, subject)` 身份行。
 
@@ -98,7 +99,7 @@ Status: 生效中（2026-10-23 收口）。本文件是**契约**：账号 API�
 - 若账号此前已绑定 Apple 并通过 GitHub 登录认回，`identities` 依 `createdAt` 升序同时包含两项（先建立的 `apple` 在前）。
 
 错误码：
-- 400 `{"error":"invalid_request"}`：缺 `code` 或 `redirectUri`、字段非字符串或为空；
+- 400 `{"error":"invalid_request"}`：缺 `code` 或 `redirectUri`、字段非字符串或为空，或 `code_verifier` 不符合 RFC 7636；
 - 401 `{"error":"unauthorized"}`：GitHub 授权码兑换被拒（含已失效、已被用过、redirectUri 不一致），或用户信息获取失败；
 - 403 `{"error":"suspended"}`：目标账号被停用；
 - 409 `{"error":"link_required"}`：GitHub 验证主邮箱与已有账号相同，拒绝自动合并，需已有账号在登录后主动绑定；
@@ -371,7 +372,7 @@ audit_log(id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, subjec
 
 ## 10. 推送中继 v1（2026-10-30）
 
-App 要上架分发给所有用户，APNs 的 `.p8` 不能落到用户机器上。推送因此从「桥自己直连 APNs」改成「桥把要发的东西交给本服务，由本服务持有唯一一把私钥代发」。本节是两边逐字实现的契约（Server 在 `Server/go/`，服务地址 `https://account.chatwithai.icu`）。
+App 要上架分发给所有用户，APNs 的 `.p8` 与 Firebase 服务账号私钥都不能落到用户机器上。推送因此支持「桥把要发的东西交给本服务，由本服务持有提供方私钥代发」。本节是两边逐字实现的契约（Server 在 `Server/go/`，服务地址 `https://account.chatwithai.icu`）；Android / FCM 的协议侧追加见 [协议 v1 §40](protocol-v1.md#40-android--fcm-推送扩展2026-12-24独立变更)。
 
 **私钥只在服务端环境变量里**：不入库、不进日志、不进错误响应、不进测试夹具的真实值。
 
@@ -404,16 +405,17 @@ App 要上架分发给所有用户，APNs 的 `.p8` 不能落到用户机器上�
 ```
 
 - `expiresAt` 是**毫秒**时间戳；`relayToken` 有效期 90 天，未过期就复用，不换。
-- `liveActivities` 可缺省；一旦出现就是该设备的**完整集合**，不是增量——缺席时保留上一次的集合，出现时整体覆盖（含空数组）。
-- 登记校验（任一不符即 `400 invalid_request`）：`deviceToken` / `fingerprint` 是小写十六进制、偶数位、非空（大写按小写收，长度上限 128）；`environment` 是 `sandbox` / `production` 之一；`bundle` 非空且等于服务端配置的 `APNS_BUNDLE_ID`；`platform` 非空；`liveActivities` 至多 64 项。
-- `liveActivities` 每项：`activityId`、`token` 必须是非空字符串；`sessionId` 按协议 §29.9 三档——缺席合法（这张卡永不推送）、非空字符串合法（它是这张卡的投递地址）、其它值整条登记被拒。
+- iOS 请求保持上面的形状；Android 请求使用同一端点，但 `deviceToken` 是 1–4096 字节、无空白/控制字符且保持原始大小写的 FCM opaque token，`environment` 固定 `production`，`bundle` 是 Android applicationId，`platform` 是 `android`，`liveActivities` 缺省或为 `[]`。
+- iOS 的 `liveActivities` 可缺省；一旦出现就是该设备的**完整集合**，不是增量——缺席时保留上一次的集合，出现时整体覆盖（含空数组），至多 64 项。
+- 共有校验：`fingerprint` 是小写十六进制、偶数位、非空（大写按小写收，长度上限 128）；`platform` 必须是 `ios` 或 `android`。iOS 的 `deviceToken` 按既有 hex 规则，`environment` 是 `sandbox` / `production`，`bundle` 等于配置的 `APNS_BUNDLE_ID`；Android 的 `bundle` 等于配置的 `FCM_ANDROID_APPLICATION_ID`。任一不符即 `400 invalid_request`。
+- iOS `liveActivities` 每项：`activityId`、`token` 必须是非空字符串；`sessionId` 按协议 §29.9 三档——缺席合法（这张卡永不推送）、非空字符串合法（它是这张卡的投递地址）、其它值整条登记被拒。
 - 一台手机只留一行：同一 `(userId, fingerprint)` 覆盖本行，`created_at` 与已登记的卡片集合都不因重复登记丢失。同一枚 `deviceToken` 落在别的账号名下时，那行会被删掉——换了账号的手机不该继续收到上一个账号的通知。
 
 ### 10.3 `DELETE /v1/push/devices/:token`
 
 200：`{ "ok": true }`（幂等：删不到也是 200）。
 
-- `:token` 是这枚 APNs 设备令牌，删掉整行；登出清理也接受登记时拿到的那枚 `relayToken`，两者指向同一行。
+- `:token` 是这台设备的 APNs 或 FCM 注册令牌，删掉整行；登出清理也接受登记时拿到的那枚 `relayToken`，两者指向同一行。
 - 删除后那枚 `relayToken` 立即失效（行不在了，`/v1/push/relay` 与状态查询都按未登记处理）。
 - 注销账号（`DELETE /v1/account`）同样删掉该用户的推送行。
 
@@ -436,7 +438,7 @@ App 要上架分发给所有用户，APNs 的 `.p8` 不能落到用户机器上�
 
 200：`{ "ok": true, "delivered": <n>, "dead": <n> }`
 
-- APNs 的任何失败都**不**变成错误响应：一律 200，`delivered` 记实际成功的条数，`dead` 记被判死并清理掉的令牌数。
+- APNs / FCM 的投递失败都**不**变成错误响应：一律 200，`delivered` 记实际成功的条数，`dead` 记被判死并清理掉的令牌数。提供方未配置仍是 `503 NOT_CONFIGURED`。
 - 投递目标：通知发给这行的 `deviceToken`（至多 1 条）；实况卡只发给 `activityId` 与 `sessionId` **都对得上**的那张卡（协议 §29.9），对不上就 `delivered: 0`。
 - `workspace` 非空时进载荷的 `w` 键（见 10.6）；空串或非字符串按缺省处理，载荷里就没有 `w`。
 - `dismiss` 只在实况卡请求体里：为 `true` 时这张卡投递即消失（见 10.6），缺省即 `false`。
@@ -471,6 +473,8 @@ App 要上架分发给所有用户，APNs 的 `.p8` 不能落到用户机器上�
 
 `st=approval` 时 `aps` 多一个成员 `category`，取值 `dev.dsh.Whale.category.approval`（客户端 `Remote/Sources/RemoteKit/NotificationDecisions.swift` 里静态注册的那条），位置在 `aps.sound` 之后。**中继与直连在审批这一项上多一个键，其余逐字一致**：其余三个事件里这个键整个缺席，不是空串也不是 `null`。它由服务端按请求体里已有的 `event` 自己补上——桥发给中继的请求体因此不需要多传任何字段。为什么这么拼、否掉了哪些备选，见[决策记录](../.agents/notes/implemented/architecture/2026-11-01-relay-approval-payload-names-its-category.md)。
 
+**Android / FCM 通知**：服务端按设备行的 `platform=android` 走 Firebase HTTP v1，发送 data-only 消息。`data` 含 `s` / `st` / `url` / `title` / `body`，可选 `w`；固定状态文案与隐私边界和 APNs 相同，不发送 `aps`、问题正文、工具数据或内部卡片 ID。Android 配置为 `priority=HIGH`、`time_to_live=30s`。Android 的 `live-activity` 请求回 `delivered: 0`，不伪造 Live Activity。
+
 **实况卡**（`apns-push-type: liveactivity`，`apns-topic: <bundle>.push-type.liveactivity`，`apns-priority: 10`，`apns-expiration: 0`）：
 
 ```json
@@ -485,12 +489,13 @@ App 要上架分发给所有用户，APNs 的 `.p8` 不能落到用户机器上�
 - `stale-date` = `timestamp + 90`；`relevance-score` 由 `phase` 决定：`waitingForAnswer` 100、`failed` 90、`running` 60、`ended` 10。
 - `dismiss` 为 `true` 时 aps 多一个 `"dismissal-date"`，值等于 `timestamp`（投递时刻的 Unix 秒，与 `stale-date` 同源）——桥要求这张卡投递后立刻消失（协议 §29.3）；缺省或 `false` 时不出现该键。
 
-### 10.7 APNs 凭据与失效令牌
+### 10.7 APNs / FCM 凭据与失效令牌
 
 - provider token：ES256，header `{alg:"ES256", kid: APNS_KEY_ID}`，claims `{iss: APNS_TEAM_ID, iat}`，进程内缓存 45 分钟。
 - 域名按登记的 `environment`：`production` → `api.push.apple.com`，`sandbox` → `api.sandbox.push.apple.com`。
-- 失效令牌：APNs 回 410，或 reason 是 `BadDeviceToken` / `Unregistered` 时判死——通知删掉整行（下一次登记重新建立），实况卡只删那一张卡的令牌、设备行保留。
-- 未配置（`APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_BUNDLE_ID` / `APNS_PRIVATE_KEY_P8` 缺任一项，或 `RELAY_TOKEN_SECRET` 缺失）时，推送端点回 `503 { "ok": false, "code": "NOT_CONFIGURED" }`，不抛不崩。这不是投递失败：投递失败按 §10.4 吞成 200。
+- APNs 失效令牌：回 410，或 reason 是 `BadDeviceToken` / `Unregistered` 时判死——通知删掉整行（下一次登记重新建立），实况卡只删那一张卡的令牌、设备行保留。
+- FCM 使用 `FCM_PROJECT_ID` / `FCM_CLIENT_EMAIL` / `FCM_PRIVATE_KEY` / `FCM_ANDROID_APPLICATION_ID`。服务端用 RS256 服务账号 assertion 换 OAuth access token，token 只在进程内缓存；私钥不进数据库与日志。只有 FCM 明确返回 `UNREGISTERED` / `NOT_FOUND` 才删设备；其它错误不删、不重试。
+- 对应提供方未配置（或 `RELAY_TOKEN_SECRET` 缺失）时，推送 relay 端点回 `503 { "ok": false, "code": "NOT_CONFIGURED" }`，不抛不崩。这不是投递失败：投递失败按 §10.4 吞成 200。
 
 ### 10.8 错误信封与 SQLite 内部表
 
@@ -507,4 +512,34 @@ push_devices(user_id TEXT NOT NULL, fingerprint TEXT NOT NULL, device_token TEXT
 push_marks(bucket TEXT PRIMARY KEY, at INTEGER NOT NULL);
 ```
 
-服务端环境变量（值不入库，也不进文档）：`APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_BUNDLE_ID` / `APNS_PRIVATE_KEY_P8`（与 team-hub 同名）、`RELAY_TOKEN_SECRET`（中继令牌的 HS256 密钥，32 字节随机）。
+服务端环境变量（值不入库，也不进文档）：`APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_BUNDLE_ID` / `APNS_PRIVATE_KEY_P8`（与 team-hub 同名）、`FCM_PROJECT_ID` / `FCM_CLIENT_EMAIL` / `FCM_PRIVATE_KEY` / `FCM_ANDROID_APPLICATION_ID`、`RELAY_TOKEN_SECRET`（中继令牌的 HS256 密钥，32 字节随机）。
+
+## 11. Google Play 订阅（2026-12-24）
+
+Android 使用 Play Billing 客户端发起购买，但**权益只由服务端确认**。purchaseToken 不当作登录凭据，不直接映射本地付费状态；App Store 与 Play 的订阅统一进入 `subscriptions`，再由现有 `RecomputeEntitlement` 产出 `appstore` / `googleplay` / `admin` / `none` 来源。
+
+### 11.1 已登录同步 `POST /v1/billing/googleplay/sync`
+
+请求 `{productId, purchaseToken}`。服务端用 Android Publisher `subscriptionsv2` 读取 Google 当前状态，校验 package、产品、账号归属与 testPurchase 门控后，原子更新订阅、重算权益并返回 `{entitlement}`。
+
+- 产品缺省为 `<GOOGLE_PLAY_PACKAGE_NAME>.plus.monthly` / `.pro.monthly`，可由 `GOOGLE_PLAY_PLUS_PRODUCT_ID` / `GOOGLE_PLAY_PRO_PRODUCT_ID` 覆盖。
+- `externalAccountIdentifiers.obfuscatedExternalAccountId` 若存在，必须等于当前用户的 `appAccountToken`；若缺席，未登记的 token 才允许绑定当前用户。任何已绑定 token 都不能改绑另一账号。
+- `ACTIVE`、未到期 `CANCELED` 记 active；`IN_GRACE_PERIOD` 记 grace_period；`ON_HOLD` 记 billing_retry；暂停、待付款、过期、取消和撤销不授权益。expiry/autoRenew 取对应 lineItem。
+- `testPurchase` 仅在 `GOOGLE_PLAY_ALLOW_TEST=true` 时接受。trial 只在 `offerDetails.offerId` 命中 `GOOGLE_PLAY_TRIAL_OFFER_IDS` 白名单时记 trial consumed。
+- 错误：`unknown_product` / `product_mismatch` / `app_account_token_mismatch` / `sandbox_not_allowed` / `googleplay_auth_failed` / `googleplay_unavailable` / `not_configured`；上游错误不携带 purchaseToken、私钥或响应正文。
+
+### 11.2 Pub/Sub 通知 `POST /v1/billing/googleplay/notification`
+
+这是公开路由，但不是裸 Webhook。Pub/Sub push 必须配置 OIDC；服务端从 Google JWKS 验 RS256，issuer 仅 `accounts.google.com` / `https://accounts.google.com`，audience 必须等于 `GOOGLE_PLAY_NOTIFICATION_AUDIENCE`，email 必须等于 `GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT` 且 `email_verified=true`，并校验 exp/iat/nbf。
+
+通过鉴权后解码 `message.data`，校验 packageName、messageId、eventTimeMillis 与 subscriptionNotification。服务端**重新向 Google 读取 subscriptionsv2 当前状态**，不信任通知自称的权益；无 obfuscated account id 时只沿用该 token 已绑定 owner，未映射只审计不改权益。
+
+- `googleplay_events.messageId` 去重；`subscription_watermarks` 拒绝更旧 eventTimeMillis；去重、水位、订阅更新、trial、权益重算和 audit 在同一 SQLite 事务。
+- 200 返回 `{ok,eventId,duplicate,stale,ignored,userId?}`。未知产品、未映射、重复和旧事件均不改权益。
+- Play Console testNotification 等非 `subscriptionNotification` 消息当前回 `invalid_request`，不伪造订阅事件。
+
+### 11.3 配置与实现边界
+
+API 三件套：`GOOGLE_PLAY_PACKAGE_NAME` / `GOOGLE_PLAY_CLIENT_EMAIL` / `GOOGLE_PLAY_PRIVATE_KEY`。OAuth scope 为 `https://www.googleapis.com/auth/androidpublisher`，access token 只在进程内单 flight 缓存。测试覆盖用 `GOOGLE_PLAY_API_BASE` / `GOOGLE_PLAY_TOKEN_URL` / `GOOGLE_PLAY_JWKS_URL` 覆盖官方端点。
+
+原始 purchaseToken 不写日志或 audit；数据库只用 `play:` 前缀作为订阅归属键。`0007_googleplay.sql` 新增 `googleplay_events`，不改既有 App Store 表。Play Console、服务账号、Pub/Sub OIDC 与实际商品配置是部署事实；本仓测试只证明本地 stub 闭环，不冒充真实 Google 联调。

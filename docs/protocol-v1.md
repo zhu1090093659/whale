@@ -15,6 +15,7 @@
 - §16 是**名册收窄**（2026-10-18，独立变更）：`session.list` 不再返回已归档会话，并把 `hello.r.minor` 由 4 提到 5。没有新字段、新方法或新主题；不声明新能力的客户端行为与之前逐字一致，只是名册少了它本来也在隐藏的行。
 - §21 是**会话 fork 扩展**（2026-10-20，独立变更）：只**追加**一个能力名 `session.fork.v1` 与一个方法 `session.fork`；`hello.r.minor` 单独在位时由 7 提到 8，与 `dev` 既有十二项合并后停在 11（§21.1）。不新增主题与错误码。未公告该能力的客户端**一帧都不发**，线程血缘由客户端记在本机。
 - §22 是**子代理线程的基线锚点**（2026-10-20，独立变更）：trim 基线的 entry 白名单加入 `subagent/catalog`，其 `data` 末尾可选带 `callId`（与 §13.3 同名同义）；不新增方法、主题与能力名，`minor` 不动。它取代了 [§13.6](./protocol-v1.md#136-本次未做) 里那句话。
+- §40 是 **Android / FCM 推送扩展**（2026-12-24，独立变更）：追加能力名 `push.fcm.v1` 与 `push.register` 的可选 `platform` 键；旧 APNs 请求保持原义，Android 只在宿主公告新能力后登记 FCM。
 
 > 阅读须知：§1–§5 是**按 dsh-web 里已合入的 host 实现逐字校对过的实际线路**，不是设想。§6 逐条列出它与父卡冻结草案的差异。§8 记录验收期实测到的、草案与 §1–§6 都没说清的两件事。
 
@@ -3028,4 +3029,79 @@ meta.ui = { key: "<sessionId>/<callId>", title?, html, height?, state: "open" | 
   1. 请求侧照 §39.2 先判绝对路径，这类非 `/` 开头的名字直接回 `invalid-args`；
   2. 客户端据此**不发请求**（只有以 `/` 开头的路径才进取图队列，见 [`ToolImage.swift`](../ios/Sources/RemoteKit/ToolImage.swift) 的 `ToolImageBook.isRequestable`），这类行保持今天的芯片外观，不画任何失败句；
   3. 要让这类截图可看，需要拥有该命名空间的插件自己把字节交出来，那是另一条变更，不在本节。
+
+---
+
+## 40. Android / FCM 推送扩展（2026-12-24，独立变更）
+
+状态：**追加**。不改 §1–§39 的信封、方法名、主题名、错误码与 APNs 字段语义；新增能力名 `push.fcm.v1`，`push.register` 追加可选键 `platform`。宿主 `hello.r.minor` 由 **22** 提到 **23**，`proto` 仍为 1。
+
+动机是平台事实：§28 的 `deviceToken` 是 APNs 十六进制令牌，FCM registration token 是另一种不透明字符串。把 FCM token 小写化或 hex 化后塞进旧字段会生成一条看似成功、实际不可投递的登记，因此 Android 必须显式分流。
+
+### 40.1 能力与兼容三档
+
+- Android 客户端在 `hello.cap` 的既有能力末尾追加 `push.fcm.v1`。只有 `hello.r.capabilities` 同时公告该能力，才允许发送 Android 形态的 `push.register`。
+- **老桥 + 新 Android**：没有 `push.fcm.v1`，客户端一帧都不发，远程推送显示为未提供；WebSocket、本地通知与其它能力不受影响。
+- **新桥 + 老客户端**：未携带 `platform` 的 `push.register` 逐字按 `platform=ios` 解释，APNs 校验、存储与投递不变。
+- **新桥 + 新 Android**：登记被接受仍只表示设备行已写入，不表示 Firebase 已配置或某条通知已经送达。
+
+### 40.2 `push.register` 的 Android 形态
+
+```json
+{"deviceToken":"<FCM opaque token>","environment":"production",
+ "bundle":"dev.dsh.whale","platform":"android",
+ "locale":"zh-CN","relayToken":"<可选，沿用 §36>"}
+```
+
+| 键 | Android 约定 |
+|---|---|
+| `platform` | 精确为 `android`；缺席仍是旧 iOS 请求 |
+| `deviceToken` | 1–4096 UTF-8 字节，非空且无空白/控制字符；不做 hex、大小写或前缀转换，不进日志 |
+| `environment` | 固定 `production`；FCM 没有 APNs sandbox 语义 |
+| `bundle` | Android `applicationId`；服务端配置了对应应用 ID 时必须精确匹配 |
+| `liveActivityTokens` | 必须缺席；Android 实况通知不是 APNs Live Activity |
+| `locale` / `relayToken` | 沿用 §28 / §36 |
+
+校验失败仍回 `invalid-args` 且设备表一个字节都不写；写盘失败仍回 `internal`。同一设备重复登记覆盖旧令牌，令牌轮换仍不需要新方法。
+
+### 40.3 FCM 载荷与隐私
+
+Android 使用 Firebase HTTP v1 的 **data-only** 消息，不使用会由系统直接生成另一张通知的 `notification` 块。`message.data` 的值都是字符串：
+
+| 键 | 含义 |
+|---|---|
+| `s` | 会话 id，逐字 |
+| `st` | `turn-end` / `turn-error` / `question` / `approval` |
+| `url` | `whale://session/<sessionId>` |
+| `w` | 可选工作区短名 |
+| `title` | 会话名；取不到时用固定中性标题 |
+| `body` | 与 §28.4 相同的固定状态文案 |
+
+用户消息、助手回答、思考、问题正文与选项、审批自由文本、工具名/参数/结果、路径、命令和代码一律不进 FCM。Android `android.priority=HIGH`、`time_to_live=30s`；去重、限流、丢弃与不补发沿用 §28 与 §36。
+
+远程推送仍然只是提示。由于载荷不含 approval/question 的内部 ID，Android 收到远程推送只导航到会话并读取事实，**不得**从通知直接结算；通知内允许一次/拒绝等操作只消费在线 WebSocket 已收到的完整卡片。
+
+### 40.4 直连与中继分流
+
+- 投递按每台设备的 `platform` 分流：iOS 行走 APNs，Android 行走 FCM；同一设备同一事件绝不双发。
+- 直连时宿主分别持有 APNs 或 Firebase 服务账号凭据；中继时仍 POST `/v1/push/relay`，账户服务按设备行选择提供方。§36 的 relayToken 作用域与互斥规则不变。
+- FCM HTTP v1 端点为 `/v1/projects/<project>/messages:send`；OAuth access token 仅在发送进程内缓存，服务账号私钥只读环境变量，不入库、不进日志、不下发客户端。
+- Android 的 `live-activity` 中继请求回 `{ok:true,delivered:0}`；进行中会话的 Android 展示由本地 ongoing notification / 小组件承担，不伪造 APNs 实况卡。
+
+### 40.5 失败与失效令牌
+
+- FCM 明确返回 `UNREGISTERED` 或 `NOT_FOUND` 时删除该设备登记并计 `dead + 1`。
+- 其它 400、401/403、429、5xx、网络错误和超时均计 `delivered: 0`，不删设备、不重试、不排队；异常不得阻塞既有 WebSocket 广播。
+- 提供方未配置时登记可保存，实际 relay 请求按部署事实回 `503 NOT_CONFIGURED`；这不改变任何会话或配对功能。
+
+### 40.6 账户服务与实现归属
+
+- `POST /v1/push/devices` 使用同一 `platform=android` 形状；`fingerprint` 仍是配对公钥 SPKI 的 SHA-256 小写 hex。账户服务数据表已有 `platform` 列，本次不需要数据库迁移。
+- Whale 本仓交付 Android 客户端与 `Server/go` FCM 中继。宿主侧 `dsh-remote-bridge` 位于 `dsh-web/packages/dsh-remote-bridge`，能力公告、设备名册与直连 FCM 必须在该仓按本节实现；本仓的交付不冒充这条外部链路已经端到端验收。
+
+### 40.7 本次未做
+
+- **不改 APNs / Live Activity 一线字段**，不为 Android 复用 `aps`。
+- **不把 Firebase 私钥或 google-services 配置提交到公开仓**。
+- **不新增推送主题、状态表、已读回执或离线审批语义**；§38 的结论不动。
 

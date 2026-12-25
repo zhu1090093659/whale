@@ -169,6 +169,111 @@ private func eventually(_ condition: @MainActor () async -> Bool, seconds: Doubl
     #expect(threads.thread(forCall: "call_3") == nil)
     #expect(threads.thread(forCall: "") == nil)
   }
+  @Test("roster children restore direct subagent runs without replacing catalog metadata") func rosterChildrenRestoreRuns() {
+    var threads = SnapshotRenderer.render(parent).threads
+    let catalogued = threads.thread(childID: childID)
+    let rows = [
+      makeSession(childID, parent: ThreadFixture.sessionID, origin: RemoteSession.subagentOrigin),
+      makeSession("running-child", running: true, parent: ThreadFixture.sessionID, origin: RemoteSession.subagentOrigin),
+      makeSession("idle-child", parent: ThreadFixture.sessionID, origin: RemoteSession.subagentOrigin),
+      makeSession("fork-child", parent: ThreadFixture.sessionID),
+      makeSession("other-parent", parent: "someone-else", origin: RemoteSession.subagentOrigin),
+    ]
+    threads.restoreRosterChildren(rows, parentID: ThreadFixture.sessionID)
+    threads.restoreRosterChildren(rows, parentID: ThreadFixture.sessionID)
+    #expect(threads.thread(childID: childID) == catalogued)
+    #expect(threads.threads.count == 3)
+    #expect(threads.thread(childID: "running-child")?.state == .running)
+    #expect(threads.thread(childID: "idle-child")?.state == .restored)
+    #expect(threads.thread(childID: "fork-child") == nil)
+    #expect(threads.thread(childID: "other-parent") == nil)
+    #expect(threads.thread(childID: "running-child")?.createdAt == nil)
+  }
+  @Test("opening a parent restores roster runs omitted from its paged baseline") @MainActor func openRestoresRosterRuns() async {
+    let store = makeTestStore(readTransport: FnReadTransport { _, _ in
+      .object(["lastSeq": .int(0), "hasMore": .bool(false), "turns": .array([])])
+    }, topicThreadDefaults: scratchDefaults("roster-runs"))
+    store.armLinkForAutomation(.live(paired: true), capabilities: [])
+    store.adoptRoster([
+      makeSession(ThreadFixture.sessionID),
+      makeSession("running-child", running: true, parent: ThreadFixture.sessionID, origin: RemoteSession.subagentOrigin),
+      makeSession("idle-child", parent: ThreadFixture.sessionID, origin: RemoteSession.subagentOrigin),
+      makeSession("fork-child", parent: ThreadFixture.sessionID),
+    ])
+    await store.open(sessionID: ThreadFixture.sessionID)
+    #expect(Set(store.threads.threads.map(\.childID)) == ["running-child", "idle-child"])
+    #expect(Set(store.unanchoredThreads.map(\.childID)) == ["running-child", "idle-child"])
+    #expect(store.threads.thread(childID: "running-child")?.state == .running)
+    #expect(store.threads.thread(childID: "idle-child")?.state == .restored)
+  }
+  @Test("roster state stops without overriding live or terminal evidence") func rosterStateConverges() {
+    var threads = SubagentThreads()
+    let running = makeSession("roster", running: true, parent: "p", origin: RemoteSession.subagentOrigin)
+    let idle = makeSession("roster", parent: "p", origin: RemoteSession.subagentOrigin)
+    threads.restoreRosterChildren([running], parentID: "p")
+    #expect(threads.thread(childID: "roster")?.state == .running)
+    threads.restoreRosterChildren([idle], parentID: "p")
+    #expect(threads.thread(childID: "roster")?.state == .restored)
+    threads.restoreRosterChildren([running], parentID: "p")
+    threads.merge([SubagentThread(childID: "roster", state: .settled)])
+    #expect(threads.thread(childID: "roster")?.state == .settled)
+    threads.restoreRosterChildren([running], parentID: "p")
+    #expect(threads.thread(childID: "roster")?.state == .settled)
+    let liveIdle = makeSession("live", parent: "p", origin: RemoteSession.subagentOrigin)
+    threads.catalog(childID: "live", callID: "live-call")
+    threads.restoreRosterChildren([liveIdle], parentID: "p")
+    #expect(threads.thread(childID: "live")?.state == .running)
+    threads.merge([SubagentThread(childID: "live", state: .settled)])
+    #expect(threads.thread(childID: "live")?.state == .running)
+    threads.failed(callID: "live-call")
+    threads.restoreRosterChildren([makeSession("live", running: true, parent: "p", origin: RemoteSession.subagentOrigin)], parentID: "p")
+    #expect(threads.thread(childID: "live")?.state == .failed)
+  }
+  @Test("an older page heals a roster run's catalog anchor and settles its roster state") @MainActor func olderPageHealsRosterRun() async {
+    let baseline = json(#"{"lastSeq":600,"hasMore":true,"turns":[{"entries":[{"seq":600,"time":1792278850000,"type":"user/message","data":{"content":[{"type":"text","text":"latest"}]}}]}]}"#)
+    let store = makeTestStore(readTransport: FnReadTransport { method, _ in
+      method == ProtocolV1.Method.sessionSnapshot ? baseline : ThreadFixture.parentSnapshot()
+    }, topicThreadDefaults: scratchDefaults("roster-history"))
+    store.armLinkForAutomation(.live(paired: true), capabilities: [ProtocolV1.deepHistoryCapability])
+    store.adoptRoster([
+      makeSession(ThreadFixture.sessionID),
+      makeSession(ThreadFixture.childID, running: true, parent: ThreadFixture.sessionID, origin: RemoteSession.subagentOrigin),
+    ])
+    await store.open(sessionID: ThreadFixture.sessionID)
+    #expect(store.threads.thread(childID: ThreadFixture.childID)?.state == .running)
+    #expect(store.threads.thread(childID: ThreadFixture.childID)?.callID == nil)
+    await store.loadOlderHistory()
+    let restored = store.threads.thread(childID: ThreadFixture.childID)
+    #expect(restored?.state == .settled)
+    #expect(restored?.callID == ThreadFixture.callID)
+    #expect(restored?.label == "Thread probe")
+    #expect(restored?.createdAt == 1792278835470)
+    #expect(store.threads.thread(forCall: ThreadFixture.callID)?.childID == ThreadFixture.childID)
+    #expect(!store.unanchoredThreads.contains { $0.childID == ThreadFixture.childID })
+  }
+  @Test("a relay-only history slice never invents an unmanaged running run") @MainActor func relayOnlyHistoryUsesCurrentRosterState() async {
+    let baseline = json(#"{"lastSeq":600,"hasMore":true,"turns":[{"entries":[{"seq":600,"time":1792278850000,"type":"user/message","data":{"content":[{"type":"text","text":"latest"}]}}]}]}"#)
+    let relayPage = ThreadFixture.snapshot([ThreadFixture.replyEntry])
+    for rosterRunning in [Bool?.none, .some(false), .some(true)] {
+      let store = makeTestStore(readTransport: FnReadTransport { method, _ in
+        method == ProtocolV1.Method.sessionSnapshot ? baseline : relayPage
+      }, topicThreadDefaults: scratchDefaults("relay-history"))
+      store.armLinkForAutomation(.live(paired: true), capabilities: [ProtocolV1.deepHistoryCapability])
+      var roster = [makeSession(ThreadFixture.sessionID)]
+      if let rosterRunning {
+        roster.append(makeSession(ThreadFixture.childID, running: rosterRunning, parent: ThreadFixture.sessionID, origin: RemoteSession.subagentOrigin))
+      }
+      store.adoptRoster(roster)
+      await store.open(sessionID: ThreadFixture.sessionID)
+      await store.loadOlderHistory()
+      let expected: SubagentThread.State = rosterRunning == true ? .running : .restored
+      #expect(store.threads.thread(childID: ThreadFixture.childID)?.state == expected)
+      if rosterRunning == nil {
+        store.adoptRoster(roster + [makeSession(ThreadFixture.childID, parent: ThreadFixture.sessionID, origin: RemoteSession.subagentOrigin)])
+        #expect(store.threads.thread(childID: ThreadFixture.childID)?.state == .restored)
+      }
+    }
+  }
   @Test("a reply for a child nobody catalogued still opens a thread") func orphanReplyStillRenders() {
     var threads = SubagentThreads()
     threads.reply(childID: "c-9", seq: 30, text: "I was spawned before this page began")

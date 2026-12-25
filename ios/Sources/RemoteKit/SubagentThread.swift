@@ -85,6 +85,7 @@ public struct SubagentThread: Sendable, Equatable, Identifiable {
   public var label: String?
   public var mode: String?
   public var state: State
+  var rosterManagedState = false
   public var anchorSeq: Int
   public var createdAt: Double?
   public var replies: [SubagentThreadRow]
@@ -174,13 +175,35 @@ public struct SubagentThreads: Sendable, Equatable {
       if let label { threads[index].label = label }
       if let mode { threads[index].mode = mode }
       if let createdAt { threads[index].createdAt = createdAt }
-      if threads[index].state == .restored, !restored { threads[index].state = .running }
+      if !restored {
+        if threads[index].state == .restored { threads[index].state = .running }
+        threads[index].rosterManagedState = false
+      }
       return
     }
     threads.append(SubagentThread(
       childID: childID, callID: callID, label: label, mode: mode, state: restored ? .restored : .running,
       anchorSeq: seq, createdAt: createdAt
     ))
+  }
+  public mutating func restoreRosterChildren(_ sessions: [RemoteSession], parentID: String) {
+    for session in sessions
+    where session.parentID == parentID && session.origin == RemoteSession.subagentOrigin {
+      let rosterState: SubagentThread.State = session.agentRunning ? .running : .restored
+      guard let index = threads.firstIndex(where: { $0.childID == session.id }) else {
+        threads.append(SubagentThread(childID: session.id, state: rosterState))
+        threads[threads.count - 1].rosterManagedState = true
+        continue
+      }
+      if threads[index].state == .settled || threads[index].state == .failed {
+        threads[index].rosterManagedState = false
+        continue
+      }
+      if threads[index].rosterManagedState || threads[index].state == .restored {
+        threads[index].state = rosterState
+        threads[index].rosterManagedState = true
+      }
+    }
   }
   @discardableResult
   public mutating func reply(
@@ -197,6 +220,10 @@ public struct SubagentThreads: Sendable, Equatable {
         replies: [SubagentThreadRow(seq: seq, kind: .reply, text: text, actor: actor, time: time)]
       ))
       return true
+    }
+    if threads[index].rosterManagedState {
+      threads[index].rosterManagedState = false
+      threads[index].state = .running
     }
     guard !threads[index].replies.contains(where: { $0.seq == seq }) else { return false }
     threads[index].replies.append(
@@ -216,6 +243,7 @@ public struct SubagentThreads: Sendable, Equatable {
       threads[index].replies.append(
         SubagentThreadRow(seq: seq, kind: .notice, text: text, time: time))
     }
+    threads[index].rosterManagedState = false
     if threads[index].state != .failed { threads[index].state = .settled }
     return true
   }
@@ -228,6 +256,7 @@ public struct SubagentThreads: Sendable, Equatable {
   @discardableResult
   public mutating func failed(callID: String) -> Bool {
     guard let index = threads.firstIndex(where: { $0.callID == callID }) else { return false }
+    threads[index].rosterManagedState = false
     threads[index].state = .failed
     return true
   }
@@ -258,7 +287,14 @@ public struct SubagentThreads: Sendable, Equatable {
       if threads[index].mode == nil { threads[index].mode = thread.mode }
       if threads[index].createdAt == nil { threads[index].createdAt = thread.createdAt }
       if threads[index].replies.isEmpty { threads[index].replies = thread.replies }
-      if threads[index].state == .restored, thread.state != .restored { threads[index].state = thread.state }
+      if threads[index].state == .restored, thread.state != .restored {
+        threads[index].state = thread.state
+        if thread.state != .running { threads[index].rosterManagedState = false }
+      }
+      if threads[index].rosterManagedState, thread.state == .settled || thread.state == .failed {
+        threads[index].state = thread.state
+        threads[index].rosterManagedState = false
+      }
     }
   }
   public mutating func clear() {

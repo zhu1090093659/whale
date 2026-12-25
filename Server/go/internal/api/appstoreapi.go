@@ -40,7 +40,7 @@ func (s *Server) syncEntitlementFromAppStore(ctx context.Context, userID string)
 	}
 	row, found, err := s.store.LatestSubscription(ctx, userID)
 	at := time.Now().Unix()
-	if err != nil || !found || row.UpdatedAt > at-appStoreRefreshFloorSeconds {
+	if err != nil || !found || row.Environment == "googleplay" || row.UpdatedAt > at-appStoreRefreshFloorSeconds {
 		return false
 	}
 	warnErr := func(err error) bool {

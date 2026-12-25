@@ -27,5 +27,14 @@ xcuserdata/
 # cf CLI account cache (recreated by any `cf` command, never committed)
 .cloudflare/
 
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/app/google-services.json
+android/build/
+android/app/build/
+*.apk
+*.aab
+
 # macOS noise
 .DS_Store

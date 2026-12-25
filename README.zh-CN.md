@@ -4,14 +4,14 @@
 
 Whale 是 **DeepSeek Harness (DSH)** 的开源移动遥控客户端。它通过协议 v1（WebSocket 上的 JSON 帧）连接运行中的 DSH 宿主，让你在手机上跟进智能体会话、回答提问与审批、切换模型与推理力度、协调多代理工作。Whale 是遥控器，不是端侧智能体运行时：模型推理、工具调用与代码执行都留在宿主上。
 
-iOS 客户端位于 [`ios/`](ios/)，目前已完整实现协议 v1。**接下来计划支持 Android**：Android 客户端将与 `ios/` 平级放在 `android/` 下（当前仓库还没有 Android 代码）。协议 v1 本身与平台无关——Android 客户端复用同一套帧信封、配对流程与 WebSocket 路径（`/ios/v1` 为兼容线路保持不变的既有路径）。
+iOS 客户端位于 [`ios/`](ios/)，原生 Android 客户端位于 [`android/`](android/)。两端实现同一套协议 v1：相同帧信封、配对流程与 WebSocket 路径（`/ios/v1` 为兼容线路保持不变的既有路径）。Android 使用 Kotlin、Jetpack Compose，最低支持 Android 12（API 31）。
 
 ## 平台状态
 
 | 组件 | 位置 | 技术栈 | 状态 |
 |---|---|---|---|
 | iOS / iPadOS 客户端 | [`ios/`](ios/) | SwiftUI + `RemoteKit` Swift 包，部署目标 iOS 26.0+ | 已实现；已在 iPhone 物理真机验证 |
-| Android 客户端 | `android/`（规划） | 待定 | 规划中；仓库内尚无 Android 源码 |
+| Android 客户端 | [`android/`](android/) | Kotlin + Jetpack Compose / Material 3，Android 12+（API 31） | 源码已实现；仍需构建与设备验证 |
 | 协议 v1 | [`docs/protocol-v1.md`](docs/protocol-v1.md) | WebSocket（`GET /ios/v1`）、JSON 文本帧、单帧上限 10 MiB | 已冻结线路规格 |
 | 账号与中继服务 | [`Server/`](Server/) | Go 1.23（`net/http` + `modernc.org/sqlite`） | 已实现（直连宿主配对不依赖它） |
 
@@ -26,12 +26,13 @@ iOS 客户端位于 [`ios/`](ios/)，目前已完整实现协议 v1。**接下�
 - **受控微前端（`ui.v1`）：** 智能体可下发独立交互卡片，在受控沙箱 Web 视图（iOS 上为 `WKWebView`）中渲染，限制网络与外跳策略，事件经消息桥作为工具结果回传宿主；提交后锁定为只读回执，并按视口感知回收离屏实例。
 - **配对与安全：** 宿主回环地址签发的一次性 bootstrap token（30 秒有效）、P-256 挑战应答配对（`pair.begin` → 签名 nonce → `pair.finish`，有 Secure Enclave 时使用硬件密钥）、设备令牌存 Keychain，以及可选的零知识云端配对保险库（端侧 AES-GCM 加密）。
 
-**iOS 专属系统集成：** 实况活动与灵动岛、WidgetKit 桌面/锁屏小组件、控制中心控件、Siri 与快捷指令、分享扩展，以及支持横幅内直接作答的 APNs 推送。Android 的系统集成形态由后续 Android 实现确定。
+**平台系统集成：** iOS 提供实况活动、WidgetKit、控制中心、Siri/快捷指令、分享扩展与 APNs；Android 提供进行中会话通知、在线卡片通知操作、Glance 小组件、快捷方式、分享草稿、CameraX/ML Kit 扫码配对、FCM、Google Play Billing，以及带 CSP 加固的 `ui.v1` WebView。
 
 ## 仓库结构
 
 ```text
 ios/                  iOS 客户端：SwiftUI App、小组件、分享扩展、RemoteKit Swift 包、project.yml
+android/              Android 客户端：Compose App、协议/会话/编排/账号域、小组件与通知
 Server/               可选后端服务：
   go/                 Go 模块，含 cmd/accountservice 与 cmd/relayservice
   migrations/         SQLite 数据库迁移
@@ -52,9 +53,9 @@ LICENSE, NOTICE       Apache License 2.0 与版权归属声明
 
 1. **Origin 地址：** 在 Whale 中填写手机可达的宿主 origin（局域网地址、隧道或中继，例如 `ws://<host>:<port>` 或 `wss://<relay>`）。只填 origin——`/ios/v1` 路径由客户端自动拼接。
 2. **在宿主本机签发 bootstrap token：** `GET /remote-bridge/pair/token` 同时校验来源 socket 为 loopback 且 `Host` 头指向本机，因此必须在宿主本机请求（例如 `curl -s http://127.0.0.1:<port>/remote-bridge/pair/token`，不能走公网隧道签发）。token 有效期 30 秒，首次使用即作废。
-3. **完成配对：** 在 App 中填入 origin，并粘贴 token / bootstrap JSON，或扫描包含它们的二维码。配对流程为 `pair.begin` → 对解码后的 nonce 做 P-256 签名 → `pair.finish`，签发的设备令牌存入 Keychain。
+3. **完成配对：** 在 App 中填入 origin，并粘贴 token / bootstrap JSON，或扫描包含它们的二维码。配对流程为 `pair.begin` → 对解码后的 nonce 做 P-256 签名 → `pair.finish`，签发的设备令牌存入平台安全存储（iOS Keychain；Android 由 Keystore 包装加密）。
 
-直连自己 DSH 宿主的 WebSocket 配对**不需要**运行 `Server/` 里的 Go 账号服务。只有在使用云端账号登录（Apple / GitHub）、跨设备加密配对库同步、APNs 推送中继凭据、订阅权益或自建中继 grant 时，才需要 `Server/` 的账号与中继服务。
+直连自己 DSH 宿主的 WebSocket 配对**不需要**运行 `Server/` 里的 Go 账号服务。只有在使用云端账号登录（Apple / GitHub）、跨设备加密配对库同步、APNs/FCM 推送中继凭据、App Store/Google Play 订阅权益或自建中继 grant 时，才需要 `Server/` 的账号与中继服务。
 
 ## 构建与测试
 
@@ -100,6 +101,17 @@ xcodebuild -project Whale.xcodeproj -scheme Whale \
 
 推送通知（APNs）、Apple 登录和应用内购还需要你自己的 App Store Connect 应用、APNs 密钥与对应服务端配置。
 
+### Android 构建与测试
+
+前置条件：JDK 17 与 Android SDK 35。仓库已提交 Gradle Wrapper，不需要 Android Studio 生成工程。
+
+```sh
+make android-test   # 协议、会话、编排、账号与 Team 域的 JVM 单元测试
+make android-build  # 构建 Debug APK
+```
+
+`android/app/google-services.json` 明确不入库。存在该文件时才启用可选 Google Services 插件并生成 FCM 资源；没有它仍可编译，远程推送显示未配置。Play 购买校验与 Pub/Sub 通知所需服务端配置见 [`docs/account-and-subscription.md`](docs/account-and-subscription.md)。
+
 ### 后端服务（`Server/`）
 
 需要 Go 1.23+，不依赖 CGO 或外部 Web 框架（`CGO_ENABLED=0` 可出静态二进制）。
@@ -127,6 +139,8 @@ CGO_ENABLED=0 go build -trimpath -o relay-service ./cmd/relayservice
 |---|---|---|
 | [`docs/protocol-v1.md`](docs/protocol-v1.md) | 中文 | 冻结的协议 v1 线路规格：信封、方法、主题、错误码、配对、能力协商与扩展 |
 | [`ios/README.md`](ios/README.md) | 英文 | iOS 模块拓扑、XcodeGen 与签名细节、App Group、配对、DEBUG 启动驱动与测量通道 |
+| [`android/README.md`](android/README.md) | 英文 | Android 模块拓扑、构建测试与 FCM/Play 配置 |
+| [`docs/android-architecture.md`](docs/android-architecture.md) | 中文 | Android 数据域边界、安全与系统集成决策 |
 | [`Server/go/README.md`](Server/go/README.md) | 中文 | Go 账号与中继服务参考：端点、环境变量、限流与中继准入 |
 | [`Server/README.md`](Server/README.md) | 中文 | 服务端概览、构建命令与部署说明 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 中文 | 三平面架构（直连控制面、中继面、账号/管理面）与安全边界 |
@@ -139,13 +153,13 @@ CGO_ENABLED=0 go build -trimpath -o relay-service ./cmd/relayservice
 
 ## 路线图
 
-- **Android 客户端（`android/`）：** 下一步计划支持的平台。将按 [`docs/protocol-v1.md`](docs/protocol-v1.md) 实现协议 v1（相同信封、`/ios/v1` WebSocket 端点、`pair.begin`/`pair.finish` 配对、会话流式、提问/审批结算、看板与小队界面），并使用 Android 原生安全密钥存储与平台通知能力。具体技术栈与模块范围将在 Android 模块落地时补充，此处不承诺发布时间。
+- **Android 验证：** 原生源码已落地；发布前仍须跑完整 Gradle/JVM 门禁与物理真机的 UI、配对、FCM、Play 验收。外部 `dsh-web` 桥须实现协议 v1 §40 才能端到端使用 FCM。
 - **非目标：** 在手机上跑模型或直接执行智能体工具。Whale 始终定位为 DSH 宿主的遥控器。
 
 ## 参与贡献
 
 - 提交前跑 `make check`。改动 `Server/go` 时另在 `Server/go` 下跑 `go test ./...`；改动 `discord/` 时跑 `node --test discord/test/ discord/bot/test/`。
-- 保持 `ios/` 不链接 Tailscale 或其他 VPN/传输框架；`RemoteKit` 只讲 WebSocket 协议 v1。
+- 保持两个移动客户端不链接 Tailscale 或其他 VPN/传输框架；它们只讲 WebSocket 协议 v1。
 - 绝不提交凭据、`.p8` 密钥、配对 token 或 `docs/evidence/` 产物。
 - 非平凡的设计、流程或测试策略决策按 [`.agents/notes/README.md`](.agents/notes/README.md) 记录在 `.agents/notes/`。
 

@@ -1,10 +1,11 @@
 # whale — 仓库指令
 
-本仓是 **Whale**（DeepSeek Harness (DSH) 的移动遥控客户端与配套服务）仓库，开源协议为 Apache License 2.0（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。当前已交付 iOS 客户端；**即将支持 Android**（预留平级目录 `android/`，尚未落地 Android 代码）。
+本仓是 **Whale**（DeepSeek Harness (DSH) 的移动遥控客户端与配套服务）仓库，开源协议为 Apache License 2.0（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。已交付 iOS 客户端，并提供平级 `android/` 原生 Android 客户端源码。
 
 本仓各子系统彼此解耦：
 
 - **`ios/`**（`ios/Package.swift` + `ios/Whale.xcodeproj`）：协议 v1 iOS 遥控器（`RemoteKit` + SwiftUI App + Widgets/Share 扩展）。**硬约束：不得链接任何 Tailscale 或 VPN/传输框架**，理由见 [ios/README.md](ios/README.md)，线路规格见 [docs/protocol-v1.md](docs/protocol-v1.md)。原根包锁屏测量仪（根 `Package.swift` / `MeasureKit`）已于 `79d9334` 退役删除，历史规格仅留档于 [docs/measurement-protocol.md](docs/measurement-protocol.md)。
+- **`android/`**（Gradle + Kotlin + Jetpack Compose）：Android 12+ 遥控器，分域实现协议、会话、看板、小队、账号、Team Hub、通知与 Room 缓存。继续使用冻结路径 `/ios/v1`，**不得引入 Tailscale 或 VPN/传输框架**；`google-services.json`、Firebase/Play 服务账号和配对 token 不入库。Android 构建与真机证据未完备时不得宣称已验收。
 - **`Server/`**：Go 1.23 账号与中继服务（`Server/go`：`cmd/accountservice` 与 `cmd/relayservice`），契约见 [docs/account-and-subscription.md](docs/account-and-subscription.md)，端点与环境变量见 [Server/go/README.md](Server/go/README.md)。
 - **`formal/`**：TLA+ / Z3 形式化模型与复跑脚本（`bash formal/run.sh`，工具路径可用环境变量覆盖）。
 - **`discord/`**：跑在本机的零依赖 Node 运维子系统（Discord 社区机器人），客户端构建与运行均不依赖它。
@@ -13,7 +14,7 @@
 
 ## 开源与敏感证据约束（必须遵守）
 
-- **README 双文件约定**：根 [README.md](README.md) 为英文主文件，[README.zh-CN.md](README.zh-CN.md) 为中文副文件；两者是「仓库文档保持中文」的明确例外，修改对外说明时两份须同步更新。内部文档（`docs/`）、决策记录（`.agents/notes/`）、CLI 报错与运维日志保持中文；`ios/README.md` 保持英文。
+- **README 双文件约定**：根 [README.md](README.md) 为英文主文件，[README.zh-CN.md](README.zh-CN.md) 为中文副文件；两者是「仓库文档保持中文」的明确例外，修改对外说明时两份须同步更新。内部文档（`docs/`）、决策记录（`.agents/notes/`）、CLI 报错与运维日志保持中文；`ios/README.md` 与 `android/README.md` 保持英文。
 - **`docs/evidence/` 永不入库**：该目录只作本机验收证据留存，已在 `.gitignore` 中忽略；历史文件曾因包含配对/会话令牌而移出 Git 跟踪并本地脱敏，**禁止重新 `git add` 提交**。文档中引用证据位置时写反引号路径，不要写成 Markdown 链接（公开仓里没有这些文件）。
 - **公开仓只能推 `public-main` 快照分支**：本地 `main` 与 `backup/pre-opensource` 仍保留含旧证据文件的完整提交链，**严禁将本地 `main` 或 `--all` 直接推到公开远端**。公开同步一律从 `main^{tree}` 生成不含旧历史的干净提交到 `public-main`：
   ```sh

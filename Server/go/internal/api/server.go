@@ -32,17 +32,23 @@ var (
 const wellKnownJWKSPath = "/.well-known/jwks.json"
 
 type Server struct {
-	cfg                *config.Config
-	store              *store.Store
-	log                *obs.Logger
-	apple              *jwksCache
-	github             *githubClient
-	limiter            *memoryRateLimiter
-	appstoreRoots      []*x509.Certificate
-	pushClient         *http.Client
-	storeClient        *http.Client
-	pushMu             sync.Mutex
-	providerTokenCache *providerToken
+	cfg                  *config.Config
+	store                *store.Store
+	log                  *obs.Logger
+	apple                *jwksCache
+	github               *githubClient
+	limiter              *memoryRateLimiter
+	appstoreRoots        []*x509.Certificate
+	pushClient           *http.Client
+	storeClient          *http.Client
+	pushMu               sync.Mutex
+	providerTokenCache   *providerToken
+	fcmMu                sync.Mutex
+	fcmTokenCache        *fcmTokenCache
+	googlePlayMu         sync.Mutex
+	googlePlayTokenCache *fcmTokenCache
+	googlePlayJWKSMu     sync.Mutex
+	googlePlayJWKS       *jwksCache
 }
 
 type providerToken struct {
@@ -125,6 +131,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/v1/billing/appstore/notification":
 		s.handleAppStoreNotification(w, r)
+	case "/v1/billing/googleplay/notification":
+		s.handleGooglePlayNotification(w, r)
 	case internalRelayGrantPath:
 		if need(http.MethodPost) {
 			s.handleInternalRelayGrant(w, r)
@@ -173,6 +181,8 @@ func (s *Server) handleAuthed(w http.ResponseWriter, r *http.Request, path, meth
 		s.handleMe(w, r, authed)
 	case "POST /v1/billing/appstore/sync":
 		s.handleAppStoreTransactionSync(w, r, authed)
+	case "POST /v1/billing/googleplay/sync":
+		s.handleGooglePlaySync(w, r, authed)
 	case "POST /v1/auth/assertion":
 		s.handleAssertion(w, r, authed)
 	case "POST /v1/auth/signout":

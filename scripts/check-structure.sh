@@ -39,6 +39,12 @@ ios/project.yml
 ios/Whale.xcodeproj/project.pbxproj
 ios/Sources/RemoteKit/ProtocolV1.swift
 ios/Tests/RemoteKitTests/EnvelopeTests.swift
+android/README.md
+android/settings.gradle.kts
+android/app/build.gradle.kts
+android/app/src/main/AndroidManifest.xml
+android/app/src/main/java/dev/dsh/whale/core/BridgeClient.kt
+android/app/src/main/java/dev/dsh/whale/session/SessionStore.kt
 .agents/notes/README.md
 "
 
@@ -118,7 +124,7 @@ check_links() {
   done < <(grep -o '](\([^)]*\))' "$file" 2>/dev/null | sed -e 's/^](//' -e 's/)$//')
 }
 
-doc_files="README.md README.zh-CN.md AGENTS.md ios/README.md .agents/notes/README.md"
+doc_files="README.md README.zh-CN.md AGENTS.md ios/README.md android/README.md .agents/notes/README.md"
 for f in docs/*.md; do doc_files="$doc_files $f"; done
 while read -r note; do
   [ -n "$note" ] && doc_files="$doc_files $note"

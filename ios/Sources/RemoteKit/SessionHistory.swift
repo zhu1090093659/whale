@@ -146,18 +146,29 @@ public enum SessionHistory {
     public var nextBefore: JSONValue?
     public var hasMore: Bool
     public var unknownTypes: [String]
+    public var threads: [SubagentThread] = []
   }
   public static func page(from payload: JSONValue) -> Page {
     let rendered = SnapshotRenderer.render(payload)
     let cursor = payload["nextBefore"]
     let hostHasMore = payload["hasMore"]?.boolValue ?? false
     let usable = hostHasMore && cursor != nil
+    let historicalThreads = rendered.threads.threads.map { thread -> SubagentThread in
+      var thread = thread
+      if thread.state == .running { thread.state = .restored }
+      return thread
+    }
     return Page(
-      items: rendered.items, nextBefore: usable ? cursor : nil, hasMore: usable, unknownTypes: rendered.unknownTypes
+      items: rendered.items, nextBefore: usable ? cursor : nil, hasMore: usable,
+      unknownTypes: rendered.unknownTypes, threads: historicalThreads
     )
   }
   public static func isUnsupported(_ error: any Error) -> Bool {
-    (error as? BridgeRequestFailure)?.bridgeFailure?.code == ProtocolV1.Code.unknownMethod
+    guard let code = (error as? BridgeRequestFailure)?.bridgeFailure?.code else { return false }
+    switch code {
+    case ProtocolV1.Code.unknownMethod, "invocation-unavailable", "gateway/invocation-unavailable": return true
+    default: return false
+    }
   }
   public static func isTransientBaselineRefusal(_ error: any Error) -> Bool {
     (error as? BridgeRequestFailure)?.bridgeFailure?.code == ProtocolV1.Code.snapshotTooLarge

@@ -1,0 +1,73 @@
+package dev.dsh.whale.core
+
+import java.net.URI
+import java.net.URLDecoder
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import dev.dsh.whale.security.Base64Url
+import dev.dsh.whale.security.DeviceIdentity
+import dev.dsh.whale.security.DeviceSignerKind
+
+data class PairingOutcome(val deviceToken: String, val deviceId: String, val signerKind: DeviceSignerKind)
+data class BootstrapToken(val token: String, val origin: String? = null, val relayOrigin: String? = null) {
+    companion object {}
+}
+
+object PairingService {
+    suspend fun pair(client: BridgeClient, input: String, signer: DeviceIdentity, log: EventLog): PairingOutcome {
+        val parsed = BootstrapToken.parse(input) ?: throw IllegalArgumentException("no bootstrap token was given")
+        val begun = client.request(ProtocolV1.Method.PAIR_BEGIN, buildJsonObject { put("token", parsed.token) })
+        val nonce = begun.string("nonce")?.takeIf { it.isNotEmpty() }
+            ?: throw EnvelopeException.Malformed("pair.begin answered without a nonce")
+        val nonceBytes = Base64Url.decode(nonce)
+            ?: throw EnvelopeException.Malformed("pair.begin nonce is not unpadded base64url")
+        val signature = signer.sign(nonceBytes)
+        val finished = client.request(ProtocolV1.Method.PAIR_FINISH, buildJsonObject {
+            put("devicePubKey", Base64Url.encode(signer.publicKeySPKI()))
+            put("signature", Base64Url.encode(signature))
+        })
+        val deviceToken = finished.string("deviceToken")?.takeIf { it.isNotEmpty() }
+            ?: throw EnvelopeException.Malformed("pair.finish answered without a device token")
+        val outcome = PairingOutcome(deviceToken, finished.string("deviceId") ?: "unknown", signer.kind)
+        log.write("PAIR", "pair.finish ok deviceId=${outcome.deviceId} signer=${outcome.signerKind.wireName}")
+        return outcome
+    }
+}
+
+fun BootstrapToken.Companion.parse(raw: String): BootstrapToken? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    try {
+        val obj = WireJson.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
+        val token = obj?.string("token")?.takeIf { it.isNotEmpty() }
+        if (obj != null && token != null) {
+            val dial = obj.string("url")?.let(::originOf)
+            val relay = obj.string("origin")?.let(::originOf)
+            val usableDial = dial?.takeUnless { isLoopbackOrigin(it) }
+            return BootstrapToken(token, relay ?: usableDial, relay)
+        }
+    } catch (_: Exception) {
+        // A hand-entered token or URL is not JSON.
+    }
+    val uri = runCatching { URI.create(text) }.getOrNull()
+    val scheme = uri?.scheme?.lowercase()
+    if (scheme != null && scheme in setOf("ws", "wss", "http", "https")) {
+        val query = uri.rawQuery.orEmpty().split("&").mapNotNull {
+            val pieces = it.split("=", limit = 2)
+            if (pieces.size != 2) return@mapNotNull null
+            val key = runCatching { URLDecoder.decode(pieces[0], "UTF-8") }.getOrNull()
+            val value = runCatching { URLDecoder.decode(pieces[1], "UTF-8") }.getOrNull()
+            if (key != null && value != null) key to value else null
+        }.toMap()
+        val token = query["token"]?.takeIf { it.isNotEmpty() } ?: return null
+        val origin = originOf(text)?.takeUnless { isLoopbackOrigin(it) }
+        return BootstrapToken(token, origin)
+    }
+    if (text.any(Char::isWhitespace)) return null
+    return BootstrapToken(text)
+}
+
+private fun originOf(text: String): String? = runCatching { BridgeClient.normalizeOrigin(text) }.getOrNull()
+private fun isLoopbackOrigin(origin: String): Boolean = runCatching {
+    URI.create(origin).host?.removePrefix("[")?.removeSuffix("]")?.lowercase() in setOf("localhost", "127.0.0.1", "::1")
+}.getOrDefault(false)

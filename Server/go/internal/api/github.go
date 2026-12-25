@@ -22,8 +22,8 @@ type githubClient struct {
 	tokenURL, userURL, emailsURL string
 }
 
-func (c *githubClient) profileFromCode(ctx context.Context, code, redirectURI string) (githubProfile, error) {
-	token, err := c.exchangeCode(ctx, code, redirectURI)
+func (c *githubClient) profileFromCode(ctx context.Context, code, redirectURI, codeVerifier string) (githubProfile, error) {
+	token, err := c.exchangeCode(ctx, code, redirectURI, codeVerifier)
 	if err != nil {
 		return githubProfile{}, err
 	}
@@ -74,10 +74,14 @@ func (c *githubClient) doJSON(ctx context.Context, method, address string, body 
 	return out, err == nil
 }
 
-func (c *githubClient) exchangeCode(ctx context.Context, code, redirectURI string) (string, error) {
-	payload, err := json.Marshal(map[string]string{
+func (c *githubClient) exchangeCode(ctx context.Context, code, redirectURI, codeVerifier string) (string, error) {
+	fields := map[string]string{
 		"client_id": c.clientID, "client_secret": c.clientSecret, "code": code, "redirect_uri": redirectURI,
-	})
+	}
+	if codeVerifier != "" {
+		fields["code_verifier"] = codeVerifier
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return "", apiError(http.StatusUnauthorized, "unauthorized")
 	}
@@ -122,6 +126,35 @@ func (c *githubClient) verifiedEmail(ctx context.Context, token string) *string 
 		}
 	}
 	return nil
+}
+
+func githubCodeVerifier(body map[string]any) (string, error) {
+	var selected string
+	for _, key := range []string{"code_verifier", "codeVerifier"} {
+		raw, present := body[key]
+		if !present {
+			continue
+		}
+		value, ok := raw.(string)
+		if !ok || !validGithubCodeVerifier(value) || selected != "" && selected != value {
+			return "", apiError(http.StatusBadRequest, "invalid_request")
+		}
+		selected = value
+	}
+	return selected, nil
+}
+
+func validGithubCodeVerifier(value string) bool {
+	if len(value) < 43 || len(value) > 128 {
+		return false
+	}
+	for _, ch := range value {
+		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.ContainsRune("-._~", ch) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func githubSubject(v any) string {

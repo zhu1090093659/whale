@@ -58,7 +58,9 @@ open "https://account.chatwithai.icu/admin?token=$(ssh dj "grep '^ADMIN_TOKEN=' 
 - §ADMIN_TOKEN§：Access 之外的兜底管理凭证（请求头 §x-admin-token§ 或 §?token=§）。没有它、也没有 Access 会话时，§/admin§ 一律 403。
 - §CONTACT_EMAIL§：法律页里 §{{CONTACT_EMAIL}}§ 的替换值。未配置时页面照常 200 并把占位符原样显示，§/healthz§ 的 §contactEmailConfigured§ 为 §false§。
 - §APPSTORE_IAP_KEY_ID§ / §APPSTORE_ISSUER_ID§ / §APPSTORE_PRIVATE_KEY§：App Store Server API 的 ES256 凭据。缺任意一项时 §GET /v1/me§ 不查 App Store，照常返回现有结论，§/healthz§ 的 §appStoreServerApiConfigured§ 为 §false§。
-- §APNS_KEY_ID§ / §APNS_TEAM_ID§ / §APNS_BUNDLE_ID§ / §APNS_PRIVATE_KEY_P8§：推送中继的 APNs 凭据（与 team-hub 同名）。私钥只在环境里，不入库、不进日志与错误响应。缺任意一项时 §/v1/push/relay§ 回 §503 NOT_CONFIGURED§，登记与状态查询照常工作。
+- §APNS_KEY_ID§ / §APNS_TEAM_ID§ / §APNS_BUNDLE_ID§ / §APNS_PRIVATE_KEY_P8§：推送中继的 APNs 凭据（与 team-hub 同名）。私钥只在环境里，不入库、不进日志与错误响应。缺任意一项时 iOS 的 §/v1/push/relay§ 回 §503 NOT_CONFIGURED§，登记与状态查询照常工作。
+- §FCM_PROJECT_ID§ / §FCM_CLIENT_EMAIL§ / §FCM_PRIVATE_KEY§ / §FCM_ANDROID_APPLICATION_ID§：Android FCM HTTP v1 的服务账号与应用配置。缺任意一项时 Android relay 回 §503 NOT_CONFIGURED§；私钥和 OAuth token 只在进程内使用，不入库、不进日志。
+- §GOOGLE_PLAY_PACKAGE_NAME§ / §GOOGLE_PLAY_CLIENT_EMAIL§ / §GOOGLE_PLAY_PRIVATE_KEY§：Android Publisher 服务账号与 package。通知还需 §GOOGLE_PLAY_NOTIFICATION_AUDIENCE§ / §GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT§；缺省时对应同步或通知路径关闭，不影响 App Store 与免费遥控。
 - §RELAY_TOKEN_SECRET§：中继令牌的 HS256 密钥。缺它时 §/v1/push/*§ 一律 §503 NOT_CONFIGURED§（签不出、也验不了那枚令牌）。
 - §GITHUB_CLIENT_ID§ / §GITHUB_CLIENT_SECRET§：GitHub OAuth App 的凭据。缺任意一项时 §/v1/auth/github§ 与 §link(provider=github)§ 一律 §503§（未配置即关闭这条登录方式，Apple 登录不受影响）。
 - §ACCOUNT_ASSERTION_KEY_JWK§：短期断言的 ES256 签名私钥，值是一个完整的 P-256 私钥 JWK（§kty§/§crv§/§x§/§y§/§d§/§kid§）。私钥只在环境里，不入库、不进日志与错误响应；缺它时 §GET /v1/keys§ 与 §POST /v1/auth/assertion§ 一起 §503 {"error":"not_configured"}§，Apple 与 GitHub 两条登录路径一步都不读它。kid 与 x/y 与私钥同处一个值，所以 JWKS 的 kid 与 JWT header 的 kid 不可能是两份各自维护的事实。
@@ -138,6 +140,7 @@ team-hub 不再自己判断「这个人是哪个成员」：账号服务签一�
 - `migrations/0002_rate_limits.sql`：限流计数表（实现内部，不属于账号数据契约）。
 - `migrations/0003_push.sql`：推送中继的两张表（`push_devices` / `push_marks`，实现内部，形状见契约 `10.8）。
 - `migrations/0004_identities.sql`：统一身份第一阶段的 `identities` 表、既有 Apple sub 的回填，以及去掉 `users.apple_sub` 的整表重建（见上「安全模型」）。
+- `migrations/0007_googleplay.sql`：Play Pub/Sub messageId 去重表。
 - `go/`：服务本体，逐文件职责见 [go/README.md](go/README.md)。路由与鉴权编排在 `internal/api/server.go`；登录、身份绑定与会话在 `internal/api/auth.go`；GitHub OAuth 在 `internal/api/github.go`；短期断言与 JWKS 在 `internal/api/assertion.go`；数据访问与权益重算在 `internal/store/`；推送中继在 `internal/api/push.go` 与 `apns.go`；法律页在 `internal/api/legal.go`。
 - 法律页正文的唯一来源是仓库根下的 `docs/legal/*.md`：服务端在首次请求时读文件并缓存，不在服务端复制正文，也不在构建期烘焙。
 - `scripts/gen-assertion-key.mjs` 生成 `ACCOUNT_ASSERTION_KEY_JWK` 需要的 P-256 私钥 JWK。

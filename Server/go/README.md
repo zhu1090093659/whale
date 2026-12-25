@@ -35,6 +35,9 @@ Server/go/
   internal/api/relaytoken.go      relayToken 的 HS256 签发与校验
   internal/api/relaygrant.go      relay grant 的签发（会话鉴权）与内部换判定端点（回环 + 共享密钥）
   internal/api/apns.go            APNs 载荷、provider token 缓存、HTTP/2 投递
+  internal/api/fcm.go             FCM data-only 载荷、RS256 OAuth 缓存、HTTP v1 投递
+  internal/api/googleplay.go      Play subscriptionsv2、OAuth、状态与商品映射
+  internal/api/googleplaynotify.go Play 同步与 Pub/Sub OIDC 通知入账
   internal/api/push.go            推送四条端点的分派与三档去重限流
   internal/api/appstore_roots.go  固定的 Apple 根证书（Apple Root CA - G3 / G2）
   internal/api/appstoreverify.go  JWS 与 x5c 三级链验签
@@ -80,9 +83,12 @@ Server/go/
 | DELETE | `/v1/pairing/vaults/{hostId}` | `internal/api/pairing.go` + `store/pairing.go`（按主机删除） |
 | POST | `/v1/push/devices` | `internal/api/push.go` `registerPushDevice` |
 | DELETE | `/v1/push/devices/:token` | `internal/api/push.go` `unregisterPushDevice` |
-| POST | `/v1/push/relay` | `internal/api/push.go` `relayPush` + `apns.go` |
+| POST | `/v1/push/relay` | `internal/api/push.go` `relayPush` + `apns.go` / `fcm.go` |
 | GET | `/v1/push/status` | `internal/api/push.go` `pushStatus` |
 | POST | `/v1/billing/appstore/notification` | `internal/api/appstorenotify.go` + `appstoreverify.go` |
+| POST | `/v1/billing/appstore/sync` | `internal/api/appstorenotify.go` 客户端交易 JWS 同步 |
+| POST | `/v1/billing/googleplay/notification` | `internal/api/googleplaynotify.go` Pub/Sub OIDC + subscriptionsv2 回读 |
+| POST | `/v1/billing/googleplay/sync` | `internal/api/googleplaynotify.go` 已登录 purchaseToken 校验与权益同步 |
 | POST | `/v1/relay/grant` | `internal/api/relaygrant.go`（会话鉴权；plus/pro 200 `{"grant","expiresAt","tier"}`，free 403 `tier-required`，未配密钥 503 `not_configured`） |
 | POST | `/internal/relay/grant` | `internal/api/relaygrant.go`（只认回环来源 + `x-relay-internal` 共享密钥；200 `{"tier","expiresAt"}`，任何失败 403 `grant-invalid`）。nginx 不代理 `/internal/`，这条端点在公网上没有入口 |
 
@@ -105,7 +111,12 @@ Server/go/
 | `RELAY_GRANT_SECRET` | 否 | 空 | relay grant 的 HS256 密钥，签发与校验同一把；缺了 `POST /v1/relay/grant` 回 503 `not_configured`、内部端点恒 403 |
 | `RELAY_INTERNAL_SECRET` | 否 | 空 | 内部换判定端点的共享密钥。**账号服务与自建中继读的是同一个变量名**：中继侧没配它就不判档位（见下一节） |
 | `APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_BUNDLE_ID` / `APNS_PRIVATE_KEY_P8` | 否 | 空 | 四项齐备才向 APNs 发请求；缺了投递 503 `NOT_CONFIGURED` |
+| `FCM_PROJECT_ID` / `FCM_CLIENT_EMAIL` / `FCM_PRIVATE_KEY` / `FCM_ANDROID_APPLICATION_ID` | 否 | 空 | 四项齐备才向 FCM HTTP v1 发请求；Android 投递缺省时 503 `NOT_CONFIGURED` |
+| `FCM_API_BASE` / `FCM_TOKEN_URL` | 否 | Google 官方端点 | FCM 与 OAuth 端点覆盖，主要供本地测试 |
 | `APPSTORE_IAP_KEY_ID` / `APPSTORE_ISSUER_ID` / `APPSTORE_PRIVATE_KEY` | 否 | 空 | 三项齐备才查 App Store Server API；缺了自愈整条降级 |
+| `GOOGLE_PLAY_PACKAGE_NAME` / `GOOGLE_PLAY_CLIENT_EMAIL` / `GOOGLE_PLAY_PRIVATE_KEY` | 否 | 空 | 三项齐备才启用 Play subscriptionsv2 校验 |
+| `GOOGLE_PLAY_NOTIFICATION_AUDIENCE` / `GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT` | 否 | 空 | Pub/Sub OIDC audience 与推送服务账号；缺省时通知 503 |
+| `GOOGLE_PLAY_PLUS_PRODUCT_ID` / `GOOGLE_PLAY_PRO_PRODUCT_ID` / `GOOGLE_PLAY_TRIAL_OFFER_IDS` / `GOOGLE_PLAY_ALLOW_TEST` | 否 | 按 package 派生 / 空 / 关闭 | Play 商品、trial 白名单与测试购买门控 |
 | `CONTACT_EMAIL` | 否 | 空 | 填充法律页里的 `{{CONTACT_EMAIL}}`；未配置时占位符原样显示 |
 | `LEGAL_DIR` | 否 | 自动探测 | `docs/legal` 的位置；找不到时法律页 500，其余端点照常 |
 | `MIGRATIONS_DIR` | 否 | 自动探测 | `Server/migrations/*.sql` 的位置 |
@@ -119,6 +130,7 @@ Server/go/
 - 中心侧三档去重：同一事件 30 秒、同一会话 10 秒、同一设备每分钟 30 条；被挡下的请求回
   `{"ok":true,"delivered":0,"dead":0}`，不落标记、不排队、不补发。
 - APNs 的 410 / `BadDeviceToken` / `Unregistered` 清令牌：通知删整行，实况卡只摘那一张卡。
+- FCM 只有明确 `UNREGISTERED` / `NOT_FOUND` 才删整行；其它错误不删、不重试。Android 通知为 data-only，服务账号私钥与 OAuth token 不入库、不进日志。
 - 通知入账的幂等键是 `notificationUUID`，没有时退回整段载荷的 sha256；x5c 三级链必须收敛到
   两张固定的 Apple 根，任一环不合就是 401 `bad_signature`。
 - `GET /v1/me` 只在权益空或已过期、且同一行 60 秒内没查过时打一次 App Store Server API；

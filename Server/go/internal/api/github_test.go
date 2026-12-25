@@ -53,6 +53,23 @@ func TestGithubFirstLoginCreatesUser(t *testing.T) {
 	}
 }
 
+func TestGithubPKCEVerifierIsForwardedAndValidated(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil)
+	verifier := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+	h.github.grant("gh-code-pkce", githubPerson{ID: 4243, Login: "pkce", Name: "PKCE"}, testRedirectURI)
+	res := h.call(http.MethodPost, "/v1/auth/github", callOptions{json: map[string]any{"code": "gh-code-pkce", "redirectUri": testRedirectURI, "code_verifier": verifier}})
+	h.expectStatus(res, http.StatusOK, "pkce login")
+	exchange, ok := h.github.lastExchange()
+	if !ok || exchange.CodeVerifier != verifier {
+		t.Fatalf("PKCE verifier not forwarded: %+v", exchange)
+	}
+	for _, bad := range []any{"short", strings.Repeat("a", 129), "invalid space value that is deliberately long enough to fail PKCE validation", 42.0} {
+		res := h.call(http.MethodPost, "/v1/auth/github", callOptions{json: map[string]any{"code": "unused", "redirectUri": testRedirectURI, "code_verifier": bad}})
+		h.expectError(res, http.StatusBadRequest, "invalid_request", "bad verifier")
+	}
+}
+
 func TestGithubIdentityReuse(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)

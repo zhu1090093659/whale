@@ -88,7 +88,11 @@ func (s *Server) verifyGithubBody(ctx context.Context, body map[string]any) (git
 	if code == "" || redirectURI == "" {
 		return githubProfile{}, apiError(http.StatusBadRequest, "invalid_request")
 	}
-	return s.github.profileFromCode(ctx, code, redirectURI)
+	codeVerifier, err := githubCodeVerifier(body)
+	if err != nil {
+		return githubProfile{}, err
+	}
+	return s.github.profileFromCode(ctx, code, redirectURI, codeVerifier)
 }
 
 func (s *Server) signInWithApple(ctx context.Context, body map[string]any) (bootstrapResponse, error) {

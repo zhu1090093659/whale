@@ -113,15 +113,35 @@ func (s *Server) registerPushDevice(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	devTok, err := pushHexField(body["deviceToken"])
-	if err != nil {
-		return nil, err
-	}
 	env, _ := fieldString(body, "environment")
 	bundle := trimmedField(body["bundle"])
 	platform := trimmedField(body["platform"])
-	if (env != "sandbox" && env != "production") || bundle == "" || platform == "" || (s.cfg.APNs != nil && s.cfg.APNs.BundleID != bundle) {
+	if platform != "ios" && platform != "android" {
 		return nil, apiError(http.StatusBadRequest, "invalid_request")
+	}
+	var devTok string
+	if platform == "android" {
+		devTok, err = pushFCMTokenField(body["deviceToken"])
+		if err != nil {
+			return nil, err
+		}
+		if env != "production" || bundle == "" || (s.cfg.FCM != nil && s.cfg.FCM.AndroidApplicationID != "" && s.cfg.FCM.AndroidApplicationID != bundle) {
+			return nil, apiError(http.StatusBadRequest, "invalid_request")
+		}
+		if raw, ok := body["liveActivities"]; ok {
+			list, ok := raw.([]any)
+			if !ok || len(list) != 0 {
+				return nil, apiError(http.StatusBadRequest, "invalid_request")
+			}
+		}
+	} else {
+		devTok, err = pushHexField(body["deviceToken"])
+		if err != nil {
+			return nil, err
+		}
+		if (env != "sandbox" && env != "production") || bundle == "" || (s.cfg.APNs != nil && s.cfg.APNs.BundleID != bundle) {
+			return nil, apiError(http.StatusBadRequest, "invalid_request")
+		}
 	}
 	var activities *[]store.PushActivity
 	if raw, ok := body["liveActivities"]; ok {
@@ -222,12 +242,16 @@ func (s *Server) loadPushRelayTarget(r *http.Request, requireRow bool) (relayCla
 }
 
 func (s *Server) relayPush(r *http.Request) (any, error) {
-	if s.cfg.RelayTokenSecret == "" || s.cfg.APNs == nil {
-		return nil, apiError(http.StatusServiceUnavailable, notConfiguredCode)
-	}
 	claims, row, _, err := s.loadPushRelayTarget(r, true)
 	if err != nil {
 		return nil, err
+	}
+	if row.Platform == "android" {
+		if s.cfg.FCM == nil {
+			return nil, apiError(http.StatusServiceUnavailable, notConfiguredCode)
+		}
+	} else if s.cfg.APNs == nil {
+		return nil, apiError(http.StatusServiceUnavailable, notConfiguredCode)
 	}
 	body, err := ReadJSON(r)
 	if err != nil {
@@ -254,6 +278,23 @@ func (s *Server) relayPush(r *http.Request) (any, error) {
 		return nil, err
 	}
 	if !allowed {
+		return pushDeliveryBody{OK: true}, nil
+	}
+	if row.Platform == "android" {
+		if event == "live-activity" {
+			return pushDeliveryBody{OK: true}, nil
+		}
+		payload := buildFCMMessage(row.DeviceToken, event, sessionID, optionalString(body["title"]), optionalString(body["workspace"]))
+		ok, isDead := s.deliverFCM(ctx, payload)
+		if ok {
+			return pushDeliveryBody{OK: true, Delivered: 1}, nil
+		}
+		if isDead {
+			if err := s.store.DeletePushDevice(ctx, row.UserID, row.Fingerprint); err != nil {
+				return nil, err
+			}
+			return pushDeliveryBody{OK: true, Dead: 1}, nil
+		}
 		return pushDeliveryBody{OK: true}, nil
 	}
 	if event == "live-activity" {

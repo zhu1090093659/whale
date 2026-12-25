@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Whale</string>
+    <string name="shortcut_new">New session</string>
+    <string name="shortcut_new_long">Start a new DSH session</string>
+    <string name="shortcut_running">Running</string>
+    <string name="shortcut_running_long">Show running DSH sessions</string>
+</resources>

@@ -4,14 +4,14 @@ English | [简体中文](README.zh-CN.md)
 
 Whale is an open-source mobile remote client for **DeepSeek Harness (DSH)**. It connects a phone to a DSH host over Protocol v1 (JSON frames over WebSocket), so you can follow agent sessions, answer questions and approvals, steer models and reasoning effort, and coordinate multi-agent work from a phone. Whale is a remote control, not an on-device agent runtime: models, tools, and code execution stay on the host.
 
-The iOS client lives in [`ios/`](ios/) and implements Protocol v1 today. **Android support is planned next**: an Android client will live alongside it in `android/` (not yet in this repository). Protocol v1 is platform-neutral — Android clients use the same frame envelope, pairing flow, and WebSocket path (`/ios/v1`, kept unchanged for wire compatibility).
+The iOS client lives in [`ios/`](ios/) and the native Android client lives in [`android/`](android/). Both implement Protocol v1 with the same frame envelope, pairing flow, and WebSocket path (`/ios/v1`, kept unchanged for wire compatibility). Android uses Kotlin, Jetpack Compose, and Android 12+ (API 31).
 
 ## Platform status
 
 | Component | Location | Stack | Status |
 |---|---|---|---|
 | iOS / iPadOS client | [`ios/`](ios/) | SwiftUI + `RemoteKit` Swift package, iOS 26.0+ deployment target | Implemented; verified on physical iPhone hardware |
-| Android client | `android/` (planned) | To be decided | Planned; no Android source yet |
+| Android client | [`android/`](android/) | Kotlin + Jetpack Compose / Material 3, Android 12+ (API 31) | Source implemented; build and device verification still required |
 | Protocol v1 | [`docs/protocol-v1.md`](docs/protocol-v1.md) | WebSocket (`GET /ios/v1`), JSON text frames, max 10 MiB per frame | Frozen wire specification |
 | Account & relay services | [`Server/`](Server/) | Go 1.23 (`net/http` + SQLite via `modernc.org/sqlite`) | Implemented (optional for direct host pairing) |
 
@@ -26,12 +26,13 @@ The iOS client lives in [`ios/`](ios/) and implements Protocol v1 today. **Andro
 - **Controlled micro-frontends (`ui.v1`):** agents can present self-contained interactive cards rendered in a sandboxed web view (`WKWebView` on iOS) with restricted network/navigation policy, message bridging back to the host as tool results, one-time read-only receipts after submission, and viewport-based instance pooling.
 - **Device pairing and security:** one-time bootstrap tokens minted on the host's loopback interface (30-second lifetime), P-256 challenge-response pairing (`pair.begin` → sign nonce → `pair.finish`) backed by the Secure Enclave when available, Keychain storage for device credentials, and an optional zero-knowledge cloud pairing vault (AES-GCM encrypted on device).
 
-**iOS-specific system integrations:** Live Activities and Dynamic Island, WidgetKit home/lock-screen widgets, Control Center controls, Siri and App Shortcuts, Share Extension, and APNs push notifications with inline actions. Android integrations will be defined by the Android implementation.
+**Platform integrations:** iOS provides Live Activities, WidgetKit, Control Center controls, Siri/App Shortcuts, Share Extension, and APNs. Android provides ongoing session notifications, notification actions for live cards, Glance widgets, app shortcuts, share drafts, CameraX/ML Kit QR pairing, FCM, Google Play Billing, and a CSP-hardened WebView for `ui.v1`.
 
 ## Repository layout
 
 ```text
 ios/                  iOS client: SwiftUI app, widgets, share extension, RemoteKit Swift package, project.yml
+android/              Android client: Compose app, protocol/session/orchestration/account domains, widgets and notifications
 Server/               Optional backend services:
   go/                 Go module with cmd/accountservice and cmd/relayservice
   migrations/         SQLite schema migrations
@@ -52,9 +53,9 @@ The host-side bridge is **not** in this repository. It ships as `dsh-remote-brid
 
 1. **Origin:** In Whale, set the host origin that is reachable from the phone (LAN address, tunnel, or relay, e.g. `ws://<host>:<port>` or `wss://<relay>`). Enter the origin only — the client appends `/ios/v1` itself.
 2. **Mint a bootstrap token on the host machine:** `GET /remote-bridge/pair/token` is restricted to loopback clients with a loopback `Host` header, so it must be requested on the host itself (for example `curl -s http://127.0.0.1:<port>/remote-bridge/pair/token`, not through a public tunnel). The returned token lasts 30 seconds and is consumed on first use.
-3. **Pair:** Enter the origin and paste the token / bootstrap JSON, or scan a QR code carrying them. Pairing runs `pair.begin` → P-256 signature over the decoded nonce → `pair.finish`, and stores the issued device token in the Keychain.
+3. **Pair:** Enter the origin and paste the token / bootstrap JSON, or scan a QR code carrying them. Pairing runs `pair.begin` → P-256 signature over the decoded nonce → `pair.finish`, and stores the issued device token in platform secure storage (Keychain on iOS, Android Keystore-wrapped storage on Android).
 
-Direct WebSocket pairing to your own DSH host does **not** require running the Go account server. The account/relay services in `Server/` are needed for cloud account sign-in (Apple / GitHub), cross-device encrypted pairing-vault sync, APNs relay credentials, subscription entitlements, and self-hosted relay grants.
+Direct WebSocket pairing to your own DSH host does **not** require running the Go account server. The account/relay services in `Server/` are needed for cloud account sign-in (Apple / GitHub), cross-device encrypted pairing-vault sync, APNs/FCM relay credentials, App Store/Google Play subscription entitlements, and self-hosted relay grants.
 
 ## Build and test
 
@@ -100,6 +101,17 @@ xcodebuild -project Whale.xcodeproj -scheme Whale \
 
 Push notifications (APNs), Sign in with Apple, and in-app purchases additionally require your own App Store Connect app, APNs key, and matching backend configuration.
 
+### Android build and tests
+
+Prerequisites: JDK 17 and Android SDK 35. The Gradle wrapper is committed; no Android Studio project generation step is needed.
+
+```sh
+make android-test   # JVM unit tests for protocol, session, orchestration, account and Team domains
+make android-build  # assemble the Debug APK
+```
+
+`android/app/google-services.json` is intentionally ignored. When it is present, the optional Google Services plugin enables FCM resource generation; without it the app still compiles and remote push is reported as unconfigured. Play purchase verification and Pub/Sub notifications require the server settings in [`docs/account-and-subscription.md`](docs/account-and-subscription.md).
+
 ### Backend services (`Server/`)
 
 Go 1.23+ is required. No CGO or external web framework is used (`CGO_ENABLED=0` static builds).
@@ -127,6 +139,8 @@ Most specifications under `docs/` and all decision records under `.agents/notes/
 |---|---|---|
 | [`docs/protocol-v1.md`](docs/protocol-v1.md) | Chinese | Frozen Protocol v1 wire specification: envelopes, methods, topics, errors, pairing, capability negotiation, and extensions |
 | [`ios/README.md`](ios/README.md) | English | iOS module layout, XcodeGen and signing details, App Groups, pairing, debug launch driver, measurement lanes |
+| [`android/README.md`](android/README.md) | English | Android module layout, build/test commands, FCM and Play setup |
+| [`docs/android-architecture.md`](docs/android-architecture.md) | Chinese | Android domain boundaries, security and system integration decisions |
 | [`Server/go/README.md`](Server/go/README.md) | Chinese | Go account and relay service reference: endpoints, environment variables, rate limits, relay admission |
 | [`Server/README.md`](Server/README.md) | Chinese | Backend service overview, build commands, and deployment notes |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Chinese | Three-plane architecture (direct control, relay plane, account/management plane) and security boundaries |
@@ -139,13 +153,13 @@ Note: some historical documents under `docs/` describe earlier build lanes or th
 
 ## Roadmap
 
-- **Android client (`android/`):** next planned platform. It will implement Protocol v1 as specified in [`docs/protocol-v1.md`](docs/protocol-v1.md) (same envelope, `/ios/v1` WebSocket endpoint, `pair.begin`/`pair.finish` pairing, session streaming, question/approval settlement, and board/squad surfaces), with Android-native secure key storage and platform notifications. Scope and stack will be documented once the Android module lands; no release date is committed here.
+- **Android verification:** the native source is present; run the full Gradle/JVM gates and physical-device UI, pairing, FCM and Play acceptance before a release. The external `dsh-web` bridge must implement Protocol v1 §40 for end-to-end FCM.
 - **Non-goal:** running models or executing agent tools on the phone itself. Whale remains a remote controller for DSH hosts.
 
 ## Contributing
 
 - Run `make check` before submitting changes. If you touch `Server/go`, also run `go test ./...` inside `Server/go`; if you touch `discord/`, run `node --test discord/test/ discord/bot/test/`.
-- Keep `ios/` free of Tailscale and other VPN/transport frameworks; `RemoteKit` speaks plain WebSocket protocol v1.
+- Keep both mobile clients free of Tailscale and other VPN/transport frameworks; they speak plain WebSocket protocol v1.
 - Never commit credentials, `.p8` keys, pairing tokens, or `docs/evidence/` artifacts.
 - Non-trivial design, process, or testing decisions are recorded under `.agents/notes/` following [`.agents/notes/README.md`](.agents/notes/README.md).
 

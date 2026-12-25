@@ -27,6 +27,7 @@ Status: implemented
 ## Consequences
 
 - 公开 GitHub 仓从 `public-main` 的干净单根提交开始，不带本地历史 commit 记录与 `docs/evidence/`；本机 `main`、`backup/pre-opensource` 仍含历史证据与旧 token 字符串（仅本地保存，令牌可能已过期或已轮换，但不依赖这一点）。今后每次对外同步公开仓都必须更新 `public-main` 快照并只推该分支。
+- 后续发布落地（2026-12-25）：公开远端已创建为 `https://github.com/zhu1090093659/whale`（public，默认分支 `main`），本地 remote 名为 `origin`；公开同步一律执行 `git push origin public-main:main`，`public-main` 在根提交 `5d2c184` 之上以 `git commit-tree main^{tree} -p public-main` 接快照链。
 - 所有跟踪的 Markdown 文件链接现在都指向被 Git 跟踪的路径，不再出现指向本地未入库证据的链接；`make structure` 同时检查中英两份根 README。
 - 根目录物理改名为 `/Users/zcl/code/whale` 后，依赖绝对路径的 launchd 机器人和 `~/.agents` 路径引用已同步；DSH 侧与旧 cwd 绑定的历史会话目录名（`--Users-zcl-code-iphone_remote_use_dsh--`）不会自动迁移，新路径下产生的会话使用新目录，属预期行为。
 - 外部开发者用自有 Apple 账号签名时仍需按 README 替换 `dev.dsh.Whale*`、`group.dev.dsh.Whale` 与 `DEVELOPMENT_TEAM`；`project.yml` 保持官方分发配置不变。

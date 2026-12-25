@@ -345,6 +345,7 @@ type githubExchange struct {
 	ClientSecret string `json:"client_secret"`
 	Code         string `json:"code"`
 	RedirectURI  string `json:"redirect_uri"`
+	CodeVerifier string `json:"code_verifier"`
 }
 type githubGrant struct {
 	person      githubPerson

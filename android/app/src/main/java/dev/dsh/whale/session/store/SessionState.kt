@@ -1,0 +1,179 @@
+package dev.dsh.whale.session.store
+
+import dev.dsh.whale.core.LinkState
+import dev.dsh.whale.core.ProtocolV1
+import dev.dsh.whale.session.DeepLink
+import dev.dsh.whale.session.model.AgentPresetRoster
+import dev.dsh.whale.session.model.ApprovalPrompt
+import dev.dsh.whale.session.model.BinaryData
+import dev.dsh.whale.session.model.ComposerSupport
+import dev.dsh.whale.session.model.CredentialState
+import dev.dsh.whale.session.model.DraftAttachment
+import dev.dsh.whale.session.model.HistoryStatus
+import dev.dsh.whale.session.model.JobView
+import dev.dsh.whale.session.model.JobsState
+import dev.dsh.whale.session.model.ModelCatalog
+import dev.dsh.whale.session.model.OutboxEntry
+import dev.dsh.whale.session.model.PendingInbox
+import dev.dsh.whale.session.model.QuestionRequest
+import dev.dsh.whale.session.model.RemoteSession
+import dev.dsh.whale.session.model.Roster
+import dev.dsh.whale.session.model.RosterQuery
+import dev.dsh.whale.session.model.RosterSection
+import dev.dsh.whale.session.model.SessionPermissions
+import dev.dsh.whale.session.model.SessionRun
+import dev.dsh.whale.session.model.SessionStrings
+import dev.dsh.whale.session.model.SlashCommandCatalog
+import dev.dsh.whale.session.model.SubagentThread
+import dev.dsh.whale.session.model.SubagentThreads
+import dev.dsh.whale.session.model.ToolImageBook
+import dev.dsh.whale.session.model.ToolImagePresentation
+import dev.dsh.whale.session.model.ToolImageState
+import dev.dsh.whale.session.model.TopicThreadLedger
+import dev.dsh.whale.session.model.TranscriptGap
+import dev.dsh.whale.session.model.TranscriptItem
+import dev.dsh.whale.session.model.UISurface
+import dev.dsh.whale.session.model.UsageBalance
+import dev.dsh.whale.session.model.UsageContext
+import dev.dsh.whale.session.model.UsageReminderThreshold
+import dev.dsh.whale.session.model.UsageStats
+import dev.dsh.whale.session.model.UsageTotals
+import dev.dsh.whale.session.model.WorkspaceList
+
+/**
+ * Immutable snapshot of the whole session data domain for Compose.
+ * Collect with collectAsStateWithLifecycle() or derive via state.map { ... }.
+ */
+data class SessionState(
+    val link: LinkState = LinkState.Idle,
+    val paired: Boolean = false,
+    val authBroken: Boolean = false,
+    val credentialState: CredentialState = CredentialState.UNKNOWN,
+    val deviceId: String? = null,
+    val signerKind: String? = null,
+    val hostCapabilities: Set<String> = emptySet(),
+    val withdrawnCapabilities: Set<String> = emptySet(),
+    val sessions: List<RemoteSession> = emptyList(),
+    val titles: Map<String, String> = emptyMap(),
+    val rosterIsCached: Boolean = false,
+    val rosterAsked: Boolean = false,
+    val rosterLoading: Boolean = false,
+    val workspaces: WorkspaceList? = null,
+    val workspaceFailure: String? = null,
+    val agentPresets: AgentPresetRoster? = null,
+    val agentPresetFailure: String? = null,
+    val selectedSessionId: String? = null,
+    val transcript: List<TranscriptItem> = emptyList(),
+    val aligning: Boolean = false,
+    val historyStatus: HistoryStatus = HistoryStatus.LOADING,
+    val historyExplanation: String? = null,
+    val snapshotErrorCode: String? = null,
+    val transcriptGap: TranscriptGap? = null,
+    val emptyByDesign: Boolean = false,
+    val olderHistoryNote: String? = null,
+    val canLoadOlderHistory: Boolean = false,
+    val loadingOlderHistory: Boolean = false,
+    val loadingEntireHistory: Boolean = false,
+    val historyPrepend: Long = 0,
+    val historyAnchorId: String? = null,
+    val lastSnapshotAt: Long? = null,
+    val lastAlignedSeq: Long = 0,
+    val turnRunning: Boolean = false,
+    val busy: Boolean = false,
+    val queuedBehindTurn: List<TranscriptItem> = emptyList(),
+    val outbox: List<OutboxEntry> = emptyList(),
+    val errorMessage: String? = null,
+    val composerError: String? = null,
+    val permissions: SessionPermissions? = null,
+    val permissionSupport: ComposerSupport = ComposerSupport.Unknown,
+    val models: ModelCatalog? = null,
+    val modelSupport: ComposerSupport = ComposerSupport.Unknown,
+    val effortSaveSupport: ComposerSupport = ComposerSupport.Unknown,
+    val usage: UsageTotals = UsageTotals(),
+    val transcriptUsage: UsageTotals = UsageTotals(),
+    val usageContext: UsageContext? = null,
+    val usageBalance: UsageBalance? = null,
+    val usageStats: UsageStats? = null,
+    val usageDetailLoading: Boolean = false,
+    val pendingAttachments: List<DraftAttachment> = emptyList(),
+    val commands: SlashCommandCatalog? = null,
+    val commandFailure: String? = null,
+    val remoteAttachments: Map<String, BinaryData> = emptyMap(),
+    val attachmentFailures: Set<String> = emptySet(),
+    val toolImages: ToolImageState = ToolImageState(),
+    val approvals: List<ApprovalPrompt> = emptyList(),
+    val questions: List<QuestionRequest> = emptyList(),
+    val hiddenQuestionKeys: Set<String> = emptySet(),
+    val uiSurfaces: Map<String, UISurface> = emptyMap(),
+    val jobs: JobsState = JobsState(),
+    val threads: SubagentThreads = SubagentThreads(),
+    val threadNotices: Map<String, String> = emptyMap(),
+    val topicThreads: TopicThreadLedger = TopicThreadLedger(),
+    val lowBalanceThreshold: Double = UsageReminderThreshold.FALLBACK,
+    val pendingDeepLink: DeepLink? = null,
+    val focusedQuestionKey: String? = null,
+    val pendingDraft: String? = null,
+    val pendingShareDraftId: String? = null,
+) {
+    val selectedSessionID: String? get() = selectedSessionId
+    val isLive: Boolean get() = link is LinkState.Live
+    val isLiveAndPaired: Boolean get() = (link as? LinkState.Live)?.paired == true && !authBroken
+    val unpaired: Boolean get() = (link is LinkState.Live && !link.paired) || authBroken
+
+    val effectiveCapabilities: Set<String> get() = hostCapabilities - withdrawnCapabilities
+    fun hasCapability(cap: String): Boolean = cap in effectiveCapabilities
+
+    val pendingApprovalPrompts: List<ApprovalPrompt> get() = approvals
+    val approval: ApprovalPrompt? get() = selectedSessionId?.let { id -> approvals.lastOrNull { it.sessionID == id } }
+
+    fun approvalsForSession(sessionId: String): List<ApprovalPrompt> = approvals.filter { it.sessionID == sessionId }
+    fun questionsForSession(sessionId: String): List<QuestionRequest> =
+        questions.filter { it.sessionID == sessionId && it.key !in hiddenQuestionKeys }
+
+    val openSessionRow: RemoteSession? get() = sessions.firstOrNull { it.id == selectedSessionId }
+    val openSessionProvenance: String? get() = openSessionRow?.provenanceLine(titles)
+
+    val commandsAvailable: Boolean get() = hasCapability(ProtocolV1.Capability.COMMANDS)
+    val usageServiced: Boolean get() = hasCapability(ProtocolV1.Capability.USAGE)
+    val usageStatsServiced: Boolean get() = hasCapability(ProtocolV1.Capability.USAGE_STATS)
+    val servesToolImages: Boolean
+        get() = hasCapability(ProtocolV1.Capability.ATTACHMENT_PATH) && !toolImages.hostRefusedMethod
+
+    val olderHistoryFailed: Boolean get() = olderHistoryNote == SessionStrings.OLDER_HISTORY_FAILED
+    val baselineDegraded: Boolean get() = historyStatus == HistoryStatus.FAILED || historyStatus == HistoryStatus.UNAVAILABLE
+
+    val unanchoredThreads: List<SubagentThread>
+        get() {
+            val callIds = transcript.mapNotNull {
+                if (it.kind == TranscriptItem.Kind.TOOL_CALL && it.callId.isNotEmpty()) it.callId else null
+            }.toSet()
+            return threads.threads.filter { t -> t.callId == null || t.callId !in callIds }
+        }
+
+    fun attachmentBytes(attachmentId: String): ByteArray? = remoteAttachments[attachmentId]?.bytes
+
+    fun toolImagePresentation(path: String): ToolImagePresentation =
+        ToolImageBook.presentation(toolImages, path, servesToolImages)
+
+    fun sessionRun(): SessionRun = SessionRun(
+        sessions = sessions,
+        liveTurnSessionId = if (turnRunning) selectedSessionId else null,
+        subagentRunningChildIds = threads.threads
+            .filter { it.state == SubagentThread.State.RUNNING }
+            .map { it.childId }.toSet(),
+        jobs = jobs.jobs,
+    )
+
+    fun pendingInbox(): PendingInbox = PendingInbox.build(sessions, questions, approvals, titles, sessionRun())
+
+    fun rosterSections(query: RosterQuery = RosterQuery()): List<RosterSection> {
+        val mergedQuery = query.copy(
+            names = query.names.ifEmpty { titles },
+            pinned = query.pinned ?: workspaces?.pinnedSessionIDs,
+        )
+        val inbox = pendingInbox()
+        return Roster.sections(sessions, mergedQuery, run = sessionRun(), waitingSessionIds = inbox.waitingSessionIDs)
+    }
+}
+
+typealias SessionUiState = SessionState

@@ -476,6 +476,7 @@ public final class SessionStore {
     sessions = []; rosterIsCached = false
   }
   func adoptRoster(_ rows: [RemoteSession]) {
+    defer { restoreRosterThreads() }
     let wasCached = rosterIsCached
     rosterIsCached = false
     let merged = RowMerge.merge(cached: sessions, incoming: rows)
@@ -1162,6 +1163,7 @@ public final class SessionStore {
           continue
         }
         sessions = merged.rows; rosterIsCached = false
+        restoreRosterThreads()
         rosterBody?.fold(changed: answer.payload["changed"]?.arrayValue ?? [], removed: removed)
         errorMessage = nil
         persistRosterBody(token: parsed.frame.token)
@@ -1305,6 +1307,7 @@ public final class SessionStore {
       let outgoing = selectedSessionID == sessionID ? nil : captureResident()
       install(resumed.state)
       resident = outgoing; selectedSessionID = sessionID
+      restoreRosterThreads()
       turnActivity.closeTurn()
       dropTurnStall("the page was switched")
       lastCachedRowCount = -1; lastCachedSeq = -1; titleReaskedAtTurnEnd = nil
@@ -1325,6 +1328,7 @@ public final class SessionStore {
     rebaseTurnCursor()
     transcriptGap = nil
     resetThreads()
+    restoreRosterThreads()
     pruneExpiredApprovals()
     resetComposer()
     resetHistory(sessionID: sessionID)
@@ -2715,6 +2719,10 @@ public final class SessionStore {
     threads.clear()
     threadNotices = [:]
   }
+  private func restoreRosterThreads() {
+    guard let selectedSessionID else { return }
+    threads.restoreRosterChildren(sessions, parentID: selectedSessionID)
+  }
   #if DEBUG
     public func armCommandsFixtureForAutomation(
       _ transport: any SessionCommandTransport,
@@ -3096,6 +3104,8 @@ public final class SessionStore {
           return
         }
         let older = pager.accept(page)
+        threads.merge(page.threads)
+        restoreRosterThreads()
         if !older.isEmpty {
           landStreamBuffer(reason: "history")
           let anchor = transcript.first?.id
@@ -3124,18 +3134,21 @@ public final class SessionStore {
         return
       } catch {
         guard sessionID == selectedSessionID, historySessionID == sessionID else { return }
+        let code = (error as? BridgeRequestFailure)?.bridgeFailure?.code
         let unsupported = SessionHistory.isUnsupported(error)
         pager.fail(unsupported: unsupported)
         if unsupported, method == .deep {
           legacyHistorySessions.insert(sessionID)
-          log.write("WARN", "session.history.deep -> unknown-method; this host serves older history through session.history")
+          let detail = code == ProtocolV1.Code.unknownMethod ? "unknown-method" : "unavailable (\(code ?? "unknown"))"
+          log.write("WARN", "session.history.deep -> \(detail); this host serves older history through session.history")
           guard let again = pager.beginNextPage() else { return }
           cursor = again
           continue
         }
         if unsupported {
           olderHistoryNote = Self.olderHistoryUnavailableNote
-          log.write("WARN", "session.history -> unknown-method; older pages are off for this host")
+          let detail = code == ProtocolV1.Code.unknownMethod ? "unknown-method" : "unavailable (\(code ?? "unknown"))"
+          log.write("WARN", "session.history -> \(detail); older pages are off for this host")
         } else {
           olderHistoryNote = Self.olderHistoryFailedNote
           log.write("WARN", "\(method.method) failed: \(error.localizedDescription)")

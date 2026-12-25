@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="new-session" android:enabled="true" android:icon="@drawable/ic_launcher" android:shortcutShortLabel="@string/shortcut_new" android:shortcutLongLabel="@string/shortcut_new_long">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="dev.dsh.whale" android:targetClass="dev.dsh.whale.MainActivity" android:data="whale://new" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut android:shortcutId="running-sessions" android:enabled="true" android:icon="@drawable/ic_launcher" android:shortcutShortLabel="@string/shortcut_running" android:shortcutLongLabel="@string/shortcut_running_long">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="dev.dsh.whale" android:targetClass="dev.dsh.whale.MainActivity" android:data="whale://running" />
+    </shortcut>
+</shortcuts>

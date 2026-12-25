@@ -1,0 +1,573 @@
+package dev.dsh.whale.account
+
+import kotlinx.coroutines.CancellationException
+import java.net.URI
+import java.util.Locale
+import kotlin.random.Random
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import dev.dsh.whale.core.BridgeClient
+import dev.dsh.whale.core.EventLog
+import dev.dsh.whale.core.WireJson
+import dev.dsh.whale.core.arrayOrNull
+import dev.dsh.whale.core.long
+import dev.dsh.whale.core.obj
+import dev.dsh.whale.core.string
+import dev.dsh.whale.security.CredentialStore
+import dev.dsh.whale.security.DeviceCredential
+import dev.dsh.whale.security.DeviceIdentity
+
+data class PairedHost(
+    val id: String,
+    val alias: String,
+    val origin: String,
+    val relayOrigin: String? = null,
+    val deviceId: String,
+    val pairedAtEpochSeconds: Long,
+    val lastUsedAtEpochSeconds: Long,
+    val lastSessionId: String? = null,
+    val vaultHostId: String = "",
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("id", id)
+        put("alias", alias)
+        put("origin", origin)
+        relayOrigin?.let { put("relayOrigin", it) }
+        put("deviceId", deviceId)
+        put("pairedAt", pairedAtEpochSeconds)
+        put("lastUsedAt", lastUsedAtEpochSeconds)
+        lastSessionId?.let { put("lastSessionId", it) }
+        put("vaultHostId", vaultHostId)
+    }
+
+    companion object {
+        fun mintId(): String = String.format(Locale.US, "h-%08x", Random.nextInt())
+        fun mintVaultHostId(): String = String.format(Locale.US, "vh-%08x", Random.nextInt())
+
+        fun defaultAlias(origin: String): String {
+            val trimmed = origin.trim()
+            val host = runCatching { URI(trimmed).host }.getOrNull()
+            return when {
+                !host.isNullOrEmpty() -> host
+                trimmed.isEmpty() -> "Host"
+                else -> trimmed
+            }
+        }
+
+        fun fromJson(obj: JsonObject): PairedHost = PairedHost(
+            id = obj.string("id") ?: "",
+            alias = obj.string("alias") ?: "",
+            origin = obj.string("origin") ?: "",
+            relayOrigin = obj.string("relayOrigin"),
+            deviceId = obj.string("deviceId") ?: "",
+            pairedAtEpochSeconds = obj.long("pairedAt") ?: 0L,
+            lastUsedAtEpochSeconds = obj.long("lastUsedAt") ?: 0L,
+            lastSessionId = obj.string("lastSessionId"),
+            vaultHostId = obj.string("vaultHostId") ?: "",
+        )
+    }
+}
+
+object HostQuota {
+    fun limit(tier: AccountTier): Int? = when (tier) {
+        AccountTier.FREE -> 1
+        AccountTier.PLUS, AccountTier.PRO -> null
+    }
+
+    fun canAdd(hostCount: Int, tier: AccountTier): Boolean {
+        val cap = limit(tier) ?: return true
+        return hostCount < cap
+    }
+}
+
+class HostQuotaException(val limit: Int) : Exception(AccountStrings.ERROR_HOST_QUOTA) {
+    val stringKey: String = AccountStrings.KEY_HOST_QUOTA
+    val userMessage: String
+        get() = if (limit == 1) AccountStrings.ERROR_HOST_QUOTA
+        else "This plan keeps " + limit + " hosts. Subscribe to add another Mac to this phone."
+}
+
+sealed class HostLedgerException(val userMessage: String) : Exception(userMessage) {
+    data object EmptyToken : HostLedgerException("This pairing came back without a token.")
+    data object EmptyId : HostLedgerException("This host has no local id to keep its credential under.")
+    data class UnknownHost(val hostId: String) : HostLedgerException("That host is no longer saved on this phone.")
+}
+
+/**
+ * Local multi-host metadata ledger. Bearer tokens and device credentials live ONLY in [secrets]
+ * (Keystore-encrypted), never inside the SharedPreferences metadata JSON.
+ */
+class HostLedger(
+    private val prefs: KeyValuePrefs,
+    private val secrets: HostSecretVault,
+    private val origins: PairingOriginStore,
+    private val nowEpochSeconds: () -> Long = { System.currentTimeMillis() / 1000L },
+) {
+    val hosts: List<PairedHost> get() = synchronized(this) { ordered(stored()) }
+
+    val activeId: String?
+        get() = synchronized(this) {
+            val id = prefs.getString(ACTIVE_ID_KEY)?.takeIf { it.isNotEmpty() } ?: return null
+            if (stored().any { it.id == id }) id else null
+        }
+
+    val active: PairedHost? get() = activeId?.let { id -> host(id) }
+
+    fun host(id: String): PairedHost? = synchronized(this) { stored().firstOrNull { it.id == id } }
+
+    fun token(id: String): String? = secrets.loadString(tokenAccount(id))
+
+    /** Adds or updates a host and makes it active. Tier quota is checked by callers before pairing, per §5. */
+    @Synchronized
+    fun add(host: PairedHost, token: String) {
+        val bearer = token.trim()
+        if (bearer.isEmpty()) throw HostLedgerException.EmptyToken
+        val id = host.id.trim()
+        if (id.isEmpty()) throw HostLedgerException.EmptyId
+        val rows = stored()
+        val wanted = host.alias.trim().ifEmpty { PairedHost.defaultAlias(host.origin) }
+        val record = host.copy(id = id, alias = uniqueAlias(wanted, rows, excluding = id))
+        secrets.storeString(bearer, tokenAccount(id))
+        if (record.deviceId.isNotEmpty()) {
+            secrets.storeString(record.deviceId, deviceIdAccount(id))
+        } else {
+            secrets.removeString(deviceIdAccount(id))
+        }
+        val next = rows.toMutableList()
+        val index = next.indexOfFirst { it.id == id }
+        if (index >= 0) next[index] = record else next.add(record)
+        persist(next)
+        makeActive(id, record.origin)
+    }
+
+    @Synchronized
+    fun checkCanAddNewHost(tier: AccountTier) {
+        val cap = HostQuota.limit(tier)
+        if (cap != null && stored().size >= cap) throw HostQuotaException(cap)
+    }
+
+    @Synchronized
+    fun setActive(id: String) {
+        val rows = stored()
+        val index = rows.indexOfFirst { it.id == id }
+        if (index < 0) throw HostLedgerException.UnknownHost(id)
+        val updated = rows[index].copy(lastUsedAtEpochSeconds = nowEpochSeconds())
+        rows[index] = updated
+        persist(rows)
+        makeActive(id, updated.origin)
+    }
+
+    @Synchronized
+    fun rename(id: String, alias: String) {
+        val wanted = alias.trim()
+        if (wanted.isEmpty()) return
+        val rows = stored()
+        val index = rows.indexOfFirst { it.id == id }
+        if (index < 0) return
+        rows[index] = rows[index].copy(alias = uniqueAlias(wanted, rows, excluding = id))
+        persist(rows)
+    }
+
+    @Synchronized
+    fun forget(id: String) {
+        val rows = stored()
+        val index = rows.indexOfFirst { it.id == id }
+        if (index < 0) return
+        secrets.removeString(tokenAccount(id))
+        secrets.removeString(deviceIdAccount(id))
+        val wasActive = activeId == id
+        val remaining = rows.filterIndexed { i, _ -> i != index }
+        persist(remaining)
+        if (wasActive) {
+            val next = ordered(remaining).firstOrNull()
+            if (next != null) makeActive(next.id, next.origin) else prefs.remove(ACTIVE_ID_KEY)
+        }
+    }
+
+    @Synchronized
+    fun recordLanding(sessionId: String?, hostId: String) {
+        val rows = stored()
+        val index = rows.indexOfFirst { it.id == hostId }
+        if (index < 0) return
+        val landing = sessionId?.takeIf { it.isNotEmpty() }
+        if (rows[index].lastSessionId == landing) return
+        rows[index] = rows[index].copy(lastSessionId = landing)
+        persist(rows)
+    }
+
+    /**
+     * Cloud vault adoption rule (§6): match by vaultHostId, never overwrite existing local hosts,
+     * keep current active host unchanged unless local ledger was completely empty.
+     */
+    @Synchronized
+    fun adoptMissing(entries: List<PairingEntry>): Int {
+        val before = stored()
+        val wasEmpty = before.isEmpty()
+        val previousActiveId = activeId
+        val previousActiveOrigin = active?.origin
+        val missing = VaultAdoption.missing(entries, before)
+        var firstAddedId: String? = null
+        var added = 0
+        for (entry in missing) {
+            val local = PairedHost(
+                id = PairedHost.mintId(),
+                alias = entry.alias?.trim()?.takeIf { it.isNotEmpty() } ?: PairedHost.defaultAlias(entry.origin),
+                origin = entry.origin,
+                relayOrigin = entry.relayOrigin,
+                deviceId = entry.deviceId,
+                pairedAtEpochSeconds = entry.savedAtEpochSeconds,
+                lastUsedAtEpochSeconds = entry.savedAtEpochSeconds,
+                vaultHostId = entry.hostId,
+            )
+            val trimmedToken = entry.token.trim()
+            if (trimmedToken.isEmpty()) continue
+            add(local, trimmedToken)
+            val addedId = hosts.firstOrNull { it.vaultHostId == entry.hostId }?.id
+            if (firstAddedId == null) firstAddedId = addedId
+            added += 1
+        }
+        if (!wasEmpty && previousActiveId != null) {
+            val prev = stored().firstOrNull { it.id == previousActiveId }
+            if (prev != null) makeActive(prev.id, previousActiveOrigin ?: prev.origin)
+        } else if (wasEmpty) {
+            firstAddedId?.let { firstId ->
+                val first = stored().firstOrNull { it.id == firstId }
+                if (first != null) makeActive(first.id, first.origin)
+            }
+        }
+        return added
+    }
+
+    private fun stored(): List<PairedHost> {
+        val raw = prefs.getString(HOSTS_KEY) ?: return emptyList()
+        return try {
+            val arr = WireJson.parseToJsonElement(raw).arrayOrNull ?: return emptyList()
+            arr.mapNotNull { (it as? JsonObject)?.let(PairedHost::fromJson)?.takeIf { h -> h.id.isNotEmpty() } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun persist(rows: List<PairedHost>) {
+        prefs.putString(HOSTS_KEY, JsonArray(rows.map { it.toJson() }).toString())
+    }
+
+    private fun makeActive(id: String, origin: String) {
+        prefs.putString(ACTIVE_ID_KEY, id)
+        origins.storeOrigin(origin)
+    }
+
+    private fun tokenAccount(id: String): String = "device-token." + id
+    private fun deviceIdAccount(id: String): String = "device-id." + id
+
+    companion object {
+        const val HOSTS_KEY = "WhalePairedHosts"
+        const val ACTIVE_ID_KEY = "WhaleActiveHostID"
+
+        fun ordered(rows: List<PairedHost>): List<PairedHost> = rows.sortedWith(
+            compareByDescending<PairedHost> { it.lastUsedAtEpochSeconds }.thenBy { it.id },
+        )
+
+        fun uniqueAlias(wanted: String, rows: List<PairedHost>, excluding: String): String {
+            val taken = rows.filter { it.id != excluding }.map { it.alias }.toSet()
+            if (wanted !in taken) return wanted
+            var index = 2
+            while ((wanted + " " + index) in taken) index += 1
+            return wanted + " " + index
+        }
+    }
+}
+
+/**
+ * Mirrors the active ledger host into security/CredentialStore used by CoreContainer's BridgeClient.
+ * Production callers should inject their shared DeviceIdentity's kind, e.g. { identity.kind.wireName }.
+ * The default provider queries real DeviceIdentity.kind (never a hardcoded guess) and is kept for
+ * test/standalone compatibility.
+ */
+class BridgeCredentialBinder(
+    private val credentials: CredentialStore,
+    private val signerKindProvider: () -> String = { DeviceIdentity().kind.wireName },
+) {
+    /** Returns the normalized active origin to assign to CoreContainer.origin, or null when nothing is active. */
+    fun apply(ledger: HostLedger): String? {
+        val active = ledger.active
+        val token = active?.let { ledger.token(it.id) }
+        if (active == null || token.isNullOrEmpty()) {
+            credentials.clear()
+            return null
+        }
+        val normalizedOrigin = BridgeClient.normalizeOrigin(active.origin)
+        val signer = signerKindProvider().ifBlank { DeviceIdentity().kind.wireName }
+        credentials.save(
+            DeviceCredential(
+                deviceToken = token,
+                deviceId = active.deviceId.ifEmpty { "unknown" },
+                signerKind = signer,
+                origin = normalizedOrigin,
+            ),
+        )
+        return normalizedOrigin
+    }
+}
+
+object HostMatch {
+    fun dialable(text: String?): String? {
+        val trimmed = text?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching { BridgeClient.normalizeOrigin(trimmed) }.getOrNull()
+    }
+
+    fun namesSameHost(one: String, other: String): Boolean {
+        val a = dialable(one) ?: return false
+        val b = dialable(other) ?: return false
+        if (a == b) return true
+        return RelayAnnouncement.namesSameHost(a, b) &&
+            RelayAnnouncement.hostIdIn(a) != null &&
+            RelayAnnouncement.hostIdIn(a) == RelayAnnouncement.hostIdIn(b)
+    }
+
+    fun sameHost(host: PairedHost, address: String?, relay: String?, deviceId: String?): Boolean {
+        if (!deviceId.isNullOrEmpty() && deviceId != "unknown" && deviceId == host.deviceId) return true
+        val heldRelay = dialable(host.relayOrigin)
+        val candidateRelay = dialable(relay)
+        if (heldRelay != null && candidateRelay != null && namesSameHost(heldRelay, candidateRelay)) return true
+        val stored = dialable(host.origin) ?: return false
+        val candidate = dialable(address) ?: return false
+        return namesSameHost(stored, candidate)
+    }
+}
+
+enum class BridgeAddressRole { RELAY, LAN }
+
+data class RelayAnnouncement(val origin: String) {
+    val secondary: String? get() = alternate(origin)
+
+    companion object {
+        val SUFFIXES = listOf(".relay.chatwithai.icu", ".dsh-market.com")
+
+        fun hostIdIn(origin: String): String? {
+            val trimmed = origin.trim()
+            val uri = runCatching {
+                URI(if ("://" in trimmed) trimmed else "wss://" + trimmed)
+            }.getOrNull() ?: return null
+            val host = uri.host?.lowercase() ?: return null
+            val suffix = SUFFIXES.firstOrNull { host.endsWith(it) } ?: return null
+            val id = host.dropLast(suffix.length)
+            return if (isHostId(id)) id else null
+        }
+
+        fun isHostId(text: String): Boolean =
+            text.length == 16 && text.all { it in 'a'..'z' || it in '0'..'9' }
+
+        fun namesSameHost(one: String, other: String): Boolean {
+            val left = hostIdIn(one)
+            val right = hostIdIn(other)
+            if (left == null || right == null) return true
+            return left == right
+        }
+
+        fun alternate(origin: String): String? {
+            val trimmed = origin.trim()
+            val uri = runCatching { URI(if ("://" in trimmed) trimmed else "wss://" + trimmed) }.getOrNull() ?: return null
+            val host = uri.host?.lowercase() ?: return null
+            val index = SUFFIXES.indexOfFirst { host.endsWith(it) }
+            if (index < 0) return null
+            val id = hostIdIn(trimmed) ?: return null
+            val scheme = uri.scheme?.lowercase() ?: "wss"
+            val port = uri.port
+            return buildString {
+                append(scheme).append("://").append(id).append(SUFFIXES[(index + 1) % SUFFIXES.size])
+                if (port != -1) append(':').append(port)
+            }
+        }
+
+        fun permits(signedIn: Boolean, tier: AccountTier?): Boolean =
+            signedIn && tier != null && tier >= AccountTier.PLUS
+
+        fun fromHelloPayload(hello: JsonObject): RelayAnnouncement? {
+            val raw = hello.obj("relay")?.string("origin")?.trim()
+            return if (!raw.isNullOrEmpty()) RelayAnnouncement(raw) else null
+        }
+    }
+}
+
+class OriginFailover(
+    relay: String,
+    secondaryRelay: String? = null,
+    lan: String? = null,
+) {
+    val relay: String = relay
+    val secondaryRelay: String? = secondaryRelay?.takeIf { it != relay }
+    val lan: String? = lan?.takeIf { it != relay && it != this.secondaryRelay }
+
+    val hasLAN: Boolean get() = lan != null
+    val relayCandidates: List<String> get() = listOf(relay) + listOfNotNull(secondaryRelay)
+
+    fun originFor(role: BridgeAddressRole): String? = when (role) {
+        BridgeAddressRole.RELAY -> relay
+        BridgeAddressRole.LAN -> lan
+    }
+
+    fun following(announcement: RelayAnnouncement): OriginFailover {
+        val baseId = RelayAnnouncement.hostIdIn(relay)
+        val announcedId = RelayAnnouncement.hostIdIn(announcement.origin)
+        if (baseId == null || announcedId == null || baseId != announcedId) return this
+        return OriginFailover(announcement.origin, announcement.secondary, lan)
+    }
+
+    override fun equals(other: Any?): Boolean = other is OriginFailover &&
+        relay == other.relay && secondaryRelay == other.secondaryRelay && lan == other.lan
+
+    override fun hashCode(): Int = ((relay.hashCode() * 31) + (secondaryRelay?.hashCode() ?: 0)) * 31 + (lan?.hashCode() ?: 0)
+
+    override fun toString(): String = "OriginFailover(relay=" + relay + ", secondary=" + secondaryRelay + ", lan=" + lan + ")"
+
+    companion object {
+        fun standard(stored: String, relay: String?, launched: String? = null): OriginFailover {
+            if (launched != null) return OriginFailover(launched)
+            if (relay == null) return OriginFailover(stored)
+            if (stored == relay) return OriginFailover(relay)
+            if (!RelayAnnouncement.namesSameHost(stored, relay)) return OriginFailover(stored)
+            return OriginFailover(relay = relay, lan = stored)
+        }
+    }
+}
+
+enum class LinkFailureKind(val isAddressFault: Boolean) {
+    DNS(true),
+    UNREACHABLE(true),
+    ROUTE_MISSING(true),
+    UPGRADE_REJECTED(true),
+    TLS(true),
+    UNAUTHORIZED(false),
+    REFUSED(false),
+    UNKNOWN(false),
+}
+
+class FailoverWalk(val failover: OriginFailover) {
+    enum class Step {
+        SWITCHED, NEW_EPOCH, HELD
+    }
+
+    data class StepResult(val step: Step, val role: BridgeAddressRole, val origin: String?)
+
+    var role: BridgeAddressRole = BridgeAddressRole.RELAY
+        private set
+    private var relayIndex: Int = 0
+
+    val isAtEpochStart: Boolean get() = role == BridgeAddressRole.RELAY && relayIndex == 0
+
+    val origin: String?
+        get() = when (role) {
+            BridgeAddressRole.RELAY -> {
+                val candidates = failover.relayCandidates
+                candidates[relayIndex.coerceIn(0, candidates.lastIndex)]
+            }
+            BridgeAddressRole.LAN -> failover.lan
+        }
+
+    fun fail(failure: LinkFailureKind): Boolean {
+        if (!failure.isAddressFault || role != BridgeAddressRole.RELAY) return false
+        if (relayIndex + 1 < failover.relayCandidates.size) {
+            relayIndex += 1
+            return true
+        }
+        if (failover.lan == null) return false
+        role = BridgeAddressRole.LAN
+        return true
+    }
+
+    fun beginEpoch() {
+        role = BridgeAddressRole.RELAY
+        relayIndex = 0
+    }
+
+    fun step(after: LinkFailureKind): StepResult {
+        val cur = origin
+        if (fail(after)) return StepResult(Step.SWITCHED, role, origin)
+        if (!after.isAddressFault) return StepResult(Step.HELD, role, cur)
+        beginEpoch()
+        return StepResult(Step.NEW_EPOCH, role, origin)
+    }
+}
+
+object OriginLedger {
+    const val RELAY_KEY = "WhaleRelayOrigin"
+    const val EFFECTIVE_KEY = "WhaleEffectiveOrigin"
+    const val ANNOUNCEMENT_KEY = "WhaleRelayAnnouncement"
+
+    fun relay(prefs: KeyValuePrefs): String? = prefs.getString(RELAY_KEY)
+    fun setRelay(url: String?, prefs: KeyValuePrefs) {
+        if (url != null) prefs.putString(RELAY_KEY, url) else prefs.remove(RELAY_KEY)
+    }
+
+    fun announcement(prefs: KeyValuePrefs): RelayAnnouncement? =
+        prefs.getString(ANNOUNCEMENT_KEY)?.takeIf { it.isNotBlank() }?.let(::RelayAnnouncement)
+
+    fun setAnnouncement(announcement: RelayAnnouncement?, prefs: KeyValuePrefs) {
+        if (announcement != null) prefs.putString(ANNOUNCEMENT_KEY, announcement.origin)
+        else prefs.remove(ANNOUNCEMENT_KEY)
+    }
+
+    fun effective(prefs: KeyValuePrefs): String? = prefs.getString(EFFECTIVE_KEY)
+    fun noteLive(origin: String, prefs: KeyValuePrefs) = prefs.putString(EFFECTIVE_KEY, origin)
+}
+
+data class RelayRelaunchSwitch(
+    val reason: Reason,
+) {
+    enum class Verdict { SWITCH_NOW, WAIT, NEVER }
+
+    enum class Reason(val wire: String) {
+        COLD_WINDOW("cold-window"),
+        LAUNCHED_ORIGIN("launched-origin"),
+        ALREADY_SWITCHED("already-switched"),
+        TIER("tier"),
+        NO_ANNOUNCEMENT("no-announcement"),
+        ALREADY_ON_IT("already-on-it"),
+        PROMPT_SENT("prompt-sent"),
+        NOT_LIVE_YET("not-live-yet"),
+        WINDOW_CLOSED("window-closed"),
+    }
+
+    val verdict: Verdict
+        get() = when (reason) {
+            Reason.NOT_LIVE_YET -> Verdict.WAIT
+            Reason.COLD_WINDOW -> Verdict.SWITCH_NOW
+            else -> Verdict.NEVER
+        }
+
+    companion object {
+        const val COLD_WINDOW_MS = 8_000L
+
+        fun evaluate(
+            signedIn: Boolean,
+            tier: AccountTier?,
+            announcementOrigin: String?,
+            dialledOrigin: String,
+            launchedOrigin: String?,
+            liveAtEpochMs: Long?,
+            wrotePrompt: Boolean,
+            alreadySwitched: Boolean,
+            nowEpochMs: Long,
+        ): RelayRelaunchSwitch {
+            val reason = when {
+                launchedOrigin != null -> Reason.LAUNCHED_ORIGIN
+                alreadySwitched -> Reason.ALREADY_SWITCHED
+                !RelayAnnouncement.permits(signedIn, tier) -> Reason.TIER
+                announcementOrigin == null -> Reason.NO_ANNOUNCEMENT
+                announcementOrigin == dialledOrigin -> Reason.ALREADY_ON_IT
+                wrotePrompt -> Reason.PROMPT_SENT
+                liveAtEpochMs != null -> {
+                    val age = nowEpochMs - liveAtEpochMs
+                    if (age in 0..COLD_WINDOW_MS) Reason.COLD_WINDOW else Reason.WINDOW_CLOSED
+                }
+                else -> Reason.NOT_LIVE_YET
+            }
+            return RelayRelaunchSwitch(reason)
+        }
+    }
+}
