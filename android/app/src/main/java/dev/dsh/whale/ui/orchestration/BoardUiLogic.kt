@@ -1,5 +1,6 @@
 package dev.dsh.whale.ui.orchestration
 
+import dev.dsh.whale.orchestration.BoardColumn
 import dev.dsh.whale.orchestration.BoardCronExpression
 import dev.dsh.whale.orchestration.BoardModelOption
 import dev.dsh.whale.orchestration.BoardSchedule
@@ -156,12 +157,6 @@ internal fun formatBoardStamp(millis: Long?): String? {
 internal fun formatBoardClock(hour: Int, minute: Int): String =
     String.format(Locale.ROOT, "%02d:%02d", hour, minute)
 
-internal fun relativeBoardTime(millis: Long?, nowMillis: Long = System.currentTimeMillis()): String? {
-    if (millis == null || millis <= 0L) return null
-    val secondsFromNow = (millis - nowMillis) / 1000L
-    return OrchestrationText.relativeFromNow(secondsFromNow)
-}
-
 internal enum class ScheduleStateKind { ENDED, EXHAUSTED, OFF, ON }
 
 internal fun scheduleStateKind(schedule: BoardSchedule): ScheduleStateKind = when {
@@ -186,3 +181,8 @@ internal fun scheduleBudgetText(schedule: BoardSchedule): String {
         OrchestrationText.scheduleRunBudget(schedule.runCount, budget)
     }
 }
+
+/** Where the board opens: on work in flight, then on work to pick up, never on an empty first column. */
+internal fun landingColumn(counts: Map<BoardColumn, Int>): BoardColumn =
+    listOf(BoardColumn.RUNNING, BoardColumn.TODO, BoardColumn.FAILED, BoardColumn.BACKLOG, BoardColumn.DONE)
+        .firstOrNull { (counts[it] ?: 0) > 0 } ?: BoardColumn.TODO

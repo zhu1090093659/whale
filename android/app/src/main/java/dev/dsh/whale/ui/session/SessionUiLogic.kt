@@ -25,8 +25,8 @@ import dev.dsh.whale.session.model.RosterSectionHeader
 import dev.dsh.whale.session.model.SessionStrings
 import dev.dsh.whale.session.model.SlashCommandCatalog
 import dev.dsh.whale.session.model.SlashCommandItem
-import dev.dsh.whale.session.model.SubagentThread
 import dev.dsh.whale.session.model.StepTiming
+import dev.dsh.whale.session.model.SubagentThread
 import dev.dsh.whale.session.model.TokenUsage
 import dev.dsh.whale.session.model.TopicThreadAnchors
 import dev.dsh.whale.session.model.TopicThreadPlacement
@@ -547,6 +547,21 @@ fun runEdges(entries: List<TimelineItem>): List<RunEdge?> {
         val closes = index == entries.lastIndex || !process[index + 1] || (entries[index] as? TimelineItem.Row)?.thread != null
         RunEdge.entries.first { it.opens == opens && it.closes == closes }
     }
+}
+
+/** The last reply of each turn. Only these keep their action row in view; every other message reveals it on a tap. */
+fun replyEnds(entries: List<TimelineItem>): Set<String> {
+    val out = HashSet<String>()
+    var open = true
+    for (entry in entries.asReversed()) {
+        val item = (entry as? TimelineItem.Row)?.item ?: continue
+        if (item.kind == TranscriptItem.Kind.USER && item.author == TranscriptItem.Author.PERSON) open = true
+        else if (item.kind == TranscriptItem.Kind.ASSISTANT && open) {
+            out += entry.key
+            open = false
+        }
+    }
+    return out
 }
 
 data class TurnAnchor(val ordinal: Int, val rowIndex: Int, val rowId: String)

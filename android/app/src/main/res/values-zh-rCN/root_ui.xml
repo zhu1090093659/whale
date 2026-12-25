@@ -1,12 +1,25 @@
 <resources>
     <string name="tab_sessions">会话</string>
     <string name="tab_tasks">任务</string>
-    <string name="tab_squads">小队</string>
+    <string name="tab_squads">智能体</string>
     <string name="tab_team">团队</string>
     <string name="tab_settings">设置</string>
-    <string name="settings_connection">连接</string>
-    <string name="settings_account">账号</string>
-    <string name="settings_hosts">宿主</string>
-    <string name="paired_hosts">已配对宿主</string>
     <string name="no_paired_hosts">请先为这台手机配对宿主。</string>
+    <string name="settings_title">设置</string>
+    <string name="settings_group_host">宿主</string>
+    <string name="settings_group_account">账号</string>
+    <string name="settings_group_about">关于</string>
+    <string name="settings_pair_new">配对新宿主</string>
+    <string name="settings_sign_in_title">登录 Whale</string>
+    <string name="settings_sign_in_detail">在多台手机间同步方案和已配对宿主</string>
+    <string name="settings_version">版本</string>
+    <string name="settings_plan">订阅方案</string>
+    <string name="settings_vault">配对保险库</string>
+    <string name="settings_servers">服务器地址</string>
+    <string name="settings_back">返回设置</string>
+    <string name="settings_active_host">使用中</string>
+    <string name="settings_switch_host_hint">点按宿主即可切换，各宿主的会话相互独立。</string>
+    <string name="settings_not_configured">未配置</string>
+    <string name="settings_connection_and_pairing">连接与配对</string>
+    <string name="settings_open_source">隐私政策</string>
 </resources>

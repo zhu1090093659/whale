@@ -3,7 +3,6 @@
 package dev.dsh.whale.ui.orchestration
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,29 +18,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,69 +32,50 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.orchestration.BoardColumn
 import dev.dsh.whale.orchestration.SquadRunStatus
 import dev.dsh.whale.ui.components.EmptyState
+import dev.dsh.whale.ui.components.NoticeBanner
+import dev.dsh.whale.ui.components.NoticeTone
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.StatusPill
-
-internal val WhaleTealLight = Color(0xFF0B7A75)
-internal val WhaleTealDark = Color(0xFF4DB6AC)
-internal val WhaleGreenLight = Color(0xFF1E7E44)
-internal val WhaleGreenDark = Color(0xFF66D18A)
-internal val WhaleAmberLight = Color(0xFFB26A00)
-internal val WhaleAmberDark = Color(0xFFFFB74D)
-
-@Composable
-internal fun okColor(): Color = if (isSystemInDarkTheme()) WhaleGreenDark else WhaleGreenLight
-
-@Composable
-internal fun runningColor(): Color = if (isSystemInDarkTheme()) WhaleTealDark else WhaleTealLight
-
-@Composable
-internal fun warningColor(): Color = if (isSystemInDarkTheme()) WhaleAmberDark else WhaleAmberLight
-
-@Composable
-internal fun brandAccentColor(): Color = if (isSystemInDarkTheme()) Color(0xFF9BB7FF) else Color(0xFF4176E6)
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSheet
+import dev.dsh.whale.ui.components.WhaleTopBar
+import dev.dsh.whale.ui.theme.WhaleTheme
 
 @Composable
 internal fun columnAccentColor(column: BoardColumn?): Color = when (column) {
     BoardColumn.BACKLOG -> MaterialTheme.colorScheme.onSurfaceVariant
-    BoardColumn.TODO -> brandAccentColor()
-    BoardColumn.RUNNING -> runningColor()
-    BoardColumn.DONE -> okColor()
+    BoardColumn.TODO -> WhaleTheme.colors.accent
+    BoardColumn.RUNNING -> WhaleTheme.colors.running
+    BoardColumn.DONE -> WhaleTheme.colors.success
     BoardColumn.FAILED -> MaterialTheme.colorScheme.error
     null -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 @Composable
 internal fun squadStatusColor(status: SquadRunStatus): Color = when (status) {
-    SquadRunStatus.Running -> runningColor()
-    SquadRunStatus.Settled -> okColor()
+    SquadRunStatus.Running -> WhaleTheme.colors.running
+    SquadRunStatus.Settled -> WhaleTheme.colors.textMuted
     SquadRunStatus.Failed -> MaterialTheme.colorScheme.error
-    is SquadRunStatus.Other -> warningColor()
+    is SquadRunStatus.Other -> WhaleTheme.colors.warning
 }
 
 @Composable
 internal fun executionResultColor(isOpen: Boolean, result: String?): Color = when {
-    isOpen -> runningColor()
+    isOpen -> WhaleTheme.colors.running
     result.equals("failed", ignoreCase = true) || result.equals("error", ignoreCase = true) -> MaterialTheme.colorScheme.error
-    result.equals("succeeded", ignoreCase = true) || result.equals("done", ignoreCase = true) -> okColor()
-    result.equals("cancelled", ignoreCase = true) || result.equals("canceled", ignoreCase = true) -> warningColor()
+    result.equals("succeeded", ignoreCase = true) || result.equals("done", ignoreCase = true) -> WhaleTheme.colors.success
+    result.equals("cancelled", ignoreCase = true) || result.equals("canceled", ignoreCase = true) -> WhaleTheme.colors.warning
     else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 @Composable
-internal fun VerticalRule(modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .width(1.dp)
-            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-    )
-}
+internal fun VerticalRule(modifier: Modifier = Modifier) = Box(modifier.width(0.75.dp).background(WhaleTheme.colors.hairline))
 
 @Composable
 internal fun HostErrorBanner(
@@ -120,85 +84,20 @@ internal fun HostErrorBanner(
     hostCode: String? = null,
     onDismiss: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (hostCode.isNullOrBlank()) stringResource(R.string.orch_host_message) else stringResource(R.string.orch_host_message_with_code, hostCode),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.weight(1f),
-                )
-                if (onDismiss != null) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.orch_dismiss_message),
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                    }
-                }
-            }
-            SelectionContainer {
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                )
-            }
-            if (onRetry != null) {
-                TextButton(onClick = onRetry) {
-                    Text(stringResource(R.string.orch_try_again), color = MaterialTheme.colorScheme.onErrorContainer)
-                }
-            }
-        }
-    }
-}
+) = NoticeBanner(
+    text = text,
+    modifier = modifier,
+    tone = NoticeTone.Error,
+    title = hostCode?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.orch_host_message_with_code, it) },
+    actionLabel = stringResource(R.string.orch_try_again),
+    onAction = onRetry,
+    dismissDescription = stringResource(R.string.orch_dismiss_message),
+    onDismiss = onDismiss,
+)
 
 @Composable
-internal fun NoticeCard(
-    text: String,
-    modifier: Modifier = Modifier,
-    onDismiss: (() -> Unit)? = null,
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            if (onDismiss != null) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.orch_dismiss_note))
-                }
-            }
-        }
-    }
-}
+internal fun NoticeCard(text: String, modifier: Modifier = Modifier, onDismiss: (() -> Unit)? = null) =
+    NoticeBanner(text = text, modifier = modifier, dismissDescription = stringResource(R.string.orch_dismiss_note), onDismiss = onDismiss)
 
 @Composable
 internal fun BusyLabel(text: String, modifier: Modifier = Modifier) {
@@ -244,98 +143,10 @@ internal fun KeyValueRow(
 }
 
 @Composable
-internal fun MetaBadge(
-    text: String,
-    modifier: Modifier = Modifier,
-    emphasized: Boolean = false,
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(7.dp),
-        color = if (emphasized) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
-        },
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (emphasized) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
-    }
-}
-
-@Composable
-internal fun SectionHeaderRow(
-    title: String,
-    modifier: Modifier = Modifier,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
-        if (trailing != null) trailing()
-    }
-}
-
-@Composable
-internal fun AppSwitchRow(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    subtitle: String? = null,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onCheckedChange,
-            )
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = null,
-            enabled = enabled,
-        )
+internal fun SectionHeaderRow(title: String, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) {
+    Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(text = title, style = MaterialTheme.typography.titleSmall, color = WhaleTheme.colors.text, modifier = Modifier.weight(1f))
+        trailing?.invoke()
     }
 }
 
@@ -346,30 +157,14 @@ internal fun DetailTopBar(
     modifier: Modifier = Modifier,
     closeShowsBackArrow: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
-) {
-    Row(
-        modifier = modifier.fillMaxWidth().height(56.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onClose != null) {
-            IconButton(onClick = onClose) {
-                Icon(
-                    imageVector = if (closeShowsBackArrow) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Close,
-                    contentDescription = if (closeShowsBackArrow) stringResource(R.string.orch_back) else stringResource(R.string.orch_close_details),
-                )
-            }
-        }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-        )
-        actions()
-    }
-}
+) = WhaleTopBar(
+    title = title,
+    modifier = modifier,
+    onBack = onClose,
+    backIcon = if (closeShowsBackArrow) WhaleIcons.Back else WhaleIcons.Close,
+    backDescription = stringResource(if (closeShowsBackArrow) R.string.orch_back else R.string.orch_close_details),
+    actions = actions,
+)
 
 internal data class UiPickerOption(
     val id: String,
@@ -398,11 +193,9 @@ internal fun OptionPickerSheet(
     reloading: Boolean = false,
     dismissOnPick: Boolean = true,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val hasOptions = groups.any { it.options.isNotEmpty() }
-    ModalBottomSheet(
+    WhaleSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         modifier = modifier,
     ) {
         Column(
@@ -420,7 +213,7 @@ internal fun OptionPickerSheet(
                 trailing = {
                     if (onReload != null) {
                         IconButton(onClick = onReload, enabled = !reloading) {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.orch_reload_options))
+                            Icon(WhaleIcons.Refresh, contentDescription = stringResource(R.string.orch_reload_options))
                         }
                     }
                 },
@@ -436,7 +229,7 @@ internal fun OptionPickerSheet(
                     modifier = Modifier.padding(vertical = 12.dp),
                 )
                 if (onReload != null) {
-                    OutlinedButton(onClick = onReload, enabled = !reloading) {
+                    SecondaryButton(onClick = onReload, enabled = !reloading) {
                         Text(stringResource(R.string.orch_read_options))
                     }
                 }
@@ -492,7 +285,7 @@ internal fun OptionPickerSheet(
                         }
                         if (option.selected) {
                             Icon(
-                                imageVector = Icons.Default.Check,
+                                imageVector = WhaleIcons.Check,
                                 contentDescription = stringResource(R.string.orch_selected),
                                 tint = MaterialTheme.colorScheme.primary,
                             )
@@ -508,7 +301,7 @@ internal fun OptionPickerSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Button(
+            PrimaryButton(
                 onClick = onDismiss,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             ) {
@@ -534,29 +327,31 @@ internal fun EmptyStateWithAction(
     ) {
         EmptyState(title = title, detail = detail)
         if (actionLabel != null && onAction != null) {
-            Button(onClick = onAction, modifier = Modifier.padding(bottom = 8.dp)) {
+            PrimaryButton(onClick = onAction, modifier = Modifier.padding(bottom = 8.dp)) {
                 Text(actionLabel)
             }
         }
         if (secondaryLabel != null && onSecondary != null) {
-            OutlinedButton(onClick = onSecondary) {
+            SecondaryButton(onClick = onSecondary) {
                 Text(secondaryLabel)
             }
         }
     }
 }
 
-internal fun squadRunStatusWord(status: SquadRunStatus): String = when (status) {
-    SquadRunStatus.Running -> "running"
-    SquadRunStatus.Settled -> "settled"
-    SquadRunStatus.Failed -> "failed"
+@Composable
+internal fun squadRunStatusLabel(status: SquadRunStatus): String = when (status) {
+    SquadRunStatus.Running -> stringResource(R.string.orch_running)
+    SquadRunStatus.Settled -> stringResource(R.string.orch_settled)
+    SquadRunStatus.Failed -> stringResource(R.string.orch_failed)
     is SquadRunStatus.Other -> status.word
 }
 
 @Composable
 internal fun SquadStatusBadge(status: SquadRunStatus, modifier: Modifier = Modifier) {
     StatusPill(
-        label = squadRunStatusWord(status),
+        label = squadRunStatusLabel(status),
+        live = status == SquadRunStatus.Running,
         color = squadStatusColor(status),
         modifier = modifier,
     )

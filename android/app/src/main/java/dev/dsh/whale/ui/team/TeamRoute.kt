@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,39 +13,29 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,9 +48,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -88,8 +83,23 @@ import dev.dsh.whale.team.TeamIssueStatus
 import dev.dsh.whale.team.TeamMember
 import dev.dsh.whale.team.TeamQuestion
 import dev.dsh.whale.team.TeamStrings
+import dev.dsh.whale.ui.components.IconAction
+import dev.dsh.whale.ui.components.IconTile
+import dev.dsh.whale.ui.components.MenuDivider
+import dev.dsh.whale.ui.components.PageHeader
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.SectionCard
+import dev.dsh.whale.ui.components.StatusDot
 import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleMenu
+import dev.dsh.whale.ui.components.WhaleMenuItem
+import dev.dsh.whale.ui.components.WhaleTextField
+import dev.dsh.whale.ui.components.WhaleTopBar
+import dev.dsh.whale.ui.session.FoldChevron
+import dev.dsh.whale.ui.theme.WhaleTheme
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -141,6 +151,7 @@ fun TeamRoute(
     issueDeepLinks: Map<String, String> = emptyMap(),
     onOpenAccountSettings: (() -> Unit)? = null,
     isTabActive: Boolean = true,
+    onDetailOpenChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -692,121 +703,79 @@ fun TeamRoute(
             openIssue(null)
         }
 
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            topBar = {
-                if (!wide && selectedIssueId != null && connected) {
-                    val headerIssue = issues.firstOrNull { it.id == selectedIssueId } ?: teamHubStore.issue(selectedIssueId.orEmpty())
-                    TopAppBar(
-                        navigationIcon = {
-                            IconButton(onClick = { openIssue(null) }) {
-                                Icon(Icons.Default.ArrowBack, contentDescription = stringResource(R.string.team_ui_back_to_team))
+        val detailCovers = !wide && selectedIssueId != null && connected
+        LaunchedEffect(detailCovers) { onDetailOpenChange(detailCovers) }
+        Column(Modifier.fillMaxSize().background(WhaleTheme.colors.canvas).navigationBarsPadding()) {
+            if (detailCovers) {
+                val headerIssue = issues.firstOrNull { it.id == selectedIssueId } ?: teamHubStore.issue(selectedIssueId.orEmpty())
+                WhaleTopBar(
+                    title = headerIssue?.reference ?: stringResource(R.string.team_ui_issue_fallback_title),
+                    onBack = { openIssue(null) },
+                    backDescription = stringResource(R.string.team_ui_back_to_team),
+                    actions = {
+                        IconAction(
+                            WhaleIcons.Refresh, stringResource(R.string.team_ui_reload_issue), enabled = !isLoading,
+                            onClick = {
+                                val id = selectedIssueId
+                                if (id != null) launchTeam { teamHubStore.loadIssue(id) }
+                            },
+                        )
+                    },
+                )
+            } else {
+                PageHeader(
+                    title = stringResource(R.string.team_ui_team_title),
+                    status = if (!connected) null else ({
+                        Box {
+                            TeamSwitcher(activeTeamId, live = socketStatus is TeamSocketStatus.Live) { teamMenuOpen = true }
+                            WhaleMenu(expanded = teamMenuOpen, onDismissRequest = { teamMenuOpen = false }) {
+                                hubTeams.forEach { identityTeam ->
+                                    WhaleMenuItem(
+                                        label = identityTeam.teamId + " · " + identityTeam.role,
+                                        checked = identityTeam.teamId == activeTeamId,
+                                        onClick = {
+                                            teamMenuOpen = false
+                                            selectTeam(identityTeam.teamId)
+                                        },
+                                    )
+                                }
+                                WhaleMenuItem(stringResource(R.string.team_ui_enter_team_id_ellipsis), { teamMenuOpen = false; showTeamIdDialog = true }, icon = WhaleIcons.Edit)
                             }
-                        },
-                        title = {
-                            Text(
-                                headerIssue?.let { "${it.reference} ${it.title}" } ?: stringResource(R.string.team_ui_issue_fallback_title),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        actions = {
-                            IconButton(
-                                enabled = !isLoading,
-                                onClick = {
-                                    val id = selectedIssueId
-                                    if (id != null) launchTeam { teamHubStore.loadIssue(id) }
-                                },
-                            ) { Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.team_ui_reload_issue)) }
-                        },
-                    )
-                } else {
-                    Column {
-                    CenterAlignedTopAppBar(
-                        title = {
-                            if (connected) {
-                                Box {
-                                    TextButton(onClick = { teamMenuOpen = true }) {
-                                        Text(activeTeamId?.let { stringResource(R.string.team_ui_team_id_title_format, it) } ?: stringResource(R.string.team_ui_choose_team), maxLines = 1)
-                                        Icon(Icons.Default.ArrowDropDown, contentDescription = stringResource(R.string.team_ui_switch_team_desc))
-                                    }
-                                    DropdownMenu(expanded = teamMenuOpen, onDismissRequest = { teamMenuOpen = false }) {
-                                        hubTeams.forEach { identityTeam ->
-                                            DropdownMenuItem(
-                                                text = { Text(identityTeam.teamId + " · " + identityTeam.role) },
-                                                onClick = {
-                                                    teamMenuOpen = false
-                                                    selectTeam(identityTeam.teamId)
-                                                },
-                                            )
-                                        }
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.team_ui_enter_team_id_ellipsis)) },
+                        }
+                    }),
+                    actions = {
+                        if (connected) IconAction(WhaleIcons.Add, stringResource(R.string.team_ui_new_issue), { showCreateIssue = true })
+                        Box {
+                            IconAction(WhaleIcons.More, stringResource(R.string.team_ui_team_options_desc), { overflowMenuOpen = true })
+                            WhaleMenu(expanded = overflowMenuOpen, onDismissRequest = { overflowMenuOpen = false }) {
+                                WhaleMenuItem(
+                                    stringResource(if (connected) R.string.team_ui_hub_and_connection_settings else R.string.team_ui_hub_connection_settings),
+                                    { overflowMenuOpen = false; showHubSettings = true }, icon = WhaleIcons.Server,
+                                )
+                                if (connected) {
+                                    WhaleMenuItem(stringResource(R.string.team_ui_refresh_team_desc), { overflowMenuOpen = false; refreshEverything() }, icon = WhaleIcons.Refresh, enabled = !manualBatchLoading)
+                                    WhaleMenuItem(stringResource(R.string.team_ui_reconnect_live_updates), { overflowMenuOpen = false; socketRetryNonce++ }, icon = WhaleIcons.Link)
+                                    if (teamHubAccount != null) {
+                                        MenuDivider()
+                                        WhaleMenuItem(
+                                            stringResource(R.string.team_ui_sign_out_of_team_hub), icon = WhaleIcons.SignOut, danger = true,
                                             onClick = {
-                                                teamMenuOpen = false
-                                                showTeamIdDialog = true
+                                                overflowMenuOpen = false
+                                                launchTeam {
+                                                    teamHubAccount.signOut()
+                                                    teamHubStore.clearError()
+                                                }
                                             },
                                         )
                                     }
                                 }
-                            } else {
-                                Text(stringResource(R.string.team_ui_team_title), style = MaterialTheme.typography.titleLarge)
                             }
-                        },
-                        actions = {
-                            if (connected) {
-                                IconButton(onClick = { showCreateIssue = true }) {
-                                    Icon(Icons.Default.Add, contentDescription = stringResource(R.string.team_ui_new_issue))
-                                }
-                                IconButton(enabled = !manualBatchLoading, onClick = { refreshEverything() }) {
-                                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.team_ui_refresh_team_desc))
-                                }
-                            }
-                            Box {
-                                IconButton(onClick = { overflowMenuOpen = true }) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.team_ui_team_options_desc))
-                                }
-                                DropdownMenu(expanded = overflowMenuOpen, onDismissRequest = { overflowMenuOpen = false }) {
-                                    if (connected) {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.team_ui_hub_and_connection_settings)) },
-                                            onClick = { overflowMenuOpen = false; showHubSettings = true },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.team_ui_reconnect_live_updates)) },
-                                            onClick = { overflowMenuOpen = false; socketRetryNonce++ },
-                                        )
-                                        if (teamHubAccount != null) {
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.team_ui_sign_out_of_team_hub)) },
-                                                onClick = {
-                                                    overflowMenuOpen = false
-                                                    launchTeam {
-                                                        val account = teamHubAccount
-                                                        account.signOut()
-                                                        teamHubStore.clearError()
-                                                    }
-                                                },
-                                            )
-                                        }
-                                    } else {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.team_ui_hub_connection_settings)) },
-                                            onClick = { overflowMenuOpen = false; showHubSettings = true },
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                    )
-                    if (!wide && connected && selectedIssueId == null) {
-                        TeamLensTabs(selected = selectedLens, onSelect = { selectedLens = it })
-                    }
-                    }
-                }
-            },
-        ) { insets ->
-            Box(Modifier.fillMaxSize().padding(insets).background(MaterialTheme.colorScheme.background)) {
+                        }
+                    },
+                )
+                if (!wide && connected) TeamLensTabs(selected = selectedLens, onSelect = { selectedLens = it })
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (!connected) {
                     Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -880,7 +849,7 @@ fun TeamRoute(
                     }
                 } else {
                     Column(Modifier.fillMaxSize()) {
-                        if (effectiveLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (effectiveLoading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                         Column(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -893,7 +862,7 @@ fun TeamRoute(
                             if (teamNotice != null && errorMessage == null && accountFailure == null) {
                                 TeamBanner(teamNotice.orEmpty(), error = false, onDismiss = { teamNotice = null })
                             }
-                            TeamSocketStrip(
+                            if (socketStatus !is TeamSocketStatus.Live) TeamSocketStrip(
                                 status = socketStatus,
                                 hasTeam = !activeTeamId.isNullOrBlank(),
                                 onReconnect = { socketRetryNonce++ },
@@ -914,9 +883,9 @@ fun TeamRoute(
                                         )
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             if (hubTeams.isNotEmpty()) {
-                                                OutlinedButton(onClick = { selectTeam(hubTeams.first().teamId) }) { Text(stringResource(R.string.team_ui_use_first_team)) }
+                                                SecondaryButton(onClick = { selectTeam(hubTeams.first().teamId) }) { Text(stringResource(R.string.team_ui_use_first_team)) }
                                             }
-                                            TextButton(onClick = { showTeamIdDialog = true }) { Text(stringResource(R.string.team_ui_enter_team_id)) }
+                                            QuietButton(onClick = { showTeamIdDialog = true }) { Text(stringResource(R.string.team_ui_enter_team_id)) }
                                         }
                                     }
                                 }
@@ -1008,7 +977,7 @@ fun TeamRoute(
             onDismissRequest = { showTeamIdDialog = false },
             title = { Text(stringResource(R.string.team_ui_select_team_title)) },
             text = {
-                OutlinedTextField(
+                WhaleTextField(
                     value = inputTeam,
                     onValueChange = { inputTeam = it },
                     label = { Text(stringResource(R.string.team_ui_team_id_label)) },
@@ -1016,7 +985,7 @@ fun TeamRoute(
                 )
             },
             confirmButton = {
-                TextButton(
+                QuietButton(
                     enabled = inputTeam.trim().isNotEmpty(),
                     onClick = {
                         selectTeam(inputTeam.trim())
@@ -1024,7 +993,7 @@ fun TeamRoute(
                     },
                 ) { Text(stringResource(R.string.team_ui_switch)) }
             },
-            dismissButton = { TextButton(onClick = { showTeamIdDialog = false }) { Text(stringResource(R.string.team_ui_cancel)) } },
+            dismissButton = { QuietButton(onClick = { showTeamIdDialog = false }) { Text(stringResource(R.string.team_ui_cancel)) } },
         )
     }
 
@@ -1035,7 +1004,7 @@ fun TeamRoute(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(stringResource(R.string.team_ui_current_hub_format, teamHubAccount?.baseUrl?.toString() ?: storedAddresses?.teamHub ?: stringResource(R.string.team_ui_not_reported)), style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(
+                    WhaleTextField(
                         value = hubDraft,
                         onValueChange = { hubDraft = it },
                         modifier = Modifier.fillMaxWidth(),
@@ -1044,11 +1013,11 @@ fun TeamRoute(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                     )
                     hubAddressError?.let { Text(localizedTeamText(it) ?: it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    Button(enabled = !hubAddressBusy, onClick = { saveHubOrigin() }, modifier = Modifier.fillMaxWidth()) {
+                    PrimaryButton(enabled = !hubAddressBusy, onClick = { saveHubOrigin() }, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(if (hubAddressBusy) R.string.team_ui_applying else R.string.team_ui_apply_hub_origin))
                     }
                     if (teamHubAccount != null && connected) {
-                        OutlinedButton(
+                        SecondaryButton(
                             onClick = {
                                 showHubSettings = false
                                 launchTeam { teamHubAccount.signOut() }
@@ -1065,7 +1034,7 @@ fun TeamRoute(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showHubSettings = false }) { Text(stringResource(R.string.team_ui_close)) } },
+            confirmButton = { QuietButton(onClick = { showHubSettings = false }) { Text(stringResource(R.string.team_ui_close)) } },
         )
     }
 
@@ -1083,7 +1052,7 @@ fun TeamRoute(
                         else stringResource(R.string.team_ui_paste_hub_redirect_hint_format, flow.redirectUri),
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    OutlinedTextField(
+                    WhaleTextField(
                         value = pasted,
                         onValueChange = { pasted = it },
                         modifier = Modifier.fillMaxWidth(),
@@ -1094,7 +1063,7 @@ fun TeamRoute(
                 }
             },
             confirmButton = {
-                TextButton(
+                QuietButton(
                     enabled = flow != null && account != null && pasted.isNotBlank() && !signInWorking,
                     onClick = {
                         if (flow != null && account != null) {
@@ -1107,7 +1076,7 @@ fun TeamRoute(
                     },
                 ) { Text(stringResource(R.string.team_ui_verify_code)) }
             },
-            dismissButton = { TextButton(onClick = { showHubCallbackPaste = false }) { Text(stringResource(R.string.team_ui_cancel)) } },
+            dismissButton = { QuietButton(onClick = { showHubCallbackPaste = false }) { Text(stringResource(R.string.team_ui_cancel)) } },
         )
     }
 }
@@ -1162,7 +1131,7 @@ private fun TeamSocketStrip(
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelSmall,
                     )
-                    TextButton(onClick = onReconnect) { Text(stringResource(R.string.team_ui_now)) }
+                    QuietButton(onClick = onReconnect) { Text(stringResource(R.string.team_ui_now)) }
                 }
                 is TeamSocketStatus.Failed -> {
                     StatusPill(stringResource(R.string.team_ui_socket_off), MaterialTheme.colorScheme.error)
@@ -1173,7 +1142,7 @@ private fun TeamSocketStrip(
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelSmall,
                     )
-                    TextButton(onClick = onReconnect) { Text(stringResource(R.string.team_ui_retry)) }
+                    QuietButton(onClick = onReconnect) { Text(stringResource(R.string.team_ui_retry)) }
                 }
                 TeamSocketStatus.Idle, TeamSocketStatus.Disabled -> {
                     StatusPill(stringResource(R.string.team_ui_sync_pill), MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1182,7 +1151,7 @@ private fun TeamSocketStrip(
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.labelSmall,
                     )
-                    TextButton(onClick = onManualSync) { Text(stringResource(R.string.team_ui_sync_button)) }
+                    QuietButton(onClick = onManualSync) { Text(stringResource(R.string.team_ui_sync_button)) }
                 }
             }
         }
@@ -1214,8 +1183,10 @@ private fun TeamConnectCard(
     onRetrySession: () -> Unit,
     onOpenAccountSettings: (() -> Unit)?,
 ) {
+    var addressOpen by remember { mutableStateOf(accountState is TeamHubAccountState.NotConfigured || hubAddressError != null) }
     SectionCard {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            IconTile(WhaleIcons.Team, hue = WhaleTheme.colors.accent, size = 48.dp)
             Text(stringResource(R.string.team_ui_connect_team_title), style = MaterialTheme.typography.headlineSmall)
             Text(
                 stringResource(R.string.team_ui_connect_team_subtitle),
@@ -1232,25 +1203,8 @@ private fun TeamConnectCard(
                 else -> Unit
             }
 
-            OutlinedTextField(
-                value = hubDraft,
-                onValueChange = onHubDraftChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.team_ui_team_hub_origin)) },
-                placeholder = { Text(stringResource(R.string.team_ui_hub_origin_placeholder)) },
-                singleLine = true,
-                enabled = !hubAddressBusy,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-            )
-            hubAddressError?.let { Text(localizedTeamText(it) ?: it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            OutlinedButton(enabled = !hubAddressBusy, onClick = onSaveHubOrigin, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(if (hubAddressBusy) R.string.team_ui_applying else R.string.team_ui_save_hub_origin))
-            }
-
-            HorizontalDividerForTeam()
-
             if (teamHubAccountAvailable) {
-                Button(
+                PrimaryButton(
                     enabled = whaleSignedIn && !accountBusy,
                     onClick = onConnectWhaleAccount,
                     modifier = Modifier.fillMaxWidth(),
@@ -1268,7 +1222,7 @@ private fun TeamConnectCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (onOpenAccountSettings != null) {
-                        OutlinedButton(onClick = onOpenAccountSettings, modifier = Modifier.fillMaxWidth()) {
+                        SecondaryButton(onClick = onOpenAccountSettings, modifier = Modifier.fillMaxWidth()) {
                             Text(stringResource(R.string.team_ui_open_whale_account_settings))
                         }
                     }
@@ -1279,7 +1233,7 @@ private fun TeamConnectCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                OutlinedButton(
+                SecondaryButton(
                     enabled = !accountBusy,
                     onClick = onRetrySession,
                     modifier = Modifier.fillMaxWidth(),
@@ -1287,7 +1241,7 @@ private fun TeamConnectCard(
             }
 
             if (canUseHubOAuth) {
-                OutlinedButton(
+                SecondaryButton(
                     enabled = !accountBusy && pendingHubOAuthUrl == null,
                     onClick = onConnectHubGitHub,
                     modifier = Modifier.fillMaxWidth(),
@@ -1305,13 +1259,37 @@ private fun TeamConnectCard(
                         Text(stringResource(R.string.team_ui_finish_github_in_browser), style = MaterialTheme.typography.titleSmall)
                         if (signInWorking) LinearProgressIndicator(Modifier.fillMaxWidth())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
+                            SecondaryButton(
                                 onClick = { clipboard.setText(AnnotatedString(pendingHubOAuthUrl)) },
                             ) { Text(stringResource(R.string.team_ui_copy_link)) }
-                            TextButton(onClick = onPasteHubCallback) { Text(stringResource(R.string.team_ui_paste_callback)) }
+                            QuietButton(onClick = onPasteHubCallback) { Text(stringResource(R.string.team_ui_paste_callback)) }
                         }
-                        TextButton(onClick = onCancelHubOAuth) { Text(stringResource(R.string.team_ui_cancel)) }
+                        QuietButton(onClick = onCancelHubOAuth) { Text(stringResource(R.string.team_ui_cancel)) }
                     }
+                }
+            }
+
+            Row(
+                Modifier.fillMaxWidth().clickable(role = Role.Button) { addressOpen = !addressOpen }.heightIn(min = 40.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.team_ui_advanced_hub), style = MaterialTheme.typography.labelLarge, color = WhaleTheme.colors.textMuted, modifier = Modifier.weight(1f))
+                FoldChevron(open = addressOpen, contentDescription = null)
+            }
+            if (addressOpen) {
+                WhaleTextField(
+                    value = hubDraft,
+                    onValueChange = onHubDraftChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.team_ui_team_hub_origin)) },
+                    placeholder = { Text(stringResource(R.string.team_ui_hub_origin_placeholder)) },
+                    singleLine = true,
+                    enabled = !hubAddressBusy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                )
+                hubAddressError?.let { Text(localizedTeamText(it) ?: it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                SecondaryButton(enabled = !hubAddressBusy, onClick = onSaveHubOrigin, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(if (hubAddressBusy) R.string.team_ui_applying else R.string.team_ui_save_hub_origin))
                 }
             }
 
@@ -1325,8 +1303,19 @@ private fun TeamConnectCard(
 }
 
 @Composable
-private fun HorizontalDividerForTeam() {
-    androidx.compose.material3.HorizontalDivider()
+private fun TeamSwitcher(teamId: String?, live: Boolean, onClick: () -> Unit) {
+    val colors = WhaleTheme.colors
+    val liveText = stringResource(R.string.team_ui_socket_live_desc)
+    Row(
+        Modifier.clip(CircleShape).background(colors.raised).clickable(onClickLabel = stringResource(R.string.team_ui_switch_team_desc), role = Role.DropdownList, onClick = onClick)
+            .heightIn(min = 32.dp).padding(start = 12.dp, end = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (live) StatusDot(colors.success, Modifier.semantics { contentDescription = liveText }, size = 7.dp)
+        Text(teamId ?: stringResource(R.string.team_ui_choose_team), style = MaterialTheme.typography.labelMedium, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 130.dp))
+        Icon(WhaleIcons.Switch, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(14.dp))
+    }
 }
 
 @Composable

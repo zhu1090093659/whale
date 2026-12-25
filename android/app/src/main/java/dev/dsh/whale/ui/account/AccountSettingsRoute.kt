@@ -13,44 +13,36 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.account.AccountProvider
 import dev.dsh.whale.account.AccountState
 import dev.dsh.whale.account.AccountStore
+import dev.dsh.whale.account.AccountTier
 import dev.dsh.whale.account.AppleOAuthRequest
 import dev.dsh.whale.account.AppleSignInFailure
 import dev.dsh.whale.account.AppleWebOAuth
@@ -66,10 +58,22 @@ import dev.dsh.whale.account.RelayAnnouncement
 import dev.dsh.whale.account.ServiceAddressStore
 import dev.dsh.whale.account.SignInMethods
 import dev.dsh.whale.account.VaultBridge
-import dev.dsh.whale.account.AccountTier
 import dev.dsh.whale.account.billing.BillingStore
+import dev.dsh.whale.ui.components.IconAction
+import dev.dsh.whale.ui.components.InitialAvatar
+import dev.dsh.whale.ui.components.ListGroup
+import dev.dsh.whale.ui.components.ListRow
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.RowDivider
+import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleTextField
+import dev.dsh.whale.ui.components.WhaleTopBar
+import dev.dsh.whale.ui.settings.SettingsPage
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -106,6 +110,9 @@ fun AccountSettingsRoute(
     vaultBridge: VaultBridge?,
     activityProvider: () -> Activity?,
     onOpenOAuth: (String) -> Unit,
+    page: SettingsPage,
+    onPageChange: (SettingsPage) -> Unit,
+    onBack: () -> Unit,
     modifier: Modifier = Modifier,
     oauthCallback: Uri? = null,
     onOAuthCallbackConsumed: (Uri) -> Unit = {},
@@ -139,7 +146,6 @@ fun AccountSettingsRoute(
     val sessionToken = (accountState as? AccountState.SignedIn)?.session?.token
     val accountBaseUrl = accountStore.api?.baseUrl?.toString()?.trimEnd('/') ?: serviceAddresses.accountService.trimEnd('/')
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var pendingOAuth by remember { mutableStateOf<PendingAccountOAuth?>(null) }
     var oauthWaitingLabel by remember { mutableStateOf<String?>(null) }
     var oauthCompleting by remember { mutableStateOf(false) }
@@ -486,7 +492,7 @@ fun AccountSettingsRoute(
             onRetryProviders = {
                 launchAccount { accountStore.loadProviders() }
             },
-            onOpenSettings = { selectedTab = 3 },
+            onOpenSettings = { onPageChange(SettingsPage.SERVERS) },
             onOpenExternal = ::openExternalUrl,
             legalBaseUrl = accountBaseUrl,
         )
@@ -497,17 +503,7 @@ fun AccountSettingsRoute(
             accountState = accountState,
             entitlementTier = accountEntitlement?.tier,
             avatarInitial = avatarInitial,
-            refreshing = profileRefreshing || isBusy,
-            onRefresh = {
-                if (!profileRefreshing) {
-                    profileRefreshing = true
-                    localActionError = null
-                    launchAccount(onError = { e -> localActionError = resolveAccountError(context, e) }) {
-                        try { accountStore.refresh() } finally { profileRefreshing = false }
-                    }
-                }
-            },
-            onShowServers = { selectedTab = 3 },
+            onShowServers = { onPageChange(SettingsPage.SERVERS) },
         )
     }
 
@@ -545,34 +541,30 @@ fun AccountSettingsRoute(
 
     val sessionActionsContent: @Composable () -> Unit = {
         if (signedIn) {
-            SectionCard {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(stringResource(R.string.account_ui_session), style = MaterialTheme.typography.titleMedium)
-                    OutlinedButton(
-                        enabled = !isBusy,
-                        onClick = {
-                            localActionError = null
-                            launchAccount(onError = { e -> localActionError = resolveAccountError(context, e) }) {
-                                accountStore.signOut()
-                                vaultBridge?.reset()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(stringResource(R.string.account_ui_sign_out)) }
-                    OutlinedButton(
-                        enabled = !isBusy,
-                        onClick = {
-                            deleteDialogError = null
-                            showDeleteAccount = true
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(stringResource(R.string.account_ui_delete_account), color = MaterialTheme.colorScheme.error) }
-                    Text(
-                        stringResource(R.string.account_ui_delete_account_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            ListGroup(footer = stringResource(R.string.account_ui_delete_account_note)) {
+                ListRow(
+                    title = stringResource(R.string.account_ui_sign_out),
+                    icon = WhaleIcons.SignOut,
+                    enabled = !isBusy,
+                    onClick = {
+                        localActionError = null
+                        launchAccount(onError = { e -> localActionError = resolveAccountError(context, e) }) {
+                            accountStore.signOut()
+                            vaultBridge?.reset()
+                        }
+                    },
+                )
+                RowDivider(49.dp)
+                ListRow(
+                    title = stringResource(R.string.account_ui_delete_account),
+                    icon = WhaleIcons.Delete,
+                    danger = true,
+                    enabled = !isBusy,
+                    onClick = {
+                        deleteDialogError = null
+                        showDeleteAccount = true
+                    },
+                )
             }
         }
     }
@@ -636,104 +628,73 @@ fun AccountSettingsRoute(
         )
     }
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            Column {
-                CenterAlignedTopAppBar(
-                    title = { Text(stringResource(R.string.account_ui_account_and_subscription)) },
-                    actions = {
-                        TextButton(
-                            enabled = !isBusy && signedIn,
-                            onClick = {
-                                launchAccount {
+    BoxWithConstraints(modifier.fillMaxSize().background(WhaleTheme.colors.canvas).navigationBarsPadding()) {
+        val wide = maxWidth >= 840.dp
+        Column(Modifier.fillMaxSize()) {
+            WhaleTopBar(
+                title = stringResource(
+                    when {
+                        wide -> R.string.account_ui_account_and_subscription
+                        page == SettingsPage.PLAN -> R.string.settings_plan
+                        page == SettingsPage.VAULT -> R.string.settings_vault
+                        page == SettingsPage.SERVERS -> R.string.settings_servers
+                        else -> R.string.settings_group_account
+                    },
+                ),
+                onBack = onBack,
+                backDescription = stringResource(R.string.settings_back),
+                actions = {
+                    if (signedIn && (wide || page == SettingsPage.ACCOUNT || page == SettingsPage.PLAN)) IconAction(
+                        WhaleIcons.Refresh, stringResource(R.string.account_ui_refresh), enabled = !isBusy && !profileRefreshing,
+                        onClick = {
+                            profileRefreshing = true
+                            localActionError = null
+                            launchAccount(onError = { e -> localActionError = resolveAccountError(context, e) }) {
+                                try {
                                     accountStore.refresh()
                                     billingStore?.syncEntitlement()
+                                } finally {
+                                    profileRefreshing = false
                                 }
-                            },
-                        ) { Text(stringResource(R.string.account_ui_refresh)) }
-                    },
-                )
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    if (maxWidth < 840.dp) {
-                        TabRow(selectedTabIndex = selectedTab) {
-                            val labelAccount = stringResource(R.string.account_ui_tab_account)
-                            val labelPlan = stringResource(R.string.account_ui_tab_plan)
-                            val labelVault = stringResource(R.string.account_ui_tab_vault)
-                            val labelServers = stringResource(R.string.account_ui_tab_servers)
-                            val labels = listOf(labelAccount, labelPlan, labelVault, labelServers)
-                            labels.forEachIndexed { index, label ->
-                                Tab(
-                                    selected = selectedTab == index,
-                                    onClick = { selectedTab = index },
-                                    text = { Text(label) },
-                                )
                             }
-                        }
-                    }
+                        },
+                    )
+                },
+            )
+            val hasBanner = accountFailure != null || localActionError != null || oauthError != null || oauthNotice != null || oauthCompleting
+            if (hasBanner) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) { banners() }
+            val accountColumn: @Composable () -> Unit = {
+                if (signedIn) {
+                    profileContent()
+                    linkedContent()
+                    relayContent()
+                    sessionActionsContent()
+                } else {
+                    signInContent()
                 }
             }
-        },
-    ) { insets ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(insets).background(MaterialTheme.colorScheme.background)) {
-            val wide = maxWidth >= 840.dp
             if (wide) {
-                Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    banners()
-                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        Column(
-                            Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            if (signedIn) {
-                                profileContent()
-                                linkedContent()
-                                sessionActionsContent()
-                            } else {
-                                signInContent()
-                            }
-                            serverContent()
-                            relayContent()
-                        }
-                        Column(
-                            Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            planContent()
-                            vaultContent()
-                        }
+                Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                        accountColumn()
+                        serverContent()
+                    }
+                    Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                        planContent()
+                        vaultContent()
                     }
                 }
             } else {
-                Column(Modifier.fillMaxSize()) {
-                    if (accountFailure != null || localActionError != null || oauthError != null || oauthNotice != null || oauthCompleting) {
-                        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) { banners() }
-                    }
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                        when (selectedTab) {
-                            0 -> Column(
-                                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                if (signedIn) {
-                                    profileContent()
-                                    linkedContent()
-                                    sessionActionsContent()
-                                    relayContent()
-                                } else {
-                                    signInContent()
-                                    if (accountState is AccountState.NotConfigured) serverContent()
-                                }
-                            }
-                            1 -> Column(
-                                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-                            ) { planContent() }
-                            2 -> Column(
-                                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-                            ) { vaultContent() }
-                            else -> Column(
-                                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-                            ) { serverContent() }
+                key(page) {
+                    Column(
+                        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        when (page) {
+                            SettingsPage.PLAN -> planContent()
+                            SettingsPage.VAULT -> vaultContent()
+                            SettingsPage.SERVERS -> serverContent()
+                            else -> accountColumn()
                         }
                     }
                 }
@@ -748,7 +709,7 @@ fun AccountSettingsRoute(
             title = { Text(stringResource(R.string.account_ui_unlink_title_format, provider?.title.orEmpty())) },
             text = { Text(stringResource(R.string.account_ui_unlink_message_format, provider?.title.orEmpty())) },
             confirmButton = {
-                TextButton(
+                QuietButton(
                     enabled = !isBusy,
                     onClick = {
                         val target = provider
@@ -761,7 +722,7 @@ fun AccountSettingsRoute(
                     },
                 ) { Text(stringResource(R.string.account_ui_unlink), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { unlinkTarget = null }) { Text(stringResource(R.string.account_ui_cancel)) } },
+            dismissButton = { QuietButton(onClick = { unlinkTarget = null }) { Text(stringResource(R.string.account_ui_cancel)) } },
         )
     }
 
@@ -777,7 +738,7 @@ fun AccountSettingsRoute(
                 }
             },
             confirmButton = {
-                TextButton(
+                QuietButton(
                     enabled = !isBusy,
                     onClick = {
                         launchAccount(onError = { e -> deleteDialogError = resolveAccountError(context, e) }) {
@@ -794,7 +755,7 @@ fun AccountSettingsRoute(
                     },
                 ) { Text(stringResource(R.string.account_ui_delete_account), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(enabled = !isBusy, onClick = { showDeleteAccount = false }) { Text(stringResource(R.string.account_ui_cancel)) } },
+            dismissButton = { QuietButton(enabled = !isBusy, onClick = { showDeleteAccount = false }) { Text(stringResource(R.string.account_ui_cancel)) } },
         )
     }
 
@@ -810,7 +771,7 @@ fun AccountSettingsRoute(
                         else stringResource(R.string.account_ui_paste_redirect_hint_format, if (pendingOAuth is PendingAccountOAuth.Apple) "whale://auth/apple" else "whale://auth/github"),
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    OutlinedTextField(
+                    WhaleTextField(
                         value = pasted,
                         onValueChange = { pasted = it },
                         modifier = Modifier.fillMaxWidth(),
@@ -820,7 +781,7 @@ fun AccountSettingsRoute(
                 }
             },
             confirmButton = {
-                TextButton(
+                QuietButton(
                     enabled = pendingOAuth != null && pasted.isNotBlank() && !oauthCompleting,
                     onClick = {
                         val attempt = pendingOAuth
@@ -834,7 +795,7 @@ fun AccountSettingsRoute(
                     },
                 ) { Text(stringResource(R.string.account_ui_verify_and_continue)) }
             },
-            dismissButton = { TextButton(onClick = { showOAuthPaste = false }) { Text(stringResource(R.string.account_ui_cancel)) } },
+            dismissButton = { QuietButton(onClick = { showOAuthPaste = false }) { Text(stringResource(R.string.account_ui_cancel)) } },
         )
     }
 }
@@ -844,8 +805,6 @@ private fun AccountProfileCard(
     accountState: AccountState,
     entitlementTier: AccountTier?,
     avatarInitial: String,
-    refreshing: Boolean,
-    onRefresh: () -> Unit,
     onShowServers: () -> Unit,
 ) {
     SectionCard {
@@ -854,12 +813,7 @@ private fun AccountProfileCard(
                 is AccountState.SignedIn -> {
                     val user = accountState.session.user
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(48.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(avatarInitial, color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
-                        }
+                        InitialAvatar(avatarInitial, size = 52.dp)
                         Column(Modifier.weight(1f)) {
                             Text(
                                 user.displayName?.takeIf { it.isNotBlank() } ?: user.email?.takeIf { it.isNotBlank() } ?: stringResource(R.string.account_ui_signed_in_fallback),
@@ -881,9 +835,6 @@ private fun AccountProfileCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    OutlinedButton(enabled = !refreshing, onClick = onRefresh) {
-                        Text(stringResource(if (refreshing) R.string.account_ui_refreshing else R.string.account_ui_refresh_profile))
-                    }
                 }
                 AccountState.SignedOut -> {
                     Text(stringResource(R.string.account_ui_not_signed_in), style = MaterialTheme.typography.titleMedium)
@@ -895,7 +846,7 @@ private fun AccountProfileCard(
                         stringResource(R.string.account_ui_account_store_no_api_hint),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Button(onClick = onShowServers) { Text(stringResource(R.string.account_ui_configure_server)) }
+                    PrimaryButton(onClick = onShowServers) { Text(stringResource(R.string.account_ui_configure_server)) }
                 }
             }
         }
@@ -945,7 +896,7 @@ private fun RelayGrantCard(
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
-            OutlinedButton(
+            SecondaryButton(
                 enabled = signedIn && !checking,
                 onClick = {
                     if (!checking) {

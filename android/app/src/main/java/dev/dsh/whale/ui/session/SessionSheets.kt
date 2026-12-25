@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,31 +22,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,7 +59,15 @@ import dev.dsh.whale.session.model.SessionStrings
 import dev.dsh.whale.session.model.UsageBalance
 import dev.dsh.whale.session.model.UsageReminderThreshold
 import dev.dsh.whale.session.store.SessionState
+import dev.dsh.whale.ui.components.ButtonTone
 import dev.dsh.whale.ui.components.EmptyState
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.SecondaryButton
+import dev.dsh.whale.ui.components.WhaleSheet
+import dev.dsh.whale.ui.components.WhaleTextField
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -146,9 +147,9 @@ internal fun NewSessionSheet(
     }
     val capabilityMissing = !state.hasCapability(ProtocolV1.Capability.AGENTS)
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    WhaleSheet(onDismissRequest = onDismiss) {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(stringResource(R.string.session_new_session), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -202,7 +203,7 @@ internal fun NewSessionSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            OutlinedTextField(
+            WhaleTextField(
                 value = customCwd,
                 onValueChange = { customCwd = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -241,9 +242,9 @@ internal fun NewSessionSheet(
                 )
             }
 
-            Button(
+            PrimaryButton(
                 onClick = {
-                    if (creating) return@Button
+                    if (creating) return@PrimaryButton
                     creating = true
                     report = null
                     scope.launch {
@@ -300,7 +301,7 @@ internal fun RenameSessionDialog(
         title = { Text(stringResource(R.string.session_rename_session_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                WhaleTextField(
                     value = name,
                     onValueChange = { name = it },
                     singleLine = true,
@@ -312,12 +313,12 @@ internal fun RenameSessionDialog(
             }
         },
         confirmButton = {
-            Button(
+            PrimaryButton(
                 onClick = {
-                    if (busy) return@Button
+                    if (busy) return@PrimaryButton
                     if (name.trim().isEmpty()) {
                         refusal = nameRequiredMsg
-                        return@Button
+                        return@PrimaryButton
                     }
                     busy = true
                     refusal = null
@@ -331,7 +332,7 @@ internal fun RenameSessionDialog(
             ) { Text(if (busy) stringResource(R.string.session_saving) else stringResource(R.string.session_save)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.session_cancel)) }
+            QuietButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.session_cancel)) }
         },
     )
 }
@@ -360,9 +361,9 @@ internal fun ArchiveSessionDialog(
             }
         },
         confirmButton = {
-            Button(
+            PrimaryButton(
                 onClick = {
-                    if (busy) return@Button
+                    if (busy) return@PrimaryButton
                     busy = true
                     refusal = null
                     scope.launch {
@@ -372,14 +373,11 @@ internal fun ArchiveSessionDialog(
                     }
                 },
                 enabled = !busy,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError,
-                ),
+                tone = ButtonTone.Danger,
             ) { Text(if (busy) stringResource(R.string.session_archiving) else stringResource(R.string.session_archive)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.session_cancel)) }
+            QuietButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.session_cancel)) }
         },
     )
 }
@@ -397,9 +395,9 @@ internal fun PermissionSheet(
     val scope = rememberCoroutineScope()
     val customPermissionExitMsg = stringResource(R.string.session_custom_permission_exit_hint)
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    WhaleSheet(onDismissRequest = onDismiss) {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(stringResource(R.string.session_permission_mode_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -488,7 +486,7 @@ internal fun ModelSheet(
     var localError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    WhaleSheet(onDismissRequest = onDismiss) {
         LazyColumn(
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.82f),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
@@ -524,10 +522,10 @@ internal fun ModelSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 efforts.forEach { effort ->
-                                    FilterChip(
+                                    FilterPill(
                                         selected = effort.id == selectedId,
                                         onClick = {
-                                            if (savingEffort) return@FilterChip
+                                            if (savingEffort) return@FilterPill
                                             savingEffort = true
                                             localError = null
                                             scope.launch {
@@ -635,7 +633,7 @@ internal fun JobsSheet(
     }
     val scope = rememberCoroutineScope()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    WhaleSheet(onDismissRequest = onDismiss) {
         LazyColumn(
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.78f),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
@@ -645,18 +643,18 @@ internal fun JobsSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(stringResource(R.string.session_background_jobs), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
+                        FilterPill(
                             selected = scopeMode == JobScope.SESSION,
                             onClick = { scopeMode = JobScope.SESSION },
                             label = { Text(stringResource(R.string.session_jobs_this_session)) },
                         )
-                        FilterChip(
+                        FilterPill(
                             selected = scopeMode == JobScope.UNOWNED,
                             onClick = { scopeMode = JobScope.UNOWNED },
                             label = { Text(stringResource(R.string.session_jobs_unowned)) },
                         )
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = {
+                        QuietButton(onClick = {
                             scope.launch { sessionStore.loadJobs(scope = scopeMode, sessionId = if (scopeMode == JobScope.SESSION) sessionId else null) }
                         }) { Text(stringResource(R.string.session_refresh)) }
                     }
@@ -705,9 +703,8 @@ internal fun JobsSheet(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp,
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(job.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 RunDot(statusColorForWord(jobStatusColorRole(job.status)))
@@ -746,14 +743,14 @@ internal fun UsageSheet(
     val uriHandler = LocalUriHandler.current
     val card = usageCardFor(state)
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    WhaleSheet(onDismissRequest = onDismiss) {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.session_usage_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                TextButton(onClick = { scope.launch { sessionStore.loadUsageDetail(sessionId = sessionId) } }) { Text(stringResource(R.string.session_refresh)) }
+                QuietButton(onClick = { scope.launch { sessionStore.loadUsageDetail(sessionId = sessionId) } }) { Text(stringResource(R.string.session_refresh)) }
             }
             if (state.usageDetailLoading) BusyInline(stringResource(R.string.session_reading_usage_detail))
             if (!state.usageServiced || !state.usageStatsServiced) {
@@ -798,9 +795,9 @@ internal fun UsageSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(stringResource(R.string.session_deepseek_balance), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { runCatching { uriHandler.openUri("https://platform.deepseek.com/top_up") } }) { Text(stringResource(R.string.session_top_up)) }
+                            QuietButton(onClick = { runCatching { uriHandler.openUri("https://platform.deepseek.com/top_up") } }) { Text(stringResource(R.string.session_top_up)) }
                         }
-                        Text(b.totalText, style = MaterialTheme.typography.headlineSmall, color = if (b.isLow) sessionWarningColor() else MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                        Text(b.totalText, style = MaterialTheme.typography.headlineSmall, color = if (b.isLow) WhaleTheme.colors.warning else MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                             UsageColumn(stringResource(R.string.session_topped_up), b.toppedUpText)
                             UsageColumn(stringResource(R.string.session_granted), b.grantedText)
@@ -808,7 +805,7 @@ internal fun UsageSheet(
                         Text(stringResource(R.string.session_low_balance_reminder), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             UsageReminderThreshold.CHOICES.forEach { choice ->
-                                FilterChip(
+                                FilterPill(
                                     selected = kotlin.math.abs(state.lowBalanceThreshold - choice) < 0.001,
                                     onClick = { sessionStore.setLowBalanceThreshold(choice) },
                                     label = { Text(UsageReminderThreshold.label(choice)) },
@@ -886,7 +883,7 @@ internal fun ThreadsSheet(
     onOpenSession: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    WhaleSheet(onDismissRequest = onDismiss) {
         LazyColumn(
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.75f),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
@@ -913,14 +910,14 @@ internal fun ThreadsSheet(
                         onDismiss()
                         onOpenSession(thread.childId)
                     },
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = WhaleTheme.colors.card,
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(thread.title, style = MaterialTheme.typography.titleSmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(thread.state.wire, style = MaterialTheme.typography.labelSmall, color = if (thread.state == dev.dsh.whale.session.model.SubagentThread.State.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(subagentStateLabel(thread.state), style = MaterialTheme.typography.labelSmall, color = if (thread.state == dev.dsh.whale.session.model.SubagentThread.State.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                                 RowMetaText(stringResource(R.string.session_events_count, thread.eventCount))
                                 formatElapsed(thread.elapsedMillis(System.currentTimeMillis()))?.let { RowMetaText(it) }
                             }
@@ -950,9 +947,9 @@ internal fun TopicThreadsSheet(
     }
     val refusal = forkUnavailableReason(state)
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    WhaleSheet(onDismissRequest = onDismiss) {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(stringResource(R.string.session_topic_threads), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -960,16 +957,16 @@ internal fun TopicThreadsSheet(
             if (refusal != null) {
                 SessionBanner(text = stringResource(R.string.session_topic_thread_disabled_banner, refusal.orEmpty()), isError = true)
             } else {
-                OutlinedTextField(
+                WhaleTextField(
                     value = summary,
                     onValueChange = { summary = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.session_summary_optional_label)) },
                     singleLine = true,
                 )
-                Button(
+                PrimaryButton(
                     onClick = {
-                        if (busy) return@Button
+                        if (busy) return@PrimaryButton
                         busy = true
                         report = null
                         scope.launch {
@@ -1003,10 +1000,10 @@ internal fun TopicThreadsSheet(
                         onDismiss()
                         onOpenSession(thread.id)
                     },
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = WhaleTheme.colors.card,
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(thread.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.session_topic_thread_fallback_title, thread.id.takeLast(8)), style = MaterialTheme.typography.titleSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             thread.atSeq?.let { seq -> RowMetaText(stringResource(R.string.session_at_seq_label, seq.toString())) }
@@ -1028,7 +1025,7 @@ internal fun PendingInboxSheet(
     onDismiss: () -> Unit,
 ) {
     val inbox = state.pendingInbox()
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    WhaleSheet(onDismissRequest = onDismiss) {
         LazyColumn(
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.8f),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
@@ -1064,10 +1061,10 @@ internal fun PendingInboxSheet(
 private fun InboxItemRow(item: PendingInbox.Item, onClick: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        shape = RoundedCornerShape(14.dp),
+        color = WhaleTheme.colors.card,
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(item.headline, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             Text(
                 text = listOfNotNull(item.sessionLabel, item.detail).joinToString(" · "),
@@ -1091,7 +1088,7 @@ internal fun TurnListSheet(
     val excerpts = remember(rows, anchors) { turnExcerpts(rows, anchors) }
     val scope = rememberCoroutineScope()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    WhaleSheet(onDismissRequest = onDismiss) {
         LazyColumn(
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.8f),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
@@ -1104,7 +1101,7 @@ internal fun TurnListSheet(
                         if (state.loadingEntireHistory) {
                             BusyInline(stringResource(R.string.session_loading_earlier_turns))
                         } else {
-                            OutlinedButton(onClick = { scope.launch { sessionStore.loadEntireHistory() } }) { Text(stringResource(R.string.session_load_entire_history)) }
+                            SecondaryButton(onClick = { scope.launch { sessionStore.loadEntireHistory() } }) { Text(stringResource(R.string.session_load_entire_history)) }
                         }
                     }
                 }

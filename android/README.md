@@ -18,6 +18,8 @@ cd android
 
 From the repository root, use `make android-test` and `make android-build`. These targets are deliberately separate from the offline iOS `make check` lane because Android SDK installation is an additional prerequisite.
 
+`ScreenRenderTest` draws the main pages, sheets and menus with Chinese fixtures in both themes and writes PNGs to `app/build/ui-shots/`. It fails only when a page does not compose or comes out blank; layout still needs a person to look at the images.
+
 ## Source map
 
 ```text
@@ -28,7 +30,9 @@ orchestration/        Board, schedules, squads, agent presets and unified work i
 account/              Account/OAuth, host ledger, pairing vault, FCM tickets and Play Billing
 team/                 Team Hub HTTP, credentials, cursor and live channel
 platform/             Notifications, FCM, sharing, QR, widgets, images and sandboxed ui.v1
-ui/                   Material 3 / Compose routes for all five app tabs
+ui/                   Compose routes for all five app tabs
+ui/theme/             Color, type and shape tokens; Material 3 roles are mapped from them
+ui/components/        Shared buttons, fields, grouped lists, notices, sheets and the icon registry
 AndroidServices.kt    Application-owned dependency assembly and lifecycle
 ```
 

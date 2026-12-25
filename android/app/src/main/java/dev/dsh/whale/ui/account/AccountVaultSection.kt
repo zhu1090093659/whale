@@ -25,16 +25,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -90,8 +85,13 @@ import dev.dsh.whale.account.VaultRestoreReport
 import dev.dsh.whale.platform.QrScanner
 import dev.dsh.whale.security.CredentialStore
 import dev.dsh.whale.security.DeviceCredential
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.WhaleTextField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -256,7 +256,7 @@ internal fun AccountVaultSection(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    OutlinedButton(enabled = vault != null, onClick = { showImport = true }) {
+                    SecondaryButton(enabled = vault != null, onClick = { showImport = true }) {
                         Text(stringResource(R.string.account_ui_import_vault_key))
                     }
                 }
@@ -299,11 +299,11 @@ internal fun AccountVaultSection(
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
+                        PrimaryButton(
                             modifier = Modifier.weight(1f),
                             enabled = vault != null && !vaultActionBusy && keyState == PairingVault.KeyState.READY,
                             onClick = {
-                                val target = vault ?: return@Button
+                                val target = vault ?: return@PrimaryButton
                                 vaultError = null
                                 launchVault(onError = { e -> vaultError = resolveAccountError(context, e) }) {
                                     vaultActionBusy = true
@@ -319,17 +319,17 @@ internal fun AccountVaultSection(
                         ) {
                             Text(stringResource(if (vaultActionBusy) R.string.account_ui_working else R.string.account_ui_export_key_qr))
                         }
-                        OutlinedButton(
+                        SecondaryButton(
                             modifier = Modifier.weight(1f),
                             enabled = vault != null,
                             onClick = { showImport = true },
                         ) { Text(stringResource(R.string.account_ui_import_scan)) }
                     }
 
-                    OutlinedButton(
+                    SecondaryButton(
                         enabled = !vaultListLoading && vault != null,
                         onClick = {
-                            val target = vault ?: return@OutlinedButton
+                            val target = vault ?: return@SecondaryButton
                             vaultError = null
                             launchVault(onError = { e -> vaultError = resolveAccountError(context, e) }) {
                                 vaultListLoading = true
@@ -405,7 +405,7 @@ internal fun AccountVaultSection(
                                 if (isActive) {
                                     StatusPill(stringResource(R.string.account_ui_active), MaterialTheme.colorScheme.primary)
                                 } else {
-                                    OutlinedButton(
+                                    SecondaryButton(
                                         enabled = !vaultActionBusy,
                                         onClick = {
                                             vaultError = null
@@ -436,12 +436,12 @@ internal fun AccountVaultSection(
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                TextButton(
+                                QuietButton(
                                     enabled = !vaultActionBusy,
                                     onClick = { cloudDeleteTarget = entry },
                                 ) { Text(stringResource(R.string.account_ui_remove_from_account), color = MaterialTheme.colorScheme.error) }
                                 if (matchingLocal != null) {
-                                    TextButton(
+                                    QuietButton(
                                         enabled = !vaultActionBusy,
                                         onClick = {
                                             launchVault(onError = { e -> vaultError = resolveAccountError(context, e) }) {
@@ -505,7 +505,7 @@ internal fun AccountVaultSection(
                 Text(stringResource(R.string.account_ui_remove_from_vault_message_format, target.alias ?: target.origin))
             },
             confirmButton = {
-                TextButton(
+                QuietButton(
                     onClick = {
                         val entry = target
                         cloudDeleteTarget = null
@@ -532,7 +532,7 @@ internal fun AccountVaultSection(
                     },
                 ) { Text(stringResource(R.string.account_ui_remove), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { cloudDeleteTarget = null }) { Text(stringResource(R.string.account_ui_cancel)) } },
+            dismissButton = { QuietButton(onClick = { cloudDeleteTarget = null }) { Text(stringResource(R.string.account_ui_cancel)) } },
         )
     }
 }
@@ -556,7 +556,7 @@ private fun VaultBridgeStateCard(
                 is VaultBridge.State.Idle -> {
                     Text(stringResource(R.string.account_ui_vault_restore_not_run), style = MaterialTheme.typography.bodyMedium)
                     if (hasBridge) {
-                        OutlinedButton(enabled = !busy, onClick = onAdopt) { Text(stringResource(R.string.account_ui_restore_vault_pairing)) }
+                        SecondaryButton(enabled = !busy, onClick = onAdopt) { Text(stringResource(R.string.account_ui_restore_vault_pairing)) }
                     }
                 }
                 is VaultBridge.State.Restored -> {
@@ -567,22 +567,22 @@ private fun VaultBridgeStateCard(
                     AccountUiLogic.formatEpochSeconds(state.snapshot.savedAtEpochSeconds)?.let { saved ->
                         Text(stringResource(R.string.account_ui_saved_capital_format, saved), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    OutlinedButton(enabled = !busy, onClick = onAdopt) { Text(stringResource(R.string.account_ui_recheck)) }
+                    SecondaryButton(enabled = !busy, onClick = onAdopt) { Text(stringResource(R.string.account_ui_recheck)) }
                 }
                 is VaultBridge.State.NeedsPairing -> {
                     Text(stringResource(R.string.account_ui_pairing_on_another_phone), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                     Text(localizedAccountText(state.reason) ?: state.reason, style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onImportKey) { Text(stringResource(R.string.account_ui_import_vault_key)) }
+                        SecondaryButton(onClick = onImportKey) { Text(stringResource(R.string.account_ui_import_vault_key)) }
                         if (onRequestPairing != null) {
-                            TextButton(onClick = onRequestPairing) { Text(stringResource(R.string.account_ui_pair_here)) }
+                            QuietButton(onClick = onRequestPairing) { Text(stringResource(R.string.account_ui_pair_here)) }
                         }
                     }
                 }
                 is VaultBridge.State.Failed -> {
                     Text(stringResource(R.string.account_ui_pairing_didnt_load), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
                     Text(localizedAccountText(state.reason) ?: state.reason, style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(enabled = !busy, onClick = onAdopt) { Text(stringResource(if (busy) R.string.account_ui_trying else R.string.account_ui_try_again)) }
+                    SecondaryButton(enabled = !busy, onClick = onAdopt) { Text(stringResource(if (busy) R.string.account_ui_trying else R.string.account_ui_try_again)) }
                 }
             }
         }
@@ -613,8 +613,8 @@ private fun VaultFailureRow(
                 Text(extra, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onErrorContainer)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(enabled = enabled, onClick = onRetry) { Text(stringResource(R.string.account_ui_retry), color = MaterialTheme.colorScheme.onErrorContainer) }
-                TextButton(enabled = enabled, onClick = onImportKey) { Text(stringResource(R.string.account_ui_import_key), color = MaterialTheme.colorScheme.onErrorContainer) }
+                QuietButton(enabled = enabled, onClick = onRetry) { Text(stringResource(R.string.account_ui_retry), color = MaterialTheme.colorScheme.onErrorContainer) }
+                QuietButton(enabled = enabled, onClick = onImportKey) { Text(stringResource(R.string.account_ui_import_key), color = MaterialTheme.colorScheme.onErrorContainer) }
             }
         }
     }
@@ -661,7 +661,7 @@ private fun VaultExportDialog(
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     )
                 }
-                OutlinedButton(
+                SecondaryButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(export.encoded))
                         copied = true
@@ -670,7 +670,7 @@ private fun VaultExportDialog(
                 ) { Text(stringResource(if (copied) R.string.account_ui_copied_to_clipboard else R.string.account_ui_copy_key)) }
             }
         },
-        confirmButton = { Button(onClick = onDismiss) { Text(stringResource(R.string.account_ui_done)) } },
+        confirmButton = { PrimaryButton(onClick = onDismiss) { Text(stringResource(R.string.account_ui_done)) } },
     )
 }
 
@@ -743,11 +743,11 @@ private fun VaultImportDialog(
             Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.account_ui_import_vault_key_title), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                    TextButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.account_ui_close)) }
+                    QuietButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.account_ui_close)) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = mode == 0, onClick = { mode = 0 }, label = { Text(stringResource(R.string.account_ui_paste_text)) })
-                    FilterChip(selected = mode == 1, onClick = { mode = 1 }, label = { Text(stringResource(R.string.account_ui_scan_qr_code)) })
+                    FilterPill(selected = mode == 0, onClick = { mode = 0 }, label = { Text(stringResource(R.string.account_ui_paste_text)) })
+                    FilterPill(selected = mode == 1, onClick = { mode = 1 }, label = { Text(stringResource(R.string.account_ui_scan_qr_code)) })
                 }
                 successText?.let { InlineNotice(it, error = false) }
                 errorText?.let { InlineNotice(it, error = true) }
@@ -762,7 +762,7 @@ private fun VaultImportDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        OutlinedTextField(
+                        WhaleTextField(
                             value = keyText,
                             onValueChange = { keyText = it },
                             modifier = Modifier.fillMaxWidth(),
@@ -772,10 +772,10 @@ private fun VaultImportDialog(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
-                                TextButton(onClick = { showKey = !showKey }) { Text(stringResource(if (showKey) R.string.account_ui_hide else R.string.account_ui_show)) }
+                                QuietButton(onClick = { showKey = !showKey }) { Text(stringResource(if (showKey) R.string.account_ui_hide else R.string.account_ui_show)) }
                             },
                         )
-                        Button(
+                        PrimaryButton(
                             enabled = keyText.isNotBlank() && !busy,
                             onClick = { startImport(keyText) },
                             modifier = Modifier.fillMaxWidth(),
@@ -805,8 +805,8 @@ private fun VaultImportDialog(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(enabled = !busy, onClick = { scanGeneration++; scanError = null }) { Text(stringResource(R.string.account_ui_restart_camera)) }
-                            TextButton(enabled = !busy, onClick = { mode = 0 }) { Text(stringResource(R.string.account_ui_paste_instead)) }
+                            QuietButton(enabled = !busy, onClick = { scanGeneration++; scanError = null }) { Text(stringResource(R.string.account_ui_restart_camera)) }
+                            QuietButton(enabled = !busy, onClick = { mode = 0 }) { Text(stringResource(R.string.account_ui_paste_instead)) }
                         }
                     } else {
                         Column(
@@ -815,8 +815,8 @@ private fun VaultImportDialog(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(stringResource(R.string.account_ui_camera_permission_needed))
-                            Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) { Text(stringResource(R.string.account_ui_allow_camera)) }
-                            TextButton(onClick = { mode = 0 }) { Text(stringResource(R.string.account_ui_paste_key_instead)) }
+                            PrimaryButton(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) { Text(stringResource(R.string.account_ui_allow_camera)) }
+                            QuietButton(onClick = { mode = 0 }) { Text(stringResource(R.string.account_ui_paste_key_instead)) }
                         }
                     }
                 } else {
@@ -824,11 +824,11 @@ private fun VaultImportDialog(
                         Modifier.fillMaxWidth().weight(1f),
                         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                     ) {
-                        Button(
+                        PrimaryButton(
                             onClick = { successText = null; scanError = null; scanGeneration++ },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(R.string.account_ui_scan_another_key)) }
-                        OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.account_ui_done)) }
+                        SecondaryButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.account_ui_done)) }
                     }
                 }
             }

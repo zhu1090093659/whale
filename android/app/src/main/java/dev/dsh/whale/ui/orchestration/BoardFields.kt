@@ -4,28 +4,17 @@ package dev.dsh.whale.ui.orchestration
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -51,7 +41,14 @@ import dev.dsh.whale.orchestration.BoardRules
 import dev.dsh.whale.orchestration.BoardSchedule
 import dev.dsh.whale.orchestration.BoardState
 import dev.dsh.whale.orchestration.BoardWeekday
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.ListRow
+import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.SwitchRow
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleTextField
+import dev.dsh.whale.ui.theme.WhaleTheme
 import java.util.Calendar
 
 @Composable
@@ -62,53 +59,8 @@ internal fun SelectableValueRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     subtitle: String? = null,
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.55f else 0.3f),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(enabled = enabled, onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Icon(
-                imageVector = Icons.Default.KeyboardArrowDown,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
+    icon: ImageVector? = null,
+) = ListRow(title = title, value = value, subtitle = subtitle, icon = icon, enabled = enabled, chevron = true, onClick = onClick, modifier = modifier)
 
 @Composable
 internal fun PermissionSelectField(
@@ -129,21 +81,15 @@ internal fun PermissionSelectField(
         boardPermissionLabel(current)
     }
     val capReason = choices.firstOrNull { it.id == current && !it.isSelectable }?.reason
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = modifier) {
         SelectableValueRow(
             title = title,
+            icon = WhaleIcons.Permission,
             value = currentLabel,
             enabled = enabled,
             onClick = { showPicker = true },
-            subtitle = capReason,
+            subtitle = if (capReason != null) stringResource(R.string.orch_permission_above_default, boardPermissionLabel(sessionDefault.orEmpty())) else null,
         )
-        if (current.isNullOrEmpty() && !sessionDefault.isNullOrBlank()) {
-            Text(
-                text = stringResource(R.string.orch_permission_follows_session_default, boardPermissionLabel(sessionDefault)),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
     if (showPicker) {
         val defaultSubtitle = sessionDefault?.let {
@@ -162,8 +108,8 @@ internal fun PermissionSelectField(
             options.add(
                 UiPickerOption(
                     id = choice.id,
-                    title = choice.name,
-                    subtitle = if (choice.isSelectable) choice.id else choice.reason,
+                    title = boardPermissionLabel(choice.id),
+                    subtitle = if (choice.isSelectable) choice.id else stringResource(R.string.orch_permission_above_default, boardPermissionLabel(sessionDefault.orEmpty())),
                     enabled = choice.isSelectable,
                     selected = choice.id == current,
                     isWarning = !choice.isSelectable && choice.reason != null,
@@ -197,9 +143,10 @@ internal fun ModelSelectField(
     var showPicker by remember { mutableStateOf(false) }
     val label = if (qualifiedModel.isNullOrBlank()) stringResource(R.string.orch_board_default) else modelDisplayLabel(modelOptions, qualifiedModel)
     val isOutsideCatalog = !qualifiedModel.isNullOrBlank() && !BoardRules.isCatalogModel(catalog, qualifiedModel)
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = modifier) {
         SelectableValueRow(
             title = title,
+            icon = WhaleIcons.Model,
             value = label,
             enabled = enabled,
             onClick = { showPicker = true },
@@ -208,14 +155,15 @@ internal fun ModelSelectField(
             } else if (qualifiedModel.isNullOrBlank()) {
                 catalog?.defaultRoute?.let { stringResource(R.string.orch_host_default_route, it.qualifiedModel) } ?: stringResource(R.string.orch_follows_board_default_model)
             } else {
-                qualifiedModel
+                null
             },
         )
         if (isOutsideCatalog) {
             Text(
                 text = stringResource(R.string.orch_only_catalog_models),
                 style = MaterialTheme.typography.bodySmall,
-                color = warningColor(),
+                color = WhaleTheme.colors.warning,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
             )
         }
     }
@@ -291,9 +239,10 @@ internal fun EffortSelectField(
         options.firstOrNull { it.id == id }?.name ?: id
     } ?: stringResource(R.string.orch_model_default)
     val missingEffort = !currentEffort.isNullOrEmpty() && options.none { it.id == currentEffort }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = modifier) {
         SelectableValueRow(
             title = stringResource(R.string.orch_reasoning_effort),
+            icon = WhaleIcons.Effort,
             value = effortTitle,
             enabled = enabled && hasModel,
             onClick = { if (hasModel) showPicker = true },
@@ -302,14 +251,15 @@ internal fun EffortSelectField(
                 !hasModel -> stringResource(R.string.orch_effort_model_missing)
                 options.isEmpty() -> stringResource(R.string.orch_effort_single_level)
                 missingEffort -> stringResource(R.string.orch_effort_not_in_ladder, currentEffort.orEmpty())
-                else -> currentEffort
+                else -> null
             },
         )
         if (missingEffort && hasModel) {
             Text(
                 text = stringResource(R.string.orch_effort_ids_hint),
                 style = MaterialTheme.typography.bodySmall,
-                color = warningColor(),
+                color = WhaleTheme.colors.warning,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
             )
         }
     }
@@ -360,13 +310,13 @@ internal fun ExecutionTogglesBlock(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        AppSwitchRow(
+        SwitchRow(
             title = stringResource(R.string.orch_reuse_session),
             checked = reuseSession,
             onCheckedChange = onReuseChange,
             enabled = enabled,
         )
-        AppSwitchRow(
+        SwitchRow(
             title = stringResource(R.string.orch_run_as_team),
             checked = teamRun,
             onCheckedChange = onTeamRunChange,
@@ -377,7 +327,7 @@ internal fun ExecutionTogglesBlock(
                 null
             },
         )
-        AppSwitchRow(
+        SwitchRow(
             title = stringResource(R.string.orch_goal_run),
             checked = goalRun,
             onCheckedChange = onGoalRunChange,
@@ -388,7 +338,7 @@ internal fun ExecutionTogglesBlock(
                 null
             },
         )
-        AppSwitchRow(
+        SwitchRow(
             title = stringResource(R.string.orch_skip_verification),
             checked = skipVerification == true,
             onCheckedChange = onSkipVerificationChange,
@@ -416,7 +366,7 @@ internal fun TagPickerField(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 allNames.forEach { name ->
-                    FilterChip(
+                    FilterPill(
                         selected = name in selectedNames,
                         enabled = enabled,
                         onClick = {
@@ -432,16 +382,15 @@ internal fun TagPickerField(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedTextField(
+            WhaleTextField(
                 value = newLabel,
                 onValueChange = { newLabel = it },
                 modifier = Modifier.weight(1f),
                 enabled = enabled,
                 singleLine = true,
-                label = { Text(stringResource(R.string.orch_new_label)) },
-                placeholder = { Text(stringResource(R.string.orch_label_name)) },
+                placeholder = { Text(stringResource(R.string.orch_new_label)) },
             )
-            OutlinedButton(
+            SecondaryButton(
                 onClick = {
                     val trimmed = newLabel.trim()
                     if (trimmed.isNotEmpty()) {
@@ -469,7 +418,7 @@ internal fun ScheduleSummaryBlock(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val stateColor = when (scheduleStateKind(schedule)) {
-                ScheduleStateKind.ON -> okColor()
+                ScheduleStateKind.ON -> WhaleTheme.colors.success
                 ScheduleStateKind.OFF, ScheduleStateKind.ENDED, ScheduleStateKind.EXHAUSTED -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             StatusPill(
@@ -496,7 +445,7 @@ internal fun ScheduleSummaryBlock(
             Text(
                 text = stringResource(R.string.orch_last_skip, skipped),
                 style = MaterialTheme.typography.bodySmall,
-                color = warningColor(),
+                color = WhaleTheme.colors.warning,
             )
         }
     }
@@ -565,7 +514,7 @@ internal fun ScheduleDraftFields(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ScheduleDraftKind.values().forEach { kind ->
-                FilterChip(
+                FilterPill(
                     selected = draft.kind == kind,
                     onClick = { if (enabled) draft.kind = kind },
                     enabled = enabled,
@@ -575,7 +524,7 @@ internal fun ScheduleDraftFields(
         }
         when (draft.kind) {
             ScheduleDraftKind.DAILY, ScheduleDraftKind.WEEKLY -> {
-                OutlinedButton(
+                SecondaryButton(
                     onClick = {
                         TimePickerDialog(
                             context,
@@ -592,7 +541,7 @@ internal fun ScheduleDraftFields(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(
-                        Icons.Default.Schedule,
+                        WhaleIcons.Queued,
                         contentDescription = null,
                         modifier = Modifier.padding(end = 6.dp),
                     )
@@ -600,7 +549,7 @@ internal fun ScheduleDraftFields(
                 }
             }
             ScheduleDraftKind.ONCE -> {
-                OutlinedButton(
+                SecondaryButton(
                     onClick = {
                         val cal = Calendar.getInstance().apply { timeInMillis = draft.onceAtMillis }
                         DatePickerDialog(
@@ -639,7 +588,7 @@ internal fun ScheduleDraftFields(
             ScheduleDraftKind.CRON -> {
                 val normalized = normalizeCronInput(draft.cronText)
                 val cronValid = BoardCronExpression.isValid(normalized)
-                OutlinedTextField(
+                WhaleTextField(
                     value = draft.cronText,
                     onValueChange = { draft.cronText = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -664,13 +613,13 @@ internal fun ScheduleDraftFields(
         if (draft.kind == ScheduleDraftKind.WEEKLY) {
             SelectableValueRow(
                 title = stringResource(R.string.orch_day_of_week),
-                value = draft.weekday.title,
+                value = boardWeekdayLabel(draft.weekday),
                 enabled = enabled,
                 onClick = { showWeekdayPicker = true },
             )
         }
         if (draft.kind != ScheduleDraftKind.ONCE) {
-            OutlinedTextField(
+            WhaleTextField(
                 value = draft.maxRunsText,
                 onValueChange = { draft.maxRunsText = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -682,7 +631,7 @@ internal fun ScheduleDraftFields(
                 supportingText = { Text(stringResource(R.string.orch_run_limit_support)) },
             )
         }
-        OutlinedTextField(
+        WhaleTextField(
             value = draft.timeZoneText,
             onValueChange = { draft.timeZoneText = it },
             modifier = Modifier.fillMaxWidth(),
@@ -703,7 +652,7 @@ internal fun ScheduleDraftFields(
                 )
             },
         )
-        AppSwitchRow(
+        SwitchRow(
             title = stringResource(R.string.orch_schedule_enabled),
             checked = draft.enabled,
             onCheckedChange = { draft.enabled = it },
@@ -718,7 +667,7 @@ internal fun ScheduleDraftFields(
                     options = BoardWeekday.values().map { day ->
                         UiPickerOption(
                             id = day.rawValue.toString(),
-                            title = day.title,
+                            title = boardWeekdayLabel(day),
                             subtitle = stringResource(R.string.orch_cron_weekday, day.cronField),
                             selected = day == draft.weekday,
                         )

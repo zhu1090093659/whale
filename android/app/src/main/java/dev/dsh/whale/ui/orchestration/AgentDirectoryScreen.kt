@@ -1,9 +1,6 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package dev.dsh.whale.ui.orchestration
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,31 +16,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -66,8 +48,23 @@ import dev.dsh.whale.orchestration.AgentDirectoryStore
 import dev.dsh.whale.orchestration.AgentPreset
 import dev.dsh.whale.orchestration.SessionCreateOutcome
 import dev.dsh.whale.orchestration.Squad
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.GroupLabel
+import dev.dsh.whale.ui.components.IconAction
+import dev.dsh.whale.ui.components.IconTile
+import dev.dsh.whale.ui.components.MetaTag
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.RefreshableBox
+import dev.dsh.whale.ui.components.RowDivider
+import dev.dsh.whale.ui.components.SearchField
 import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSheet
+import dev.dsh.whale.ui.components.WhaleTextField
+import dev.dsh.whale.ui.components.groupedShape
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -75,36 +72,6 @@ private enum class SessionTargetKind(val label: String) {
     DEFAULT("Host default"),
     CWD("Directory path"),
     WORKSPACE("Workspace ID"),
-}
-
-@Composable
-fun AgentDirectoryRoute(
-    agentDirectory: AgentDirectoryStore,
-    onOpenSession: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = stringResource(R.string.orch_agents),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
-            )
-        },
-    ) { innerPadding ->
-        AgentDirectoryContent(
-            agentDirectory = agentDirectory,
-            onOpenSession = onOpenSession,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        )
-    }
 }
 
 @Composable
@@ -268,45 +235,10 @@ private fun PresetListColumn(
 ) {
     val dirState by agentDirectory.state.collectAsState()
     Column(modifier = modifier) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = if (totalCount > 0) {
-                        stringResource(R.string.orch_presets_count_summary, totalCount, dirState.usablePresets.size)
-                    } else {
-                        stringResource(R.string.orch_agent_presets)
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = onReload, enabled = !dirState.loading) {
-                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.orch_reload_presets))
-                }
-            }
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.orch_search_presets)) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            )
-            Button(
-                onClick = { onCreateWithPreset(null) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text(stringResource(R.string.orch_new_session), modifier = Modifier.padding(start = 6.dp))
-            }
+        if (totalCount > 8 || query.isNotEmpty()) {
+            SearchField(query, onQueryChange, stringResource(R.string.orch_search_presets), stringResource(R.string.orch_clear_search), Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp))
         }
+        if (totalCount > 0) GroupLabel(stringResource(R.string.orch_presets_count_summary, totalCount, dirState.usablePresets.size), Modifier.padding(horizontal = 20.dp))
         dirState.errorMessage?.let { error ->
             HostErrorBanner(
                 text = error,
@@ -347,18 +279,18 @@ private fun PresetListColumn(
                 )
             }
             else -> {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(presets, key = { it.id }) { preset ->
-                        AgentPresetRow(
-                            preset = preset,
-                            selected = preset.id == selectedPresetId,
-                            onOpen = { onSelectPreset(preset.id) },
-                            onCreate = { onCreateWithPreset(preset.id) },
-                        )
+                RefreshableBox({ agentDirectory.loadPresets(force = true) }, Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp)) {
+                        itemsIndexed(presets, key = { _, preset -> preset.id }) { index, preset ->
+                            AgentPresetRow(
+                                preset = preset,
+                                selected = preset.id == selectedPresetId,
+                                first = index == 0,
+                                last = index == presets.lastIndex,
+                                onOpen = { onSelectPreset(preset.id) },
+                                onCreate = { onCreateWithPreset(preset.id) },
+                            )
+                        }
                     }
                 }
             }
@@ -367,68 +299,27 @@ private fun PresetListColumn(
 }
 
 @Composable
-private fun AgentPresetRow(
-    preset: AgentPreset,
-    selected: Boolean,
-    onOpen: () -> Unit,
-    onCreate: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-        ),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = preset.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+private fun AgentPresetRow(preset: AgentPreset, selected: Boolean, first: Boolean, last: Boolean, onOpen: () -> Unit, onCreate: () -> Unit) {
+    val colors = WhaleTheme.colors
+    Surface(onClick = onOpen, modifier = Modifier.fillMaxWidth(), shape = groupedShape(first, last), color = if (selected) colors.accentSoft else colors.card) {
+        Column {
+            if (!first) RowDivider(66.dp)
+            Row(Modifier.padding(start = 16.dp, end = 10.dp, top = 13.dp, bottom = 13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                IconTile(WhaleIcons.Agent, hue = if (preset.isUsable) null else colors.danger)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(preset.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        if (preset.isDefault) MetaTag(stringResource(R.string.orch_default), emphasized = true)
+                        if (!preset.isUsable) StatusPill(stringResource(R.string.orch_broken), colors.danger)
+                    }
+                    val detail = if (preset.isUsable) preset.description else preset.broken
+                    if (!detail.isNullOrBlank()) Text(
+                        detail, style = MaterialTheme.typography.bodySmall, color = if (preset.isUsable) colors.textMuted else colors.danger,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = preset.id,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (preset.id != preset.title) Text(preset.id, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = colors.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (preset.isDefault) MetaBadge(stringResource(R.string.orch_default), emphasized = true)
-                if (!preset.isUsable) StatusPill(stringResource(R.string.orch_broken), MaterialTheme.colorScheme.error)
-            }
-            val detail = if (preset.isUsable) preset.description else preset.broken
-            if (!detail.isNullOrBlank()) {
-                Text(
-                    text = detail,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (preset.isUsable) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = onOpen, modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.orch_details))
-                }
-                Button(
-                    onClick = onCreate,
-                    enabled = preset.isUsable,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.orch_new_session))
-                }
+                if (preset.isUsable) IconAction(WhaleIcons.Compose, stringResource(R.string.orch_new_session_with, preset.title), onCreate, tint = colors.accent, iconSize = 19.dp)
             }
         }
     }
@@ -460,7 +351,7 @@ internal fun PresetDetailContent(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
+                    .padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 dirState.errorMessage?.let { error ->
@@ -478,16 +369,16 @@ internal fun PresetDetailContent(
                 } else {
                     SectionCard {
                         Column(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (preset.isDefault) StatusPill(stringResource(R.string.orch_default_preset), okColor())
+                                if (preset.isDefault) StatusPill(stringResource(R.string.orch_default_preset), WhaleTheme.colors.success)
                                 if (preset.isUsable) {
-                                    StatusPill(stringResource(R.string.orch_usable), okColor())
+                                    StatusPill(stringResource(R.string.orch_usable), WhaleTheme.colors.success)
                                 } else {
                                     StatusPill(stringResource(R.string.orch_broken), MaterialTheme.colorScheme.error)
                                 }
@@ -506,12 +397,12 @@ internal fun PresetDetailContent(
                             }
                         }
                     }
-                    Button(
+                    PrimaryButton(
                         onClick = { showCreate = true },
                         enabled = preset.isUsable,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null)
+                        Icon(WhaleIcons.Compose, contentDescription = null, modifier = Modifier.size(17.dp))
                         Text(stringResource(R.string.orch_new_session_with, preset.title), modifier = Modifier.padding(start = 8.dp))
                     }
                     if (!preset.isUsable) {
@@ -537,7 +428,7 @@ internal fun PresetDetailContent(
                                 val openMember = onOpenMember
                                 SectionCard {
                                     Row(
-                                        modifier = Modifier.padding(14.dp),
+                                        modifier = Modifier.padding(16.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
@@ -553,7 +444,7 @@ internal fun PresetDetailContent(
                                             )
                                         }
                                         if (openMember != null) {
-                                            TextButton(onClick = { openMember(sid, member.id) }) {
+                                            QuietButton(onClick = { openMember(sid, member.id) }) {
                                                 Text(stringResource(R.string.orch_open))
                                             }
                                         }
@@ -585,7 +476,6 @@ internal fun CreateSessionSheet(
     onOpenSession: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val dirState by agentDirectory.state.collectAsState()
     val scope = rememberCoroutineScope()
     var presetId by remember { mutableStateOf(initialPresetId ?: dirState.selection()) }
@@ -620,9 +510,8 @@ internal fun CreateSessionSheet(
     }
     val isCreating = creating || dirState.creating
 
-    ModalBottomSheet(
+    WhaleSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         modifier = modifier,
     ) {
         Column(
@@ -658,7 +547,7 @@ internal fun CreateSessionSheet(
 
             SectionCard {
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SectionHeaderRow(
@@ -672,7 +561,7 @@ internal fun CreateSessionSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SessionTargetKind.values().forEach { kind ->
-                            FilterChip(
+                            FilterPill(
                                 selected = targetKind == kind,
                                 onClick = { targetKind = kind },
                                 enabled = !isCreating,
@@ -686,7 +575,7 @@ internal fun CreateSessionSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        SessionTargetKind.CWD -> OutlinedTextField(
+                        SessionTargetKind.CWD -> WhaleTextField(
                             value = cwdText,
                             onValueChange = { cwdText = it },
                             modifier = Modifier.fillMaxWidth(),
@@ -696,7 +585,7 @@ internal fun CreateSessionSheet(
                             placeholder = { Text("/home/zcl/code/project") },
                             supportingText = { Text(stringResource(R.string.orch_cwd_support)) },
                         )
-                        SessionTargetKind.WORKSPACE -> OutlinedTextField(
+                        SessionTargetKind.WORKSPACE -> WhaleTextField(
                             value = workspaceText,
                             onValueChange = { workspaceText = it },
                             modifier = Modifier.fillMaxWidth(),
@@ -711,13 +600,13 @@ internal fun CreateSessionSheet(
 
             SectionCard {
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SectionHeaderRow(
                         title = stringResource(R.string.orch_agent_preset),
                         trailing = {
-                            TextButton(
+                            QuietButton(
                                 onClick = {
                                     scope.launch {
                                         try {
@@ -799,7 +688,7 @@ internal fun CreateSessionSheet(
                                         color = if (preset.isUsable) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if (preset.isDefault) MetaBadge(stringResource(R.string.orch_default), emphasized = true)
+                                    if (preset.isDefault) MetaTag(stringResource(R.string.orch_default), emphasized = true)
                                 }
                                 Text(
                                     text = preset.id,
@@ -834,9 +723,9 @@ internal fun CreateSessionSheet(
                 }
             }
 
-            Button(
+            PrimaryButton(
                 onClick = {
-                    if (isCreating || !targetReady) return@Button
+                    if (isCreating || !targetReady) return@PrimaryButton
                     scope.launch {
                         creating = true
                         createError = null

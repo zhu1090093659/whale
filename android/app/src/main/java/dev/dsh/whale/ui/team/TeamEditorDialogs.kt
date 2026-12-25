@@ -14,18 +14,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +39,13 @@ import dev.dsh.whale.team.TeamHubAgent
 import dev.dsh.whale.team.TeamHubStore
 import dev.dsh.whale.team.TeamIssueDraft
 import dev.dsh.whale.team.TeamMember
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.SecondaryButton
+import dev.dsh.whale.ui.components.WhaleMenu
+import dev.dsh.whale.ui.components.WhaleMenuItem
+import dev.dsh.whale.ui.components.WhaleTextField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -64,15 +64,15 @@ private fun ChoiceDropdown(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box(Modifier.fillMaxWidth()) {
-            OutlinedButton(
+            SecondaryButton(
                 enabled = enabled,
                 onClick = { menuOpen = true },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(selectedLabel, modifier = Modifier.weight(1f)) }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            WhaleMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 choices.forEach { choice ->
-                    DropdownMenuItem(
-                        text = { Text(choice.label) },
+                    WhaleMenuItem(
+                        label = choice.label,
                         onClick = {
                             onSelect(choice.id)
                             menuOpen = false
@@ -118,13 +118,13 @@ internal fun TeamCreateIssueDialog(
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.team_ui_new_issue), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                    TextButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.team_ui_cancel)) }
+                    QuietButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.team_ui_cancel)) }
                 }
                 Column(
                     Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    OutlinedTextField(
+                    WhaleTextField(
                         value = title,
                         onValueChange = { title = it },
                         modifier = Modifier.fillMaxWidth(),
@@ -132,7 +132,7 @@ internal fun TeamCreateIssueDialog(
                         singleLine = true,
                         enabled = !busy,
                     )
-                    OutlinedTextField(
+                    WhaleTextField(
                         value = description,
                         onValueChange = { description = it },
                         modifier = Modifier.fillMaxWidth(),
@@ -144,13 +144,13 @@ internal fun TeamCreateIssueDialog(
 
                     Text(stringResource(R.string.team_ui_assignee_type), style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
+                        FilterPill(
                             selected = kind == TeamAssigneeType.MEMBER,
                             enabled = !busy,
                             onClick = { kind = TeamAssigneeType.MEMBER; assigneeId = null },
                             label = { Text(stringResource(R.string.team_ui_a_member)) },
                         )
-                        FilterChip(
+                        FilterPill(
                             selected = kind == TeamAssigneeType.AGENT,
                             enabled = !busy,
                             onClick = { kind = TeamAssigneeType.AGENT; assigneeId = null },
@@ -203,10 +203,10 @@ internal fun TeamCreateIssueDialog(
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
                 Row(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Button(
+                    PrimaryButton(
                         enabled = title.trim().isNotEmpty() && !busy,
                         onClick = {
-                            if (submitting) return@Button
+                            if (submitting) return@PrimaryButton
                             submitting = true
                             val draft = TeamIssueDraft(
                                 title = title.trim(),
@@ -260,7 +260,7 @@ internal fun TeamInviteDialog(
         title = { Text(stringResource(R.string.team_ui_invite_member_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
+                WhaleTextField(
                     value = email,
                     onValueChange = { email = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -270,13 +270,13 @@ internal fun TeamInviteDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
+                    FilterPill(
                         selected = role == "member",
                         enabled = !busy,
                         onClick = { role = "member" },
                         label = { Text(stringResource(R.string.team_ui_role_member)) },
                     )
-                    FilterChip(
+                    FilterPill(
                         selected = role == "admin",
                         enabled = !busy,
                         onClick = { role = "admin" },
@@ -293,10 +293,10 @@ internal fun TeamInviteDialog(
             }
         },
         confirmButton = {
-            Button(
+            PrimaryButton(
                 enabled = email.trim().isNotEmpty() && !busy,
                 onClick = {
-                    if (submitting) return@Button
+                    if (submitting) return@PrimaryButton
                     submitting = true
                     scope.launch {
                         try {
@@ -313,6 +313,6 @@ internal fun TeamInviteDialog(
                 },
             ) { Text(stringResource(if (submitting) R.string.team_ui_sending else R.string.team_ui_send_invite)) }
         },
-        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.team_ui_cancel)) } },
+        dismissButton = { QuietButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.team_ui_cancel)) } },
     )
 }

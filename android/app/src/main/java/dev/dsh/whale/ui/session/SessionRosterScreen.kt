@@ -1,7 +1,10 @@
 package dev.dsh.whale.ui.session
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,51 +20,31 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,7 +64,28 @@ import dev.dsh.whale.session.model.RosterSectionHeader
 import dev.dsh.whale.session.model.SessionForkEntry
 import dev.dsh.whale.session.model.SessionForkOutcome
 import dev.dsh.whale.session.store.SessionState
+import dev.dsh.whale.ui.components.ButtonLabel
+import dev.dsh.whale.ui.components.CreateButton
 import dev.dsh.whale.ui.components.EmptyState
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.IconAction
+import dev.dsh.whale.ui.components.IconTile
+import dev.dsh.whale.ui.components.ListRow
+import dev.dsh.whale.ui.components.MenuCaption
+import dev.dsh.whale.ui.components.MenuDivider
+import dev.dsh.whale.ui.components.PageHeader
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.RefreshableBox
+import dev.dsh.whale.ui.components.RowDivider
+import dev.dsh.whale.ui.components.SearchField
+import dev.dsh.whale.ui.components.SecondaryButton
+import dev.dsh.whale.ui.components.StatusDot
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleMenu
+import dev.dsh.whale.ui.components.WhaleMenuItem
+import dev.dsh.whale.ui.components.groupedShape
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.launch
 
 private data class RenameTarget(val id: String, val currentTitle: String)
@@ -107,8 +111,8 @@ internal fun SessionRosterPane(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val sessionIdCopiedMsg = stringResource(R.string.session_id_copied)
-    var groupMenu by remember { mutableStateOf(false) }
-    var sortMenu by remember { mutableStateOf(false) }
+    var optionsOpen by remember { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
     var showInbox by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<RenameTarget?>(null) }
@@ -154,381 +158,234 @@ internal fun SessionRosterPane(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text(stringResource(R.string.session_sessions_title), fontWeight = FontWeight.SemiBold) },
-            actions = {
-                IconButton(
-                    onClick = {
-                        scope.launch {
-                            if (!state.isLive) sessionStore.reconnect("manual-refresh")
-                            sessionStore.refreshSessions()
-                        }
-                    },
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.session_refresh_sessions_cd))
-                }
-                IconButton(onClick = { onOpenCreate(null) }) {
-                    Icon(Icons.Default.Add, contentDescription = stringResource(R.string.session_new_session))
-                }
-            },
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-        )
-
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            LinkStatusBanner(
-                state = state,
-                sessionStore = sessionStore,
-                onOpenPairing = onOpenPairing,
-                onOpenConnection = onOpenConnection,
-            )
-            state.errorMessage?.let { error ->
-                SessionBanner(
-                    text = error,
-                    isError = true,
-                    onDismiss = { sessionStore.clearError() },
-                    actionLabel = if (state.isLive) stringResource(R.string.session_refresh) else stringResource(R.string.session_reconnect),
-                    onAction = {
-                        scope.launch {
-                            sessionStore.clearError()
-                            if (state.isLive) sessionStore.refreshSessions() else sessionStore.reconnect("error-retry")
-                        }
-                    },
-                )
-            }
-            if (menuNotice != null) {
-                SessionBanner(
-                    text = menuNotice!!,
-                    isError = menuNoticeIsError,
-                    onDismiss = { menuNotice = null },
-                )
-            }
-
-            OutlinedTextField(
-                value = filter.needle,
-                onValueChange = { onFilterChange(filter.copy(needle = it)) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                ),
-                placeholder = { Text(stringResource(R.string.session_search_hint), style = MaterialTheme.typography.bodyMedium) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                trailingIcon = {
-                    if (filter.needle.isNotEmpty()) {
-                        IconButton(onClick = { onFilterChange(filter.copy(needle = "")) }) {
-                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.session_clear_search), modifier = Modifier.size(18.dp))
-                        }
+    val subagentIds = remember(state.sessions) { state.sessions.filter { it.isSubagent }.mapTo(HashSet()) { it.id } }
+    val colors = WhaleTheme.colors
+    Box(modifier = modifier.fillMaxSize().background(colors.canvas)) {
+        Column(Modifier.fillMaxSize()) {
+            PageHeader(
+                title = stringResource(R.string.session_sessions_title),
+                status = { LinkChip(state, onClick = onOpenConnection) },
+                actions = {
+                    IconAction(WhaleIcons.Search, stringResource(R.string.session_search_sessions), { searchOpen = !searchOpen })
+                    Box {
+                        IconAction(
+                            WhaleIcons.Options, stringResource(R.string.session_list_options), { optionsOpen = true },
+                            flagged = filter.ordering == RosterOrdering.MANUAL || filter.hideBlank || filter.hideSubagent,
+                        )
+                        RosterOptionsMenu(
+                            filter, optionsOpen, { optionsOpen = false }, onFilterChange,
+                            onRefresh = {
+                                scope.launch {
+                                    if (!state.isLive) sessionStore.reconnect("manual-refresh")
+                                    sessionStore.refreshSessions()
+                                }
+                            },
+                        )
                     }
                 },
             )
-
+            AnimatedVisibility(searchOpen || filter.needle.isNotEmpty()) {
+                SearchField(
+                    value = filter.needle,
+                    onValueChange = { onFilterChange(filter.copy(needle = it)) },
+                    placeholder = stringResource(R.string.session_search_hint),
+                    clearDescription = stringResource(R.string.session_clear_search),
+                    autoFocus = filter.needle.isEmpty(),
+                    onClose = { searchOpen = false },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FilterChip(
-                    selected = filter.runningOnly,
-                    onClick = { onFilterChange(filter.copy(runningOnly = !filter.runningOnly, waitingOnly = false)) },
+                FilterPill(
+                    selected = !filter.runningOnly && !filter.waitingOnly && !showArchived,
+                    onClick = { showArchived = false; onFilterChange(filter.copy(runningOnly = false, waitingOnly = false)) },
+                    label = { Text(stringResource(R.string.session_filter_all)) },
+                )
+                FilterPill(
+                    selected = filter.runningOnly && !showArchived,
+                    onClick = { showArchived = false; onFilterChange(filter.copy(runningOnly = !filter.runningOnly, waitingOnly = false)) },
+                    leadingIcon = if (snapshot.inbox.runningCount > 0) ({ StatusDot(colors.running, size = 7.dp, live = true) }) else null,
                     label = { Text(if (snapshot.inbox.runningCount > 0) stringResource(R.string.session_filter_running_count, snapshot.inbox.runningCount) else stringResource(R.string.session_filter_running)) },
                 )
-                FilterChip(
-                    selected = filter.waitingOnly,
-                    onClick = { onFilterChange(filter.copy(waitingOnly = !filter.waitingOnly, runningOnly = false)) },
+                FilterPill(
+                    selected = filter.waitingOnly && !showArchived,
+                    onClick = { showArchived = false; onFilterChange(filter.copy(waitingOnly = !filter.waitingOnly, runningOnly = false)) },
+                    leadingIcon = if (snapshot.inbox.waitingCount > 0) ({ StatusDot(colors.warning, size = 7.dp) }) else null,
                     label = { Text(if (snapshot.inbox.waitingCount > 0) stringResource(R.string.session_filter_waiting_count, snapshot.inbox.waitingCount) else stringResource(R.string.session_filter_waiting)) },
                 )
-                Box {
-                    FilterChip(
-                        selected = filter.grouping != RosterGrouping.SINGLE,
-                        onClick = { groupMenu = true },
-                        label = {
-                            Text(
-                                when (filter.grouping) {
-                                    RosterGrouping.SINGLE -> stringResource(R.string.session_group_single)
-                                    RosterGrouping.WORKSPACE -> stringResource(R.string.session_group_workspace)
-                                    RosterGrouping.WORKSPACE_TREE -> stringResource(R.string.session_group_tree)
-                                },
-                            )
+                if (archived.isNotEmpty()) FilterPill(
+                    selected = showArchived,
+                    onClick = { showArchived = !showArchived },
+                    label = { Text(stringResource(R.string.session_archived_count, archived.size)) },
+                )
+            }
+
+            Column(Modifier.padding(horizontal = 16.dp).padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // The empty page below already explains a dead link and offers the same way back.
+                if (snapshot.empty != RosterEmpty.NotConnected || state.unpaired) LinkStatusBanner(state = state, sessionStore = sessionStore, onOpenPairing = onOpenPairing, onOpenConnection = onOpenConnection)
+                state.errorMessage?.let { error ->
+                    SessionBanner(
+                        text = error,
+                        isError = true,
+                        onDismiss = { sessionStore.clearError() },
+                        actionLabel = if (state.isLive) stringResource(R.string.session_refresh) else stringResource(R.string.session_reconnect),
+                        onAction = {
+                            scope.launch {
+                                sessionStore.clearError()
+                                if (state.isLive) sessionStore.refreshSessions() else sessionStore.reconnect("error-retry")
+                            }
                         },
-                        trailingIcon = { Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
-                    DropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
-                        listOf(
-                            RosterGrouping.SINGLE to stringResource(R.string.session_group_single),
-                            RosterGrouping.WORKSPACE to stringResource(R.string.session_group_workspace_menu),
-                            RosterGrouping.WORKSPACE_TREE to stringResource(R.string.session_group_tree_menu),
-                        ).forEach { (grouping, title) ->
-                            DropdownMenuItem(
-                                text = { Text(title) },
-                                onClick = {
-                                    groupMenu = false
-                                    onFilterChange(filter.copy(grouping = grouping))
-                                },
-                                trailingIcon = if (filter.grouping == grouping) ({
-                                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                                }) else null,
-                            )
-                        }
-                    }
                 }
-                Box {
-                    FilterChip(
-                        selected = filter.ordering == RosterOrdering.MANUAL || filter.hideBlank || filter.hideSubagent,
-                        onClick = { sortMenu = true },
-                        label = { Text(if (filter.ordering == RosterOrdering.MANUAL) stringResource(R.string.session_sort_manual_short) else stringResource(R.string.session_sort_recent_short)) },
-                        trailingIcon = { Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    )
-                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.session_sort_recent_first)) },
-                            onClick = { onFilterChange(filter.copy(ordering = RosterOrdering.RECENT)); sortMenu = false },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.session_sort_manual_order)) },
-                            onClick = { onFilterChange(filter.copy(ordering = RosterOrdering.MANUAL, grouping = RosterGrouping.SINGLE)); sortMenu = false },
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.session_hide_blank)) },
-                            trailingIcon = { Checkbox(checked = filter.hideBlank, onCheckedChange = null) },
-                            onClick = { onFilterChange(filter.copy(hideBlank = !filter.hideBlank)) },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.session_hide_subagent)) },
-                            trailingIcon = { Checkbox(checked = filter.hideSubagent, onCheckedChange = null) },
-                            onClick = { onFilterChange(filter.copy(hideSubagent = !filter.hideSubagent)) },
-                        )
-                    }
-                }
-                if (archived.isNotEmpty()) {
-                    FilterChip(
-                        selected = showArchived,
-                        onClick = { showArchived = !showArchived },
-                        label = { Text(stringResource(R.string.session_archived_count, archived.size)) },
-                    )
+                menuNotice?.let { SessionBanner(text = it, isError = menuNoticeIsError, onDismiss = { menuNotice = null }) }
+                if (!snapshot.inbox.isEmpty) WaitingStrip(snapshot.inbox.waitingCount) { showInbox = true }
+                if (canReorderRoster(filter) && snapshot.flatCount > 1) {
+                    Text(stringResource(R.string.session_manual_order_hint), style = MaterialTheme.typography.labelSmall, color = colors.textFaint, modifier = Modifier.padding(horizontal = 4.dp))
                 }
             }
-        }
 
-        if (state.rosterLoading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp))
-        }
-
-        if (!snapshot.inbox.isEmpty) {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clickable { showInbox = true },
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            RefreshableBox(
+                onRefresh = {
+                    if (!state.isLive) sessionStore.reconnect("manual-refresh")
+                    sessionStore.refreshSessions()
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (snapshot.inbox.waitingCount == 1) stringResource(R.string.session_inbox_waiting_one) else stringResource(R.string.session_inbox_waiting_many, snapshot.inbox.waitingCount),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
+                val emptyReason = snapshot.empty
+                if (emptyReason != null && !showArchived) {
+                    RosterEmptyBody(
+                        reason = emptyReason,
+                        linkDetail = linkDetail(state),
+                        nothingWaiting = filter.waitingOnly && snapshot.inbox.waitingCount == 0,
+                        onReconnect = { sessionStore.reconnect("empty-roster") },
+                        onCreate = { onOpenCreate(null) },
+                        onClearFilters = {
+                            onFilterChange(filter.copy(needle = "", runningOnly = false, waitingOnly = false, hideBlank = false, hideSubagent = false))
+                        },
                     )
-                    Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-
-        if (canReorderRoster(filter) && snapshot.flatCount > 1) {
-            Text(
-                text = stringResource(R.string.session_manual_order_hint),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-            )
-        }
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val emptyReason = snapshot.empty
-            if (emptyReason != null) {
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    when (emptyReason) {
-                        RosterEmpty.NotConnected -> {
-                            EmptyState(stringResource(R.string.session_empty_not_connected_title), stringResource(R.string.session_empty_not_connected_detail))
-                            OutlinedButton(onClick = { sessionStore.reconnect("empty-roster") }) { Text(stringResource(R.string.session_reconnect)) }
-                        }
-                        RosterEmpty.Listing -> {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
-                            Text(stringResource(R.string.session_listing_sessions), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
-                        }
-                        RosterEmpty.NoSessions -> {
-                            EmptyState(stringResource(R.string.session_empty_no_sessions_title), stringResource(R.string.session_empty_no_sessions_detail))
-                            Button(onClick = { onOpenCreate(null) }, modifier = Modifier.padding(top = 8.dp)) { Text(stringResource(R.string.session_new_session)) }
-                        }
-                        RosterEmpty.NoMatches -> {
-                            EmptyState(
-                                title = if (filter.waitingOnly && snapshot.inbox.waitingCount == 0) stringResource(R.string.session_empty_nothing_waiting_title) else stringResource(R.string.session_empty_no_matches_title),
-                                detail = stringResource(R.string.session_empty_no_matches_detail),
-                            )
-                            OutlinedButton(
-                                onClick = {
-                                    onFilterChange(
-                                        filter.copy(needle = "", runningOnly = false, waitingOnly = false, hideBlank = false, hideSubagent = false),
-                                    )
-                                },
-                                modifier = Modifier.padding(top = 8.dp),
-                            ) { Text(stringResource(R.string.session_clear_filters)) }
-                        }
-                    }
-                }
-            } else {
-                LazyColumn(
-                    state = rosterListState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    for (group in snapshot.groups) {
-                        val title = group.header.title
-                        if (group.header !is RosterSectionHeader.None && title != null) {
-                            item(key = "header/${group.id}", contentType = "header") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        onFilterChange(filter.toggleSection(group.id))
-                                    }.padding(horizontal = 4.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    FoldChevron(open = group.isOpen, contentDescription = if (group.isOpen) stringResource(R.string.session_collapse_group) else stringResource(R.string.session_expand_group))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    Text(group.totalRows.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(
+                        state = rosterListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 96.dp),
+                    ) {
+                        if (!showArchived) for (group in snapshot.groups) {
+                            val title = group.header.title
+                            if (group.header !is RosterSectionHeader.None && title != null) {
+                                item(key = "header/${group.id}", contentType = "header") {
+                                    RosterGroupHeader(title, group.totalRows, group.isOpen) { onFilterChange(filter.toggleSection(group.id)) }
                                 }
                             }
-                        }
-                        items(items = group.rows, key = { "row/${group.id}/${it.id}" }) { row ->
-                            val position = snapshot.positions[row.id]
-                            val treeParent = row.id.takeIf { it in group.parentIds }
-                            val hasCollapsedParent = treeParent != null && treeParent in filter.collapsedParents
-                            val menuItems = remember(state.effectiveCapabilities, state.workspaces?.pinnedSessionIDs, row.id, row.isRunning) {
-                                RosterRowMenu.items(
-                                    capabilities = state.effectiveCapabilities,
-                                    pinnedSessionIds = state.workspaces?.pinnedSessionIDs,
-                                    sessionId = row.id,
-                                    isRunning = row.isRunning,
-                                )
-                            }
-                            RosterRowItem(
-                                row = row,
-                                showWorkspace = group.header !is RosterSectionHeader.Workspace,
-                                menuItems = menuItems,
-                                selected = highlightedSessionId == row.id,
-                                collapsedParent = hasCollapsedParent,
-                                onToggleTree = if (treeParent != null) ({ onFilterChange(filter.toggleParent(treeParent)) }) else null,
-                                onOpen = { onOpenSession(row.id) },
-                                onRename = {
-                                    renameTarget = RenameTarget(row.id, state.titles[row.id] ?: if (row.hasName) row.label else "")
-                                },
-                                onArchive = { archiveTarget = ArchiveTarget(row.id, row.label, row.isRunning) },
-                                onFork = {
-                                    scope.launch {
-                                        menuNotice = null
-                                        val outcome = sessionStore.forkSession(
-                                            sessionId = row.id,
-                                            entry = SessionForkEntry.ROSTER_ROW,
-                                            openChild = false,
+                            itemsIndexed(items = group.rows, key = { _, row -> "row/${group.id}/${row.id}" }) { rowIndex, row ->
+                                val position = snapshot.positions[row.id]
+                                val treeParent = row.id.takeIf { it in group.parentIds }
+                                val hasCollapsedParent = treeParent != null && treeParent in filter.collapsedParents
+                                val menuItems = remember(state.effectiveCapabilities, state.workspaces?.pinnedSessionIDs, row.id, row.isRunning) {
+                                    RosterRowMenu.items(
+                                        capabilities = state.effectiveCapabilities,
+                                        pinnedSessionIds = state.workspaces?.pinnedSessionIDs,
+                                        sessionId = row.id,
+                                        isRunning = row.isRunning,
+                                    )
+                                }
+                                RosterRowItem(
+                                    row = row,
+                                    isSubagent = row.id in subagentIds,
+                                    first = rowIndex == 0,
+                                    last = rowIndex == group.rows.lastIndex,
+                                    showWorkspace = group.header !is RosterSectionHeader.Workspace,
+                                    menuItems = menuItems,
+                                    selected = highlightedSessionId == row.id,
+                                    collapsedParent = hasCollapsedParent,
+                                    onToggleTree = if (treeParent != null) ({ onFilterChange(filter.toggleParent(treeParent)) }) else null,
+                                    onOpen = { onOpenSession(row.id) },
+                                    onRename = {
+                                        renameTarget = RenameTarget(row.id, state.titles[row.id] ?: if (row.hasName) row.label else "")
+                                    },
+                                    onArchive = { archiveTarget = ArchiveTarget(row.id, row.label, row.isRunning) },
+                                    onFork = {
+                                        scope.launch {
+                                            menuNotice = null
+                                            val outcome = sessionStore.forkSession(
+                                                sessionId = row.id,
+                                                entry = SessionForkEntry.ROSTER_ROW,
+                                                openChild = false,
+                                            )
+                                            when (outcome) {
+                                                is SessionForkOutcome.Forked -> {
+                                                    sessionStore.refreshSessions()
+                                                    onOpenSession(outcome.value.id)
+                                                }
+                                                is SessionForkOutcome.NotForked -> reportOutcome(outcome.report)
+                                            }
+                                        }
+                                    },
+                                    onCopyId = {
+                                        clipboard.setText(AnnotatedString(row.id))
+                                        reportOutcome(sessionIdCopiedMsg, isError = false)
+                                    },
+                                    onAdminOutcome = { action ->
+                                        scope.launch {
+                                            menuNotice = null
+                                            val outcome = when (action) {
+                                                RosterRowAction.PIN -> sessionStore.pinSession(row.id)
+                                                RosterRowAction.UNPIN -> sessionStore.unpinSession(row.id)
+                                                else -> null
+                                            }
+                                            if (outcome != null) reportOutcome(outcome.report)
+                                        }
+                                    },
+                                    reorder = if (canReorderRoster(filter) && position != null) {
+                                        val current = position
+                                        RosterReorderHandles(
+                                            canMoveUp = current > 0,
+                                            canMoveDown = current < snapshot.displayedIds.lastIndex,
+                                            onMoveUp = {
+                                                onFilterChange(
+                                                    filter.copy(
+                                                        manualOrder = moveRosterRow(filter.manualOrder, snapshot.displayedIds, current, current - 1),
+                                                    ),
+                                                )
+                                            },
+                                            onMoveDown = {
+                                                onFilterChange(
+                                                    filter.copy(
+                                                        manualOrder = moveRosterRow(filter.manualOrder, snapshot.displayedIds, current, current + 1),
+                                                    ),
+                                                )
+                                            },
                                         )
-                                        when (outcome) {
-                                            is SessionForkOutcome.Forked -> {
-                                                sessionStore.refreshSessions()
-                                                onOpenSession(outcome.value.id)
-                                            }
-                                            is SessionForkOutcome.NotForked -> reportOutcome(outcome.report)
-                                        }
-                                    }
-                                },
-                                onCopyId = {
-                                    clipboard.setText(AnnotatedString(row.id))
-                                    reportOutcome(sessionIdCopiedMsg, isError = false)
-                                },
-                                onAdminOutcome = { action ->
-                                    scope.launch {
-                                        menuNotice = null
-                                        val outcome = when (action) {
-                                            RosterRowAction.PIN -> sessionStore.pinSession(row.id)
-                                            RosterRowAction.UNPIN -> sessionStore.unpinSession(row.id)
-                                            else -> null
-                                        }
-                                        if (outcome != null) reportOutcome(outcome.report)
-                                    }
-                                },
-                                reorder = if (canReorderRoster(filter) && position != null) {
-                                    val current = position
-                                    RosterReorderHandles(
-                                        canMoveUp = current > 0,
-                                        canMoveDown = current < snapshot.displayedIds.lastIndex,
-                                        onMoveUp = {
-                                            onFilterChange(
-                                                filter.copy(
-                                                    manualOrder = moveRosterRow(filter.manualOrder, snapshot.displayedIds, current, current - 1),
-                                                ),
-                                            )
-                                        },
-                                        onMoveDown = {
-                                            onFilterChange(
-                                                filter.copy(
-                                                    manualOrder = moveRosterRow(filter.manualOrder, snapshot.displayedIds, current, current + 1),
-                                                ),
-                                            )
-                                        },
-                                    )
-                                } else null,
-                            )
-                            LaunchedEffect(row.id, position) {
-                                if (position != null) sessionStore.pageTitles(snapshot.displayedIds, appearedAt = position)
+                                    } else null,
+                                )
+                                LaunchedEffect(row.id, position) {
+                                    if (position != null) sessionStore.pageTitles(snapshot.displayedIds, appearedAt = position)
+                                }
                             }
                         }
-                    }
-
-                    if (showArchived && archived.isNotEmpty()) {
-                        item(key = "archived-header", contentType = "header") {
-                            SectionLabel(stringResource(R.string.session_archived_sessions_label), modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
-                        }
-                        items(items = archived, key = { "archived/${it.id}" }) { session ->
-                            val name = Roster.label(session, state.titles)
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f).clickable { onOpenSession(session.id) }) {
-                                        Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        relativeTimeText(session.updatedAt)?.let { RowMetaText(it) }
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                val outcome = sessionStore.unarchiveSession(session.id)
-                                                reportOutcome(outcome.report)
-                                            }
+                        if (showArchived) itemsIndexed(items = archived, key = { _, session -> "archived/${session.id}" }) { index, session ->
+                            Surface(onClick = { onOpenSession(session.id) }, modifier = Modifier.fillMaxWidth(), shape = groupedShape(index == 0, index == archived.lastIndex), color = colors.card) {
+                                Column {
+                                    if (index > 0) RowDivider()
+                                    ListRow(
+                                        title = Roster.label(session, state.titles),
+                                        subtitle = relativeTimeText(session.updatedAt),
+                                        trailing = {
+                                            QuietButton(onClick = { scope.launch { reportOutcome(sessionStore.unarchiveSession(session.id).report) } }) { Text(stringResource(R.string.session_unarchive)) }
                                         },
-                                    ) { Text(stringResource(R.string.session_unarchive)) }
+                                    )
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+        if (state.sessions.isNotEmpty() && !showArchived) {
+            CreateButton(stringResource(R.string.session_new_session), WhaleIcons.Compose, { onOpenCreate(null) }, Modifier.align(Alignment.BottomEnd).padding(16.dp))
         }
     }
 
@@ -567,8 +424,104 @@ private class RosterReorderHandles(
 )
 
 @Composable
+private fun RosterOptionsMenu(filter: SessionRosterFilter, expanded: Boolean, onDismiss: () -> Unit, onFilterChange: (SessionRosterFilter) -> Unit, onRefresh: () -> Unit) {
+    WhaleMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        MenuCaption(stringResource(R.string.session_group_caption))
+        listOf(
+            RosterGrouping.SINGLE to R.string.session_group_single,
+            RosterGrouping.WORKSPACE to R.string.session_group_workspace_menu,
+            RosterGrouping.WORKSPACE_TREE to R.string.session_group_tree_menu,
+        ).forEach { (grouping, title) ->
+            WhaleMenuItem(stringResource(title), { onDismiss(); onFilterChange(filter.copy(grouping = grouping)) }, checked = filter.grouping == grouping)
+        }
+        MenuDivider()
+        MenuCaption(stringResource(R.string.session_sort_caption))
+        WhaleMenuItem(stringResource(R.string.session_sort_recent_first), { onDismiss(); onFilterChange(filter.copy(ordering = RosterOrdering.RECENT)) }, checked = filter.ordering == RosterOrdering.RECENT)
+        WhaleMenuItem(
+            stringResource(R.string.session_sort_manual_order),
+            { onDismiss(); onFilterChange(filter.copy(ordering = RosterOrdering.MANUAL, grouping = RosterGrouping.SINGLE)) },
+            checked = filter.ordering == RosterOrdering.MANUAL,
+        )
+        MenuDivider()
+        MenuCaption(stringResource(R.string.session_show_caption))
+        WhaleMenuItem(stringResource(R.string.session_hide_blank), { onFilterChange(filter.copy(hideBlank = !filter.hideBlank)) }, checked = filter.hideBlank)
+        WhaleMenuItem(stringResource(R.string.session_hide_subagent), { onFilterChange(filter.copy(hideSubagent = !filter.hideSubagent)) }, checked = filter.hideSubagent)
+        MenuDivider()
+        WhaleMenuItem(stringResource(R.string.session_refresh_sessions_cd), { onDismiss(); onRefresh() }, icon = WhaleIcons.Refresh)
+    }
+}
+
+@Composable
+private fun WaitingStrip(count: Int, onClick: () -> Unit) {
+    val colors = WhaleTheme.colors
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.soft(colors.warning)).clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 46.dp).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(WhaleIcons.Waiting, contentDescription = null, tint = colors.warning, modifier = Modifier.size(18.dp))
+        Text(
+            if (count == 1) stringResource(R.string.session_inbox_waiting_one) else stringResource(R.string.session_inbox_waiting_many, count),
+            style = MaterialTheme.typography.labelLarge, color = colors.text, modifier = Modifier.weight(1f),
+        )
+        Icon(WhaleIcons.Forward, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(17.dp))
+    }
+}
+
+@Composable
+private fun RosterGroupHeader(title: String, count: Int, open: Boolean, onToggle: () -> Unit) {
+    val colors = WhaleTheme.colors
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onToggle).heightIn(min = 38.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(WhaleIcons.Folder, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(15.dp))
+            Text(title, style = MaterialTheme.typography.labelLarge, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(count.toString(), style = MaterialTheme.typography.labelMedium, color = colors.textFaint)
+        }
+        FoldChevron(open = open, contentDescription = stringResource(if (open) R.string.session_collapse_group else R.string.session_expand_group))
+    }
+}
+
+@Composable
+private fun RosterEmptyBody(reason: RosterEmpty, linkDetail: String?, nothingWaiting: Boolean, onReconnect: () -> Unit, onCreate: () -> Unit, onClearFilters: () -> Unit) {
+    // Scrollable so pull-to-refresh still answers on an empty page.
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        when (reason) {
+            RosterEmpty.NotConnected -> {
+                EmptyState(stringResource(R.string.session_empty_not_connected_title), linkDetail ?: stringResource(R.string.session_empty_not_connected_detail), icon = WhaleIcons.Offline)
+                SecondaryButton(onClick = onReconnect) { ButtonLabel(stringResource(R.string.session_reconnect), WhaleIcons.Refresh) }
+            }
+            RosterEmpty.Listing -> {
+                CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
+                Text(stringResource(R.string.session_listing_sessions), style = MaterialTheme.typography.bodyMedium, color = WhaleTheme.colors.textMuted, modifier = Modifier.padding(top = 14.dp))
+            }
+            RosterEmpty.NoSessions -> {
+                EmptyState(stringResource(R.string.session_empty_no_sessions_title), stringResource(R.string.session_empty_no_sessions_detail), icon = WhaleIcons.Sessions)
+                PrimaryButton(onClick = onCreate) { ButtonLabel(stringResource(R.string.session_new_session), WhaleIcons.Compose) }
+            }
+            RosterEmpty.NoMatches -> {
+                EmptyState(
+                    title = stringResource(if (nothingWaiting) R.string.session_empty_nothing_waiting_title else R.string.session_empty_no_matches_title),
+                    detail = stringResource(R.string.session_empty_no_matches_detail),
+                    icon = if (nothingWaiting) WhaleIcons.Check else WhaleIcons.Search,
+                )
+                SecondaryButton(onClick = onClearFilters) { Text(stringResource(R.string.session_clear_filters)) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun RosterRowItem(
     row: RosterRow,
+    isSubagent: Boolean,
+    first: Boolean,
+    last: Boolean,
     showWorkspace: Boolean,
     menuItems: List<RosterRowMenuItem>,
     selected: Boolean,
@@ -582,78 +535,67 @@ private fun RosterRowItem(
     onAdminOutcome: (RosterRowAction) -> Unit,
     reorder: RosterReorderHandles?,
 ) {
+    val colors = WhaleTheme.colors
     var menuOpen by remember { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-        ),
+    val shape = groupedShape(first, last)
+    val hue = when { row.waitingOnYou -> colors.warning; row.isRunning -> colors.running; else -> null }
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(if (selected) colors.accentSoft else colors.card)
+            .combinedClickable(onLongClickLabel = stringResource(R.string.session_actions_cd), onLongClick = { menuOpen = true }, onClick = onOpen),
     ) {
+        if (!first) RowDivider(64.dp + (row.depth * 16).dp)
         Row(
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 12.dp + (row.depth * 14).dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(start = 14.dp + (row.depth * 16).dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (onToggleTree != null) {
-                IconButton(onClick = onToggleTree, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        imageVector = if (collapsedParent) Icons.Default.KeyboardArrowRight else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (collapsedParent) stringResource(R.string.session_expand_child_sessions) else stringResource(R.string.session_collapse_child_sessions),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
+            Box {
+                IconTile(when { row.waitingOnYou -> WhaleIcons.Waiting; isSubagent -> WhaleIcons.Agent; else -> WhaleIcons.Session }, hue = hue)
+                if (row.isRunning) StatusDot(colors.running, Modifier.align(Alignment.BottomEnd), live = true, size = 9.dp)
             }
-            val dotColor: Color = when {
-                row.waitingOnYou -> sessionWarningColor()
-                row.isRunning -> sessionRunningColor()
-                else -> MaterialTheme.colorScheme.outline
-            }
-            RunDot(dotColor)
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(13.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = row.label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (row.hasName) FontWeight.Medium else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    relativeTimeText(row.updatedAt)?.let { RowMetaText(it) }
-                    val ws = row.workspaceShort
-                    if (showWorkspace && !ws.isNullOrBlank() && ws != row.label) RowMetaText(ws)
-                    val runningWord = row.runningWord
-                    if (runningWord != null) {
+                Text(text = row.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, color = if (row.hasName) colors.text else colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (row.waitingOnYou) {
+                        Text(stringResource(R.string.session_needs_answer), style = MaterialTheme.typography.labelSmall, color = colors.warning)
+                    } else if (row.runningWord != null) {
                         Text(
-                            text = if (runningWord == "running a subagent") stringResource(R.string.session_running_a_subagent) else stringResource(R.string.session_running),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = sessionRunningColor(),
+                            stringResource(if (row.runningWord == "running a subagent") R.string.session_running_a_subagent else R.string.session_running),
+                            style = MaterialTheme.typography.labelSmall, color = colors.running,
                         )
                     }
-                    if (row.waitingOnYou) {
-                        Text(stringResource(R.string.session_needs_answer), style = MaterialTheme.typography.labelSmall, color = sessionWarningColor())
-                    }
+                    val workspace = row.workspaceShort?.takeIf { showWorkspace && it.isNotBlank() && it != row.label }
+                    listOfNotNull(relativeTimeText(row.updatedAt), workspace).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { RowMetaText(it) }
                 }
+            }
+            if (onToggleTree != null) {
+                IconAction(
+                    if (collapsedParent) WhaleIcons.Forward else WhaleIcons.Down,
+                    stringResource(if (collapsedParent) R.string.session_expand_child_sessions else R.string.session_collapse_child_sessions),
+                    onToggleTree, size = 34.dp, iconSize = 17.dp, tint = colors.textMuted,
+                )
             }
             if (reorder != null) {
-                IconButton(onClick = reorder.onMoveUp, enabled = reorder.canMoveUp, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.session_move_session_up), modifier = Modifier.size(18.dp).rotate(180f))
-                }
-                IconButton(onClick = reorder.onMoveDown, enabled = reorder.canMoveDown, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.session_move_session_down), modifier = Modifier.size(18.dp))
-                }
+                IconAction(WhaleIcons.Up, stringResource(R.string.session_move_session_up), reorder.onMoveUp, enabled = reorder.canMoveUp, size = 34.dp, iconSize = 18.dp, tint = colors.textMuted)
+                IconAction(WhaleIcons.Down, stringResource(R.string.session_move_session_down), reorder.onMoveDown, enabled = reorder.canMoveDown, size = 34.dp, iconSize = 18.dp, tint = colors.textMuted)
             }
             Box {
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.session_actions_cd), modifier = Modifier.size(20.dp))
-                }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                IconAction(WhaleIcons.More, stringResource(R.string.session_actions_cd), { menuOpen = true }, size = 38.dp, iconSize = 18.dp, tint = colors.textFaint)
+                WhaleMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     menuItems.forEach { item ->
-                        DropdownMenuItem(
-                            text = { Text(rosterActionTitle(item.title)) },
+                        val danger = item.action == RosterRowAction.ARCHIVE
+                        if (danger) MenuDivider()
+                        WhaleMenuItem(
+                            label = rosterActionTitle(item.title),
+                            icon = when (item.action) {
+                                RosterRowAction.PIN -> WhaleIcons.Pin
+                                RosterRowAction.UNPIN -> WhaleIcons.Unpin
+                                RosterRowAction.RENAME -> WhaleIcons.Edit
+                                RosterRowAction.FORK -> WhaleIcons.Fork
+                                RosterRowAction.ARCHIVE -> WhaleIcons.Archive
+                                RosterRowAction.COPY_SESSION_ID -> WhaleIcons.Copy
+                            },
+                            danger = danger,
                             onClick = {
                                 menuOpen = false
                                 when (item.action) {

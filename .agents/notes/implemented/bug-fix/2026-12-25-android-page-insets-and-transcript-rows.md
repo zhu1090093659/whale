@@ -24,3 +24,5 @@ Status: implemented
 ## Consequences
 
 新增 `CompactFrameInsetsTest`（顶部只算一次、底部与键盘不重复计算）和 `TranscriptTimelineTest`（跟随规则、分组规则），后者在出现重组循环时会超时失败；为此单元测试依赖加入 `ui-test-junit4`。版面经 Robolectric 渲染图目检，未在真机复验；设置、任务、小队、团队页只受框架与主题改动影响，未逐页渲染。
+
+收起底栏的规则后来扩展到所有标签页的二级页，见[界面重构记录](../feature/2026-12-25-android-ui-redesign.md)。

@@ -84,8 +84,8 @@
     <string name="account_ui_addresses_saved">地址已保存。</string>
     <string name="account_ui_addresses_saved_signed_out">地址已保存。此前服务器上的会话已退出登录。</string>
     <string name="account_ui_addresses_saved_using">地址已保存。账号存储现在使用 %1$s。</string>
-    <string name="account_ui_no_account_service_active">AccountStore 尚未启用账号服务。请保存，或点击下方按钮以探测并应用 %1$s。</string>
-    <string name="account_ui_account_store_still_using">在应用 %2$s 之前，AccountStore 仍使用 %1$s。</string>
+    <string name="account_ui_no_account_service_active">账号服务尚未启用。请保存，或点击下方按钮检查并应用 %1$s。</string>
+    <string name="account_ui_account_store_still_using">在应用 %2$s 之前，仍使用 %1$s。</string>
     <string name="account_ui_probe_and_connect_account">探测并连接账号服务</string>
     <string name="account_ui_account_service_origin">账号服务源地址</string>
     <string name="account_ui_account_origin_placeholder">https://account.example.com</string>
@@ -120,7 +120,6 @@
     <string name="account_ui_retry_apple_response">使用此 Apple 登录响应重试</string>
     <string name="account_ui_legal_label">法律条款：</string>
     <string name="account_ui_linked_sign_in_methods">已关联的登录方式</string>
-    <string name="account_ui_no_methods_linked">尚未关联登录方式</string>
     <string name="account_ui_identity_list_empty">身份信息列表为空。请刷新资料以加载已关联的身份。</string>
     <string name="account_ui_earlier">更早</string>
     <string name="account_ui_linked_at_format">关联于 %1$s</string>
@@ -183,7 +182,6 @@
     <string name="account_ui_signed_in_apple">已使用 Apple 登录。</string>
     <string name="account_ui_stale_sign_in_link_notice">该登录链接在其浏览器流程结束后才到达。请再次点击“登录”以发起新流程。</string>
     <string name="account_ui_completing_sign_in">正在完成登录…</string>
-    <string name="account_ui_session">会话</string>
     <string name="account_ui_sign_out">退出登录</string>
     <string name="account_ui_delete_account">删除账号</string>
     <string name="account_ui_delete_account_note">删除账号会从服务器移除你的账号、会话及已保存的配对保险库。Google Play 订阅需在 Google Play 中单独管理。</string>
@@ -192,10 +190,6 @@
     <string name="account_ui_no_relay_grant_issued">服务器本次未签发中继授权。</string>
     <string name="account_ui_account_and_subscription">账号与订阅</string>
     <string name="account_ui_refresh">刷新</string>
-    <string name="account_ui_tab_account">账号</string>
-    <string name="account_ui_tab_plan">方案</string>
-    <string name="account_ui_tab_vault">保险库</string>
-    <string name="account_ui_tab_servers">服务器</string>
     <string name="account_ui_unlink_title_format">解除关联 %1$s？</string>
     <string name="account_ui_unlink_message_format">解除关联后，除非再次关联，否则你将无法使用 %1$s 登录此 Whale 账号。</string>
     <string name="account_ui_delete_account_title">删除此账号？</string>
@@ -208,12 +202,10 @@
     <string name="account_ui_private_relay">私密中继</string>
     <string name="account_ui_unknown_time">未知时间</string>
     <string name="account_ui_session_expires_format">会话到期时间：%1$s</string>
-    <string name="account_ui_refreshing">正在刷新…</string>
-    <string name="account_ui_refresh_profile">刷新资料</string>
     <string name="account_ui_not_signed_in">未登录</string>
     <string name="account_ui_session_inactive_hint">你的会话未处于活跃状态。请在下方登录以同步方案和配对信息。</string>
     <string name="account_ui_account_service_not_configured">未配置账号服务</string>
-    <string name="account_ui_account_store_no_api_hint">AccountStore 未配置账号接口。请先选择并探测账号服务地址，再登录。</string>
+    <string name="account_ui_account_store_no_api_hint">请先选择并检查账号服务器地址，再登录。</string>
     <string name="account_ui_configure_server">配置服务器</string>
     <string name="account_ui_relay_and_push_relay">中继与推送中继</string>
     <string name="account_ui_relay_eligible">可用中继</string>
@@ -493,7 +485,6 @@
     <string name="team_ui_live_socket_closed">实时连接已关闭。</string>
     <string name="team_ui_back_to_team">返回团队</string>
     <string name="team_ui_issue_fallback_title">任务</string>
-    <string name="team_ui_team_id_title_format">团队 %1$s</string>
     <string name="team_ui_choose_team">选择团队</string>
     <string name="team_ui_switch_team_desc">切换团队</string>
     <string name="team_ui_enter_team_id_ellipsis">输入团队 ID…</string>
@@ -560,4 +551,6 @@
     <string name="team_ui_team_hub_origin">Team Hub 源地址</string>
     <string name="team_ui_hub_origin_placeholder">https://hub.example.com</string>
     <string name="team_ui_paste_callback">粘贴回调</string>
+    <string name="team_ui_advanced_hub">Team Hub 地址</string>
+    <string name="team_ui_socket_live_desc">实时更新已开启</string>
 </resources>

@@ -1,14 +1,14 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package dev.dsh.whale.ui.orchestration
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,43 +16,27 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,8 +45,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.core.ProtocolV1
@@ -75,6 +57,23 @@ import dev.dsh.whale.orchestration.BoardStore
 import dev.dsh.whale.orchestration.BoardTask
 import dev.dsh.whale.orchestration.BoardWriteOutcome
 import dev.dsh.whale.orchestration.StoreAvailability
+import dev.dsh.whale.ui.components.CreateButton
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.GroupLabel
+import dev.dsh.whale.ui.components.IconAction
+import dev.dsh.whale.ui.components.ListGroup
+import dev.dsh.whale.ui.components.ListRow
+import dev.dsh.whale.ui.components.PageHeader
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.RefreshableBox
+import dev.dsh.whale.ui.components.RowDivider
+import dev.dsh.whale.ui.components.SearchField
+import dev.dsh.whale.ui.components.StatusDot
+import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.SwitchRow
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSheet
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -84,17 +83,18 @@ fun BoardRoute(
     onOpenSession: (String) -> Unit,
     modifier: Modifier = Modifier,
     isTabActive: Boolean = true,
+    onDetailOpenChange: (Boolean) -> Unit = {},
 ) {
     val boardState by boardStore.state.collectAsState()
     val scope = rememberCoroutineScope()
     var searchText by remember { mutableStateOf(boardState.query.needle) }
     var showsSubtasks by rememberSaveable { mutableStateOf(true) }
     var archivedOnly by rememberSaveable { mutableStateOf(false) }
-    var selectedColumnWire by rememberSaveable { mutableStateOf(BoardColumn.displayOrder.first().wire) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var showOptions by remember { mutableStateOf(false) }
     var taskStack by remember { mutableStateOf<List<String>>(emptyList()) }
     var showNewTask by remember { mutableStateOf(false) }
     var newTaskParentId by remember { mutableStateOf<String?>(null) }
-    var tagMenuOpen by remember { mutableStateOf(false) }
     var quickWriting by remember { mutableStateOf(false) }
     var quickError by remember { mutableStateOf<String?>(null) }
     var quickCode by remember { mutableStateOf<String?>(null) }
@@ -111,11 +111,15 @@ fun BoardRoute(
         }
     }
 
+    suspend fun readBoard() {
+        boardStore.load()
+        boardStore.loadOptions()
+    }
+
     fun reloadBoard() {
         scope.launch {
             try {
-                boardStore.load()
-                boardStore.loadOptions()
+                readBoard()
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -199,319 +203,182 @@ fun BoardRoute(
     } else {
         queryGroups.sumOf { group -> group.tasks.count { it.isOnBoard && BoardRules.isSubtask(it) } }
     }
-    val selectedIndex = BoardColumn.displayOrder.indexOfFirst { it.wire == selectedColumnWire }
-        .coerceAtLeast(0)
-    val selectedColumn = BoardColumn.displayOrder[selectedIndex]
+    val filtered = boardState.query.tag != null || archivedOnly || !showsSubtasks
 
-    BoxWithConstraints(modifier.fillMaxSize()) {
+    // Keyed on the load so the first board decides the landing page; later refreshes leave the reader where they are.
+    val pager = key(boardState.isLoaded) {
+        rememberPagerState(initialPage = BoardColumn.displayOrder.indexOf(landingColumn(laneTasks.mapValues { it.value.size }))) { BoardColumn.displayOrder.size }
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize().background(WhaleTheme.colors.canvas)) {
         val isWide = maxWidth >= 840.dp
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = stringResource(R.string.orch_task_board_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+        val openTaskId = taskStack.lastOrNull()
+        val detailCovers = !isWide && openTaskId != null
+        LaunchedEffect(detailCovers) { onDetailOpenChange(detailCovers) }
+
+        Column(Modifier.fillMaxSize()) {
+            PageHeader(
+                title = stringResource(R.string.orch_task_board_title),
+                status = boardState.power?.takeIf { it.runningSessions > 0 }?.let { power ->
+                    { StatusPill(stringResource(R.string.orch_run_count_running, power.runningSessions), WhaleTheme.colors.running, live = true) }
+                },
+                actions = {
+                    IconAction(WhaleIcons.Search, stringResource(R.string.orch_search_board), { searchOpen = !searchOpen })
+                    IconAction(WhaleIcons.Options, stringResource(R.string.orch_board_options), { showOptions = true }, flagged = filtered)
+                    if (isWide) IconAction(WhaleIcons.Add, stringResource(R.string.orch_new_task), { openNewTask(null) })
+                },
+            )
+            AnimatedVisibility(searchOpen || searchText.isNotEmpty()) {
+                SearchField(
+                    value = searchText,
+                    onValueChange = { value ->
+                        searchText = value
+                        boardStore.updateQuery { q -> q.copy(needle = value) }
                     },
-                    actions = {
-                        IconButton(
-                            onClick = { reloadBoard() },
-                            enabled = !boardState.loading,
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.orch_refresh_board))
-                        }
-                        IconButton(onClick = { openNewTask(null) }) {
-                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.orch_new_task))
-                        }
-                    },
+                    placeholder = stringResource(R.string.orch_search_board_hint),
+                    clearDescription = stringResource(R.string.orch_clear_search),
+                    autoFocus = isTabActive && searchText.isEmpty(),
+                    onClose = { searchOpen = false },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).widthIn(max = 640.dp),
                 )
-            },
-            floatingActionButton = {
-                if (!isWide && taskStack.isEmpty() && !archivedOnly) {
-                    FloatingActionButton(onClick = { openNewTask(null) }) {
-                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.orch_new_task))
-                    }
-                }
-            },
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-            ) {
-                if (isWide) {
-                    Column(Modifier.fillMaxSize()) {
-                        BoardChromeBar(
-                            boardStore = boardStore,
-                            searchText = searchText,
-                            onSearchChange = { value ->
-                                searchText = value
-                                boardStore.updateQuery { q -> q.copy(needle = value) }
-                            },
-                            showsSubtasks = showsSubtasks,
-                            onToggleSubtasks = { showsSubtasks = !showsSubtasks },
-                            archivedOnly = archivedOnly,
-                            onToggleArchived = { setArchivedOnly(!archivedOnly) },
-                            tagCandidates = tagCandidates,
-                            tagMenuOpen = tagMenuOpen,
-                            onTagMenuOpenChange = { tagMenuOpen = it },
-                            onPickTag = { tag -> boardStore.updateQuery { q -> q.copy(tag = tag) } },
-                            isWide = true,
-                        )
-                        BoardTopBanners(
-                            storeError = boardState.errorMessage,
-                            storeFailureCode = boardState.lastHostFailure?.code,
-                            onDismissStoreError = { boardStore.clearError() },
-                            quickError = quickError,
-                            quickCode = quickCode,
-                            onDismissQuick = {
-                                quickError = null
-                                quickCode = null
-                            },
-                            onRetryRead = { reloadBoard() },
-                        )
-                        if (!boardState.isLoaded) {
-                            BoardUnloadedState(
-                                boardStore = boardStore,
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                                onRetry = { reloadBoard() },
-                                onNewTask = { openNewTask(null) },
-                            )
-                        } else if (archivedOnly) {
-                            ArchivedBoardView(
-                                archivedCards = archivedCards,
-                                boardState = boardState,
-                                showsSubtasks = showsSubtasks,
-                                childCounts = childCounts,
-                                onOpenTask = { openTask(it) },
-                                onPerform = { performCardWrite(it) },
-                                onOpenSession = onOpenSession,
-                                onBackToBoard = { setArchivedOnly(false) },
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                            )
-                        } else {
-                            if (totalOnBoardInQuery == 0) {
-                                BoardEmptySliceBar(
-                                    boardStore = boardStore,
-                                    hiddenSubtasks = hiddenSubtasksInQuery,
-                                    hasQueryFilter = boardState.query.needle.isNotBlank() || boardState.query.tag != null,
-                                    onShowSubtasks = { showsSubtasks = true },
-                                    onClearFilters = { clearFilters() },
-                                    onNewTask = { openNewTask(null) },
+            }
+            BoardTopBanners(
+                storeError = boardState.errorMessage,
+                storeFailureCode = boardState.lastHostFailure?.code,
+                onDismissStoreError = { boardStore.clearError() },
+                quickError = quickError,
+                quickCode = quickCode,
+                onDismissQuick = {
+                    quickError = null
+                    quickCode = null
+                },
+                onRetryRead = { reloadBoard() },
+            )
+            when {
+                !boardState.isLoaded -> BoardUnloadedState(
+                    boardStore = boardStore,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    onRetry = { reloadBoard() },
+                    onNewTask = { openNewTask(null) },
+                )
+                archivedOnly -> ArchivedBoardView(
+                    archivedCards = archivedCards,
+                    boardState = boardState,
+                    showsSubtasks = showsSubtasks,
+                    childCounts = childCounts,
+                    onOpenTask = { openTask(it) },
+                    onPerform = { performCardWrite(it) },
+                    onOpenSession = onOpenSession,
+                    onBackToBoard = { setArchivedOnly(false) },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+                isWide -> Row(Modifier.weight(1f).fillMaxWidth()) {
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                        val laneWidth = ((maxWidth - 32.dp - 48.dp) / 5).coerceAtLeast(256.dp)
+                        Row(
+                            Modifier.fillMaxHeight().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            BoardColumn.displayOrder.forEach { column ->
+                                BoardLaneColumn(
+                                    column = column,
+                                    tasks = laneTasks[column].orEmpty(),
+                                    boardState = boardState,
+                                    showsSubtasks = showsSubtasks,
+                                    childCounts = childCounts,
+                                    onOpenTask = { openTask(it) },
+                                    onPerform = { performCardWrite(it) },
+                                    onOpenSession = onOpenSession,
+                                    modifier = Modifier.width(laneWidth),
                                 )
                             }
-                                                      Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                            ) {
-                                BoxWithConstraints(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight(),
-                                ) {
-                                    val laneWidth = ((maxWidth - 32.dp - 48.dp) / 5).coerceAtLeast(248.dp)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxHeight()
-                                            .horizontalScroll(rememberScrollState())
-                                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        BoardColumn.displayOrder.forEach { column ->
-                                            BoardLaneColumn(
-                                                column = column,
-                                                tasks = laneTasks[column].orEmpty(),
-                                                boardState = boardState,
-                                                showsSubtasks = showsSubtasks,
-                                                childCounts = childCounts,
-                                                onOpenTask = { openTask(it) },
-                                                onPerform = { performCardWrite(it) },
-                                                onOpenSession = onOpenSession,
-                                                modifier = Modifier.width(laneWidth),
-                                            )
-                                        }
-                                    }
-                                }
-                                val openTaskId = taskStack.lastOrNull()
-                                if (openTaskId != null) {
-                                    VerticalRule(Modifier.fillMaxHeight())
-                                    TaskDetailContent(
-                                        taskId = openTaskId,
-                                        boardStore = boardStore,
-                                        onOpenSession = onOpenSession,
-                                        onOpenTask = { openTask(it) },
-                                        onCreateSubtask = { parent -> openNewTask(parent) },
-                                        onClose = { closeDetail() },
-                                        modifier = Modifier
-                                            .width(400.dp)
-                                            .fillMaxHeight(),
-                                        closeShowsBackArrow = false,
-                                    )
-                                }
-                            }
                         }
                     }
-                } else {
-                    Column(Modifier.fillMaxSize()) {
-                        BoardChromeBar(
+                    if (openTaskId != null) {
+                        VerticalRule(Modifier.fillMaxHeight())
+                        TaskDetailContent(
+                            taskId = openTaskId,
                             boardStore = boardStore,
-                            searchText = searchText,
-                            onSearchChange = { value ->
-                                searchText = value
-                                boardStore.updateQuery { q -> q.copy(needle = value) }
-                            },
-                            showsSubtasks = showsSubtasks,
-                            onToggleSubtasks = { showsSubtasks = !showsSubtasks },
-                            archivedOnly = archivedOnly,
-                            onToggleArchived = { setArchivedOnly(!archivedOnly) },
-                            tagCandidates = tagCandidates,
-                            tagMenuOpen = tagMenuOpen,
-                            onTagMenuOpenChange = { tagMenuOpen = it },
-                            onPickTag = { tag -> boardStore.updateQuery { q -> q.copy(tag = tag) } },
-                            isWide = false,
+                            onOpenSession = onOpenSession,
+                            onOpenTask = { openTask(it) },
+                            onCreateSubtask = { parent -> openNewTask(parent) },
+                            onClose = { closeDetail() },
+                            modifier = Modifier.width(420.dp).fillMaxHeight(),
+                            closeShowsBackArrow = false,
+                            backEnabled = isTabActive,
                         )
-                        BoardTopBanners(
-                            storeError = boardState.errorMessage,
-                            storeFailureCode = boardState.lastHostFailure?.code,
-                            onDismissStoreError = { boardStore.clearError() },
-                            quickError = quickError,
-                            quickCode = quickCode,
-                            onDismissQuick = {
-                                quickError = null
-                                quickCode = null
-                            },
-                            onRetryRead = { reloadBoard() },
+                    }
+                }
+                totalOnBoardInQuery == 0 -> RefreshableBox({ readBoard() }, Modifier.weight(1f).fillMaxWidth()) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center) {
+                        NarrowEmptyBoardContent(
+                            boardStore = boardStore,
+                            hiddenSubtasks = hiddenSubtasksInQuery,
+                            onShowSubtasks = { showsSubtasks = true },
+                            onClearFilters = { clearFilters() },
+                            onNewTask = { openNewTask(null) },
                         )
-                        if (!boardState.isLoaded) {
-                            BoardUnloadedState(
-                                boardStore = boardStore,
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                                onRetry = { reloadBoard() },
-                                onNewTask = { openNewTask(null) },
-                            )
-                        } else if (archivedOnly) {
-                            ArchivedBoardView(
-                                archivedCards = archivedCards,
+                    }
+                }
+                else -> Column(Modifier.weight(1f).fillMaxWidth()) {
+                    BoardColumnPills(
+                        counts = laneTasks.mapValues { it.value.size },
+                        selected = BoardColumn.displayOrder[pager.currentPage],
+                        onSelect = { column -> scope.launch { pager.animateScrollToPage(BoardColumn.displayOrder.indexOf(column)) } },
+                    )
+                    RefreshableBox({ readBoard() }, Modifier.weight(1f).fillMaxWidth()) {
+                        HorizontalPager(pager, Modifier.fillMaxSize(), key = { BoardColumn.displayOrder[it].wire }) { page ->
+                            val column = BoardColumn.displayOrder[page]
+                            BoardCardList(
+                                column = column,
+                                tasks = laneTasks[column].orEmpty(),
                                 boardState = boardState,
                                 showsSubtasks = showsSubtasks,
                                 childCounts = childCounts,
+                                applying = boardState.applying || quickWriting,
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
                                 onOpenTask = { openTask(it) },
                                 onPerform = { performCardWrite(it) },
                                 onOpenSession = onOpenSession,
-                                onBackToBoard = { setArchivedOnly(false) },
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                modifier = Modifier.fillMaxSize(),
                             )
-                        } else {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                            ) {
-                                ScrollableTabRow(
-                                    selectedTabIndex = selectedIndex,
-                                    edgePadding = 12.dp,
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                ) {
-                                    BoardColumn.displayOrder.forEachIndexed { index, column ->
-                                        Tab(
-                                            selected = index == selectedIndex,
-                                            onClick = { selectedColumnWire = column.wire },
-                                            text = {
-                                                Text(
-                                                    text = stringResource(R.string.orch_column_tab_count, boardColumnLabel(column), laneTasks[column]?.size ?: 0),
-                                                    maxLines = 1,
-                                                )
-                                            },
-                                        )
-                                    }
-                                }
-                                val columnCards = laneTasks[selectedColumn].orEmpty()
-                                if (columnCards.isEmpty()) {
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxWidth()
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(horizontal = 16.dp),
-                                    ) {
-                                        if (totalOnBoardInQuery == 0) {
-                                            NarrowEmptyBoardContent(
-                                                boardStore = boardStore,
-                                                hiddenSubtasks = hiddenSubtasksInQuery,
-                                                onShowSubtasks = { showsSubtasks = true },
-                                                onClearFilters = { clearFilters() },
-                                                onNewTask = { openNewTask(null) },
-                                            )
-                                        } else {
-                                            Surface(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(top = 12.dp),
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                            ) {
-                                                Text(
-                                                    text = stringResource(R.string.orch_no_column_cards, boardColumnLabel(selectedColumn)),
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(24.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    LazyColumn(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxWidth(),
-                                        contentPadding = PaddingValues(
-                                            horizontal = 16.dp,
-                                            vertical = 10.dp,
-                                        ),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        items(columnCards, key = { it.id }) { task ->
-                                            BoardTaskCard(
-                                                task = task,
-                                                boardState = boardState,
-                                                showsSubtasks = showsSubtasks,
-                                                childCount = childCounts[task.id] ?: 0,
-                                                applying = boardState.applying || quickWriting,
-                                                onOpen = { openTask(task.id) },
-                                                onPerform = { performCardWrite(it) },
-                                                onOpenSession = onOpenSession,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
             }
         }
 
-        val narrowOpenTaskId = taskStack.lastOrNull()
-        if (!isWide && narrowOpenTaskId != null) {
+        if (!isWide && openTaskId == null && !archivedOnly && boardState.isLoaded) {
+            CreateButton(stringResource(R.string.orch_new_task), WhaleIcons.Add, { openNewTask(null) }, Modifier.align(Alignment.BottomEnd).padding(16.dp))
+        }
+        if (detailCovers) {
             TaskDetailContent(
-                taskId = narrowOpenTaskId,
+                taskId = openTaskId,
                 boardStore = boardStore,
                 onOpenSession = onOpenSession,
                 onOpenTask = { openTask(it) },
                 onCreateSubtask = { parent -> openNewTask(parent) },
                 onClose = { taskStack = taskStack.dropLast(1) },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding(),
+                modifier = Modifier.fillMaxSize(),
                 closeShowsBackArrow = true,
+                backEnabled = isTabActive,
             )
         }
     }
 
+    if (showOptions) {
+        BoardOptionsSheet(
+            boardState = boardState,
+            tagCandidates = tagCandidates,
+            showsSubtasks = showsSubtasks,
+            onShowsSubtasksChange = { showsSubtasks = it },
+            archivedOnly = archivedOnly,
+            onArchivedOnlyChange = { setArchivedOnly(it) },
+            onPickTag = { tag -> boardStore.updateQuery { q -> q.copy(tag = tag) } },
+            onReload = { reloadBoard() },
+            onDismiss = { showOptions = false },
+        )
+    }
     if (showNewTask) {
         NewTaskSheet(
             boardStore = boardStore,
@@ -523,123 +390,65 @@ fun BoardRoute(
 }
 
 @Composable
-private fun BoardChromeBar(
-    boardStore: BoardStore,
-    searchText: String,
-    onSearchChange: (String) -> Unit,
-    showsSubtasks: Boolean,
-    onToggleSubtasks: () -> Unit,
-    archivedOnly: Boolean,
-    onToggleArchived: () -> Unit,
+private fun BoardColumnPills(counts: Map<BoardColumn, Int>, selected: BoardColumn, onSelect: (BoardColumn) -> Unit) {
+    val scroll = rememberLazyListState()
+    LaunchedEffect(selected) { scroll.animateScrollToItem((BoardColumn.displayOrder.indexOf(selected) - 1).coerceAtLeast(0)) }
+    LazyRow(state = scroll, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(BoardColumn.displayOrder, key = { it.wire }) { column ->
+            FilterPill(
+                selected = column == selected,
+                onClick = { onSelect(column) },
+                leadingIcon = { StatusDot(columnAccentColor(column), size = 7.dp) },
+                label = { Text(boardColumnLabel(column)) },
+                trailingIcon = { Text((counts[column] ?: 0).toString(), style = MaterialTheme.typography.labelMedium, color = WhaleTheme.colors.textFaint) },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BoardOptionsSheet(
+    boardState: BoardState,
     tagCandidates: List<String>,
-    tagMenuOpen: Boolean,
-    onTagMenuOpenChange: (Boolean) -> Unit,
+    showsSubtasks: Boolean,
+    onShowsSubtasksChange: (Boolean) -> Unit,
+    archivedOnly: Boolean,
+    onArchivedOnlyChange: (Boolean) -> Unit,
     onPickTag: (String?) -> Unit,
-    isWide: Boolean,
+    onReload: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    val boardState by boardStore.state.collectAsState()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedTextField(
-            value = searchText,
-            onValueChange = onSearchChange,
-            modifier = if (isWide) Modifier.widthIn(max = 560.dp) else Modifier.fillMaxWidth(),
-            singleLine = true,
-            placeholder = { Text(stringResource(R.string.orch_search_board_hint)) },
-            leadingIcon = {
-                Icon(Icons.Default.Search, contentDescription = null)
-            },
-            trailingIcon = {
-                if (searchText.isNotEmpty()) {
-                    IconButton(onClick = { onSearchChange("") }) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.orch_clear_search))
-                    }
-                }
-            },
-        )
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    val power = boardState.power
+    val facts = listOfNotNull(
+        stringResource(R.string.orch_meta_on_board, boardState.onBoardCount),
+        stringResource(R.string.orch_meta_archived, boardState.archivedCount),
+        if (power?.enabled == false) stringResource(R.string.orch_power_paused) else null,
+        power?.takeIf { it.armedSchedules > 0 }?.let { stringResource(R.string.orch_meta_armed_schedules, it.armedSchedules) },
+        boardState.scheduler?.timeZone?.takeIf { it.isNotBlank() },
+    )
+    WhaleSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Box {
-                val tagLabel = stringResource(R.string.orch_tag_label)
-                val tagChipText = boardState.query.tag?.let { tag ->
-                    stringResource(R.string.orch_tag_with_name, tag)
-                } ?: tagLabel
-                FilterChip(
-                    selected = boardState.query.tag != null,
-                    onClick = { onTagMenuOpenChange(true) },
-                    label = { Text(tagChipText) },
-                )
-                DropdownMenu(
-                    expanded = tagMenuOpen,
-                    onDismissRequest = { onTagMenuOpenChange(false) },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.orch_all_tags)) },
-                        onClick = {
-                            onTagMenuOpenChange(false)
-                            onPickTag(null)
-                        },
-                    )
-                    tagCandidates.forEach { tag ->
-                        DropdownMenuItem(
-                            text = { Text(tag) },
-                            onClick = {
-                                onTagMenuOpenChange(false)
-                                onPickTag(tag)
-                            },
-                        )
-                    }
+            Text(stringResource(R.string.orch_board_options), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 4.dp))
+            ListGroup {
+                SwitchRow(stringResource(R.string.orch_show_subtasks), showsSubtasks, onShowsSubtasksChange, icon = WhaleIcons.Subtask)
+                RowDivider(49.dp)
+                SwitchRow(stringResource(R.string.orch_only_archived), archivedOnly, onArchivedOnlyChange, icon = WhaleIcons.Archive)
+            }
+            if (tagCandidates.isNotEmpty()) Column {
+                GroupLabel(stringResource(R.string.orch_tag_label), Modifier.padding(horizontal = 4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterPill(boardState.query.tag == null, { onPickTag(null) }, { Text(stringResource(R.string.orch_all_tags)) })
+                    tagCandidates.forEach { tag -> FilterPill(boardState.query.tag == tag, { onPickTag(tag) }, { Text(tag) }) }
                 }
             }
-            FilterChip(
-                selected = showsSubtasks,
-                onClick = onToggleSubtasks,
-                label = { Text(stringResource(R.string.orch_subtasks)) },
-            )
-            FilterChip(
-                selected = archivedOnly,
-                onClick = onToggleArchived,
-                label = { Text(stringResource(R.string.orch_archived_count, boardState.archivedCount)) },
-            )
-        }
-        val power = boardState.power
-        val powerOn = stringResource(R.string.orch_power_on)
-        val powerOff = stringResource(R.string.orch_power_off)
-        val onBoardMeta = stringResource(R.string.orch_meta_on_board, boardState.onBoardCount)
-        val archivedMeta = stringResource(R.string.orch_meta_archived, boardState.archivedCount)
-        val powerMeta = power?.let {
-            val phaseText = if (it.phase.isBlank()) (if (it.enabled) powerOn else powerOff) else it.phase
-            stringResource(R.string.orch_meta_power, phaseText)
-        }
-        val runningSessionsMeta = power?.let { stringResource(R.string.orch_meta_running_sessions, it.runningSessions) }
-        val armedMeta = power?.let { stringResource(R.string.orch_meta_armed_schedules, it.armedSchedules) }
-        val revMeta = boardState.revision?.let { rev -> stringResource(R.string.orch_meta_rev, rev) }
-        val metaLine = buildList {
-            add(onBoardMeta)
-            add(archivedMeta)
-            if (power != null) {
-                powerMeta?.let { add(it) }
-                if (power.runningSessions > 0) runningSessionsMeta?.let { add(it) }
-                if (power.armedSchedules > 0) armedMeta?.let { add(it) }
+            ListGroup(footer = facts.joinToString(" · ")) {
+                ListRow(stringResource(R.string.orch_refresh_board), icon = WhaleIcons.Refresh, enabled = !boardState.loading, onClick = { onReload(); onDismiss() })
             }
-            boardState.scheduler?.timeZone?.takeIf { it.isNotBlank() }?.let { add(it) }
-            revMeta?.let { add(it) }
-        }.joinToString(" · ")
-        Text(
-            text = metaLine,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        }
     }
 }
 
@@ -736,50 +545,7 @@ private fun BoardUnloadedState(
         }
         if (!unavailable) {
             Spacer(Modifier.height(8.dp))
-            TextButton(onClick = onNewTask) { Text(stringResource(R.string.orch_create_card)) }
-        }
-    }
-}
-
-@Composable
-private fun BoardEmptySliceBar(
-    boardStore: BoardStore,
-    hiddenSubtasks: Int,
-    hasQueryFilter: Boolean,
-    onShowSubtasks: () -> Unit,
-    onClearFilters: () -> Unit,
-    onNewTask: () -> Unit,
-) {
-    val boardState by boardStore.state.collectAsState()
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val message = when {
-                hasQueryFilter -> stringResource(R.string.orch_no_cards_match_filter)
-                hiddenSubtasks > 0 -> stringResource(R.string.orch_subtasks_hidden_message, hiddenSubtasks)
-                else -> stringResource(R.string.orch_no_cards_on_board)
-            }
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.weight(1f),
-            )
-            if (hasQueryFilter) {
-                TextButton(onClick = onClearFilters) { Text(stringResource(R.string.orch_clear_filters)) }
-            } else if (hiddenSubtasks > 0) {
-                TextButton(onClick = onShowSubtasks) { Text(stringResource(R.string.orch_show_subtasks)) }
-            } else {
-                TextButton(onClick = onNewTask) { Text(stringResource(R.string.orch_new_task)) }
-            }
+            QuietButton(onClick = onNewTask) { Text(stringResource(R.string.orch_create_card)) }
         }
     }
 }
@@ -801,7 +567,6 @@ private fun NarrowEmptyBoardContent(
         hiddenSubtasks = hiddenSubtasks,
         totalCards = 0,
     )
-    Spacer(Modifier.height(12.dp))
     when (reason) {
         BoardRules.EmptyReason.HIDDEN_SUBTASKS -> {
             EmptyStateWithAction(
@@ -849,18 +614,11 @@ private fun ArchivedBoardView(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.orch_archived_count, archivedCards.size),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(onClick = onBackToBoard) { Text(stringResource(R.string.orch_back_to_columns)) }
-        }
+        GroupLabel(
+            stringResource(R.string.orch_archived_count, archivedCards.size),
+            Modifier.padding(horizontal = 20.dp),
+            trailing = { QuietButton(onClick = onBackToBoard) { Text(stringResource(R.string.orch_back_to_columns)) } },
+        )
         if (archivedCards.isEmpty()) {
             EmptyStateWithAction(
                 title = stringResource(R.string.orch_no_archived_cards),

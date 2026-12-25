@@ -10,13 +10,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -40,6 +37,11 @@ import dev.dsh.whale.account.billing.AccountBillingEntitlements
 import dev.dsh.whale.account.billing.BillingStore
 import dev.dsh.whale.account.billing.BillingStrings
 import dev.dsh.whale.account.billing.PlanSummary
+import dev.dsh.whale.ui.components.NoticeBanner
+import dev.dsh.whale.ui.components.NoticeTone
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.StatusPill
 import java.util.UUID
@@ -170,7 +172,7 @@ internal fun AccountSubscriptionSection(
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
+                    QuietButton(
                         onClick = {
                             actionError = null
                             launchAction {
@@ -180,7 +182,7 @@ internal fun AccountSubscriptionSection(
                         },
                         enabled = !busyCheckout && signedIn,
                     ) { Text(stringResource(R.string.account_ui_refresh_plan)) }
-                    TextButton(onClick = { plansExpanded = !plansExpanded }) {
+                    QuietButton(onClick = { plansExpanded = !plansExpanded }) {
                         Text(stringResource(if (plansExpanded) R.string.account_ui_hide_plans else R.string.account_ui_show_plans))
                     }
                 }
@@ -193,7 +195,7 @@ internal fun AccountSubscriptionSection(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.account_ui_google_play_plans), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                         if (billingStore != null) {
-                            TextButton(
+                            QuietButton(
                                 enabled = !isLoadingProducts,
                                 onClick = {
                                     actionError = null
@@ -239,7 +241,7 @@ internal fun AccountSubscriptionSection(
                                     when {
                                         isCurrent -> StatusPill(stringResource(R.string.account_ui_current), MaterialTheme.colorScheme.primary)
                                         tierBusy -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                                        else -> Button(
+                                        else -> PrimaryButton(
                                             enabled = product != null && signedIn && !busyCheckout,
                                             onClick = {
                                                 actionError = null
@@ -269,7 +271,7 @@ internal fun AccountSubscriptionSection(
                         }
 
                         if (!isLoadingProducts && products.isEmpty()) {
-                            OutlinedButton(
+                            SecondaryButton(
                                 onClick = {
                                     actionError = null
                                     launchAction { billingStore.loadProducts() }
@@ -278,7 +280,7 @@ internal fun AccountSubscriptionSection(
                             ) { Text(stringResource(R.string.account_ui_retry_loading_plans)) }
                         }
 
-                        OutlinedButton(
+                        SecondaryButton(
                             enabled = signedIn && !isRestoring && !busyCheckout,
                             onClick = {
                                 actionError = null
@@ -300,7 +302,7 @@ internal fun AccountSubscriptionSection(
                             }
                         }
 
-                        OutlinedButton(
+                        SecondaryButton(
                             onClick = {
                                 if (currentEntitlement?.source?.contains("apple", ignoreCase = true) == true) {
                                     openExternal("https://apps.apple.com/account/subscriptions")
@@ -337,8 +339,8 @@ internal fun AccountSubscriptionSection(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        TextButton(onClick = { openExternal(serviceAccountOrigin.trimEnd('/') + "/legal/terms") }) { Text(stringResource(R.string.account_ui_terms)) }
-                        TextButton(onClick = { openExternal(serviceAccountOrigin.trimEnd('/') + "/legal/privacy") }) { Text(stringResource(R.string.account_ui_privacy)) }
+                        QuietButton(onClick = { openExternal(serviceAccountOrigin.trimEnd('/') + "/legal/terms") }) { Text(stringResource(R.string.account_ui_terms)) }
+                        QuietButton(onClick = { openExternal(serviceAccountOrigin.trimEnd('/') + "/legal/privacy") }) { Text(stringResource(R.string.account_ui_privacy)) }
                     }
                 }
             }
@@ -427,24 +429,11 @@ internal fun InlineNotice(
     progress: Boolean = false,
     modifier: Modifier = Modifier,
     onDismiss: (() -> Unit)? = null,
-) {
-    val background = if (error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
-    val foreground = if (error) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
-    androidx.compose.material3.Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
-        color = background,
-    ) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (progress) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = foreground)
-            Text(localizedAccountText(text) ?: text, modifier = Modifier.weight(1f), color = foreground, style = MaterialTheme.typography.bodySmall)
-            if (onDismiss != null) {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.account_ui_dismiss)) }
-            }
-        }
-    }
-}
+) = NoticeBanner(
+    text = localizedAccountText(text) ?: text,
+    modifier = modifier,
+    tone = if (error) NoticeTone.Error else NoticeTone.Accent,
+    busy = progress,
+    dismissDescription = stringResource(R.string.account_ui_dismiss),
+    onDismiss = onDismiss,
+)

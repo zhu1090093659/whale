@@ -1,20 +1,24 @@
 package dev.dsh.whale.ui.session
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,63 +31,47 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Psychology
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import dev.dsh.whale.R
 import dev.dsh.whale.session.SessionStore
+import dev.dsh.whale.session.model.EarlierHistory
+import dev.dsh.whale.session.model.HistoryStatus
 import dev.dsh.whale.session.model.ImageRef
 import dev.dsh.whale.session.model.InjectedContext
 import dev.dsh.whale.session.model.JobNotice
@@ -95,14 +83,12 @@ import dev.dsh.whale.session.model.OutboxEntry
 import dev.dsh.whale.session.model.SubagentThread
 import dev.dsh.whale.session.model.SubagentThreadRow
 import dev.dsh.whale.session.model.TaskMessage
-import dev.dsh.whale.session.model.TopicThreadPlacement
 import dev.dsh.whale.session.model.ToolBlock
 import dev.dsh.whale.session.model.ToolCard
 import dev.dsh.whale.session.model.ToolImagePresentation
+import dev.dsh.whale.session.model.TopicThreadPlacement
 import dev.dsh.whale.session.model.TranscriptItem
 import dev.dsh.whale.session.model.TranscriptRender
-import dev.dsh.whale.session.model.EarlierHistory
-import dev.dsh.whale.session.model.HistoryStatus
 import dev.dsh.whale.session.model.UISurface
 import dev.dsh.whale.session.model.WireSize
 import dev.dsh.whale.session.model.pathSegments
@@ -110,10 +96,20 @@ import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.ui.components.CodeWell
 import dev.dsh.whale.ui.components.DiffLineKind
 import dev.dsh.whale.ui.components.EmptyState
+import dev.dsh.whale.ui.components.IconAction
 import dev.dsh.whale.ui.components.MarkdownText
+import dev.dsh.whale.ui.components.MenuCaption
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.UnifiedDiffPanel
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleMenu
+import dev.dsh.whale.ui.components.WhaleMenuItem
 import dev.dsh.whale.ui.components.proseTextStyle
 import dev.dsh.whale.ui.components.unifiedDiff
+import dev.dsh.whale.ui.theme.WhaleTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val REMEMBERED_SURFACE_LIMIT = 24
@@ -168,6 +164,10 @@ fun TranscriptTimeline(
         val shown = timelineItems.filter { it.key !in hiddenKeys }
         shown.zip(runEdges(shown)).mapNotNull { (entry, edge) -> edge?.let { entry.key to it } }.toMap()
     }
+    val footed = remember(timelineItems) { replyEnds(timelineItems) }
+    // A tap on the text is invisible to a screen reader, so every message keeps its actions while one is exploring.
+    val context = LocalContext.current
+    val spoken = remember(context) { context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)?.isTouchExplorationEnabled == true }
     val provenanceText = state.openSessionProvenance?.takeIf { state.historyExplanation == null }
     val transcriptBody = TranscriptRender.body(
         state.transcript.size, state.historyStatus, state.historyExplanation, state.emptyByDesign,
@@ -271,7 +271,7 @@ fun TranscriptTimeline(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
             ) {
                 item(key = "earlier-history", contentType = "earlier") {
                     EarlierHistoryHeader(
@@ -298,7 +298,7 @@ fun TranscriptTimeline(
                     items(items = timelineItems, key = { it.key }, contentType = { it::class }) { entry ->
                         if (entry.key in hiddenKeys) return@items
                         val edge = edges[entry.key]
-                        Box(modifier = Modifier.padding(top = if (edge != null && !edge.opens) 0.dp else 12.dp)) { when (entry) {
+                        Box(modifier = Modifier.padding(top = if (edge != null && !edge.opens) 0.dp else 14.dp)) { when (entry) {
                             is TimelineItem.Row -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val inlineSurfaceKey = "$sessionId/${entry.item.callId}"
                                 TranscriptItemCard(
@@ -313,6 +313,7 @@ fun TranscriptTimeline(
                                     onOpenQuestions = onOpenQuestions,
                                     onForkFromRow = onForkFromRow,
                                     edge = edge ?: RunEdge.SINGLE,
+                                    keepsFooter = spoken || entry.key in footed,
                                 )
                                 entry.thread?.let { thread ->
                                     SubagentThreadCard(
@@ -356,19 +357,21 @@ fun TranscriptTimeline(
                 }
             }
             if (!atTail && hasRows) {
-                SmallFloatingActionButton(
+                Surface(
                     onClick = {
                         atTail = true
                         scope.launch {
                             if (lazyItemCount > 0) listState.animateScrollToItem(lazyItemCount - 1, TAIL_OFFSET)
                         }
                     },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 10.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
                     shape = CircleShape,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.primary,
+                    color = WhaleTheme.colors.raised,
+                    contentColor = WhaleTheme.colors.text,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(0.75.dp, WhaleTheme.colors.pressed),
                 ) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.session_latest))
+                    Icon(WhaleIcons.Down, contentDescription = stringResource(R.string.session_latest), modifier = Modifier.padding(9.dp).size(18.dp))
                 }
             }
         }
@@ -395,9 +398,9 @@ private fun EarlierHistoryHeader(
         when (entry) {
             EarlierHistory.Entry.LOADING -> BusyInline(stringResource(R.string.session_loading_earlier_messages))
             EarlierHistory.Entry.LOAD_EARLIER -> {
-                TextButton(onClick = onLoadOlder) { Text(stringResource(R.string.session_load_earlier)) }
+                QuietButton(onClick = onLoadOlder) { Text(stringResource(R.string.session_load_earlier)) }
                 if (!state.loadingEntireHistory) {
-                    TextButton(onClick = onLoadAll) { Text(stringResource(R.string.session_load_all)) }
+                    QuietButton(onClick = onLoadAll) { Text(stringResource(R.string.session_load_all)) }
                 } else {
                     BusyInline(stringResource(R.string.session_loading_full_history))
                 }
@@ -452,8 +455,8 @@ private fun TranscriptEmptyBody(
                 detail = if (state.snapshotErrorCode != null) stringResource(R.string.session_snapshot_error_detail, state.snapshotErrorCode.orEmpty()) else stringResource(R.string.session_nothing_on_phone_detail),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Button(onClick = onRetry) { Text(stringResource(R.string.session_try_again)) }
-            if (!state.isLive) OutlinedButton(onClick = onReconnect) { Text(stringResource(R.string.session_reconnect_to_host)) }
+            PrimaryButton(onClick = onRetry) { Text(stringResource(R.string.session_try_again)) }
+            if (!state.isLive) SecondaryButton(onClick = onReconnect) { Text(stringResource(R.string.session_reconnect_to_host)) }
         }
     }
 }
@@ -483,6 +486,7 @@ fun TranscriptItemCard(
     onOpenQuestions: () -> Unit,
     onForkFromRow: (TranscriptItem) -> Unit,
     edge: RunEdge = RunEdge.SINGLE,
+    keepsFooter: Boolean = false,
 ) {
     val task = item.task
     val jobNotice = item.jobNotice
@@ -521,6 +525,7 @@ fun TranscriptItemCard(
                     sessionId = sessionId,
                     waitsForTurn = waitsForTurn,
                     compact = compact,
+                    keepsFooter = keepsFooter,
                     onForkFromRow = onForkFromRow,
                 )
             }
@@ -536,9 +541,14 @@ private fun ProseItemCard(
     sessionId: String,
     waitsForTurn: Boolean,
     compact: Boolean,
+    keepsFooter: Boolean,
     onForkFromRow: (TranscriptItem) -> Unit,
 ) {
+    val colors = WhaleTheme.colors
     val isPerson = item.kind == TranscriptItem.Kind.USER && item.author == TranscriptItem.Author.PERSON
+    val isReply = item.kind == TranscriptItem.Kind.ASSISTANT
+    var revealed by remember(item.id) { mutableStateOf(false) }
+    val queued = waitsForTurn && item.delivery == null
     val extraAttachments = remember(item.text, item.attachmentList) { OffloadedImages.attachmentsOutsideInline(item.text, item.attachmentList) }
     val body: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -546,53 +556,51 @@ private fun ProseItemCard(
                 MessageAttachmentsRow(attachments = extraAttachments, sessionStore = sessionStore, state = state)
             }
             if (item.text.isNotBlank()) {
-                ProseSegments(
-                    body = item.text,
-                    markdown = item.kind == TranscriptItem.Kind.ASSISTANT,
-                    sessionStore = sessionStore,
-                    state = state,
-                    sessionId = sessionId,
-                )
+                ProseSegments(body = item.text, markdown = isReply, sessionStore = sessionStore, state = state, sessionId = sessionId)
             }
             if (item.delivery != null) DeliveryStatusRow(item = item, state = state, sessionStore = sessionStore)
         }
     }
     val footer: @Composable () -> Unit = {
-        MessageFooter(item = item, waitsForTurn = waitsForTurn && item.delivery == null, showMenu = !compact, onForkFromRow = onForkFromRow)
+        AnimatedVisibility(revealed || queued || item.streaming || keepsFooter || (!isPerson && !isReply)) {
+            MessageFooter(item = item, waitsForTurn = queued, showMenu = !compact, onForkFromRow = onForkFromRow)
+        }
     }
+    // Not clickable(): that merges the whole message into one spoken button and hides its links and paragraphs.
+    val reveal = Modifier.pointerInput(item.id) { detectTapGestures(onTap = { revealed = !revealed }) }
     when {
-        isPerson -> Column(modifier = Modifier.fillMaxWidth().padding(start = 44.dp), horizontalAlignment = Alignment.End) {
+        isPerson -> Column(modifier = Modifier.fillMaxWidth().padding(start = 48.dp, top = 4.dp), horizontalAlignment = Alignment.End) {
             Surface(
-                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 6.dp, bottomStart = 18.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp),
+                color = if (colors.isDark) colors.pressed else colors.accentSoft,
+                contentColor = colors.text,
             ) {
-                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) { body() }
+                Box(modifier = reveal.padding(horizontal = 15.dp, vertical = 10.dp)) { body() }
             }
             footer()
         }
         // The reply is the page itself: no frame, so it reads as text and the folded work around it recedes.
-        item.kind == TranscriptItem.Kind.ASSISTANT -> Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-            body()
+        isReply -> Column(modifier = Modifier.fillMaxWidth()) {
+            Box(reveal.fillMaxWidth()) { body() }
             footer()
         }
         else -> {
             val isNotice = item.kind == TranscriptItem.Kind.NOTICE
             val accent = when {
-                item.isError -> MaterialTheme.colorScheme.error
-                isNotice -> sessionWarningColor()
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                item.isError -> colors.danger
+                isNotice -> colors.warning
+                else -> colors.textMuted
             }
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
-                color = if (isNotice || item.isError) accent.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.onSurface,
+                color = if (isNotice || item.isError) colors.soft(accent) else colors.card,
+                contentColor = colors.text,
             ) {
-                Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 11.dp, bottom = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = if (isNotice) stringResource(R.string.session_role_notice) else authorDisplayLabel(item.author),
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
                         color = accent,
                     )
                     body()
@@ -610,33 +618,34 @@ private fun MessageFooter(
     showMenu: Boolean,
     onForkFromRow: (TranscriptItem) -> Unit,
 ) {
+    val colors = WhaleTheme.colors
     val clipboard = LocalClipboardManager.current
     var menuOpen by remember { mutableStateOf(false) }
-    Row(modifier = Modifier.heightIn(min = 22.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (item.streaming) CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp)
-        if (item.text.isNotBlank() && showMenu) IconButton(onClick = { clipboard.setText(AnnotatedString(item.text)) }, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Default.ContentCopy, contentDescription = stringResource(R.string.session_copy_text), modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        formatClock(item.time)?.let { RowMetaText(it) }
-        if (waitsForTurn) RowMetaText(stringResource(R.string.session_queued_after_turn))
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) { if (copied) { delay(1_400); copied = false } }
+    Row(modifier = Modifier.heightIn(min = 34.dp).padding(top = 2.dp).then(if (showMenu && item.text.isNotBlank()) Modifier.offset(x = (-8).dp) else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (item.streaming) CircularProgressIndicator(modifier = Modifier.padding(end = 6.dp).size(12.dp), strokeWidth = 1.5.dp, color = colors.running)
+        if (item.text.isNotBlank() && showMenu) IconAction(
+            if (copied) WhaleIcons.Check else WhaleIcons.Copy, stringResource(R.string.session_copy_text),
+            { clipboard.setText(AnnotatedString(item.text)); copied = true },
+            size = 32.dp, iconSize = 15.dp, tint = if (copied) colors.success else colors.textFaint,
+        )
         if (showMenu) Box {
-            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Default.MoreHoriz, contentDescription = stringResource(R.string.session_message_actions), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                rowUsageText(item.usage, item.totalTokens, item.timing, item.step)?.let { usage ->
-                    Text(usage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-                }
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.session_copy_text)) },
+            IconAction(WhaleIcons.More, stringResource(R.string.session_message_actions), { menuOpen = true }, size = 32.dp, iconSize = 16.dp, tint = colors.textFaint)
+            WhaleMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                rowUsageText(item.usage, item.totalTokens, item.timing, item.step)?.let { usage -> MenuCaption(usage) }
+                WhaleMenuItem(
+                    label = stringResource(R.string.session_copy_text),
+                    icon = WhaleIcons.Copy,
                     onClick = {
                         menuOpen = false
                         clipboard.setText(AnnotatedString(item.text))
                     },
                 )
                 if (item.seq != null) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.session_fork_topic_thread_here)) },
+                    WhaleMenuItem(
+                        label = stringResource(R.string.session_fork_topic_thread_here),
+                        icon = WhaleIcons.Thread,
                         onClick = {
                             menuOpen = false
                             onForkFromRow(item)
@@ -645,6 +654,8 @@ private fun MessageFooter(
                 }
             }
         }
+        formatClock(item.time)?.let { RowMetaText(it, Modifier.padding(horizontal = 4.dp)) }
+        if (waitsForTurn) RowMetaText(stringResource(R.string.session_queued_after_turn))
     }
 }
 
@@ -657,7 +668,7 @@ private fun DeliveryStatusRow(item: TranscriptItem, state: SessionState, session
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(
-                imageVector = if (isFailed) Icons.Default.Warning else Icons.Default.Schedule,
+                imageVector = if (isFailed) WhaleIcons.Warning else WhaleIcons.Queued,
                 contentDescription = null,
                 tint = if (isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp),
@@ -669,13 +680,13 @@ private fun DeliveryStatusRow(item: TranscriptItem, state: SessionState, session
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = {
+            QuietButton(onClick = {
                 scope.launch {
                     if (matching != null) sessionStore.retryOutboxEntry(matching.id) else sessionStore.retryOutbox()
                 }
             }) { Text(stringResource(R.string.session_retry_now)) }
             if (matching != null) {
-                TextButton(onClick = { scope.launch { sessionStore.discardOutboxEntry(matching.id) } }) {
+                QuietButton(onClick = { scope.launch { sessionStore.discardOutboxEntry(matching.id) } }) {
                     Text(stringResource(R.string.session_discard), color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -731,30 +742,32 @@ private fun ProcessRow(
     onToggle: (() -> Unit)?,
     detail: String? = null,
     toggleDescription: String? = null,
-    titleColor: Color = MaterialTheme.colorScheme.onSurface,
+    titleColor: Color = WhaleTheme.colors.textMuted,
+    status: String? = null,
     trailing: @Composable () -> Unit = {},
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
+    val colors = WhaleTheme.colors
     val top = if (edge.opens) 14.dp else 0.dp
     val bottom = if (edge.closes) 14.dp else 0.dp
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(topStart = top, topEnd = top, bottomEnd = bottom, bottomStart = bottom),
-        color = MaterialTheme.colorScheme.surface,
+        color = colors.card,
     ) {
-        Column {
-            if (!edge.opens) HorizontalDivider(modifier = Modifier.padding(start = 38.dp), thickness = 0.5.dp)
+        Column(Modifier.padding(top = if (edge.opens) 4.dp else 0.dp, bottom = if (edge.closes) 4.dp else 0.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth()
-                    .then(if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier)
-                    .heightIn(min = 42.dp).padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    .then(if (onToggle != null) Modifier.clickable(onClickLabel = toggleDescription, onClick = onToggle) else Modifier)
+                    .semantics { if (status != null) stateDescription = status }
+                    .heightIn(min = 38.dp).padding(start = 14.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(10.dp))
+                Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp), tint = if (titleColor == colors.danger) colors.danger else colors.textFaint)
+                Spacer(Modifier.width(11.dp))
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -764,17 +777,17 @@ private fun ProcessRow(
                     Text(
                         text = detail,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textFaint,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(start = 8.dp),
                     )
                 }
                 trailing()
-                if (onToggle != null) FoldChevron(open = expanded, contentDescription = toggleDescription, modifier = Modifier.padding(start = 4.dp))
+                if (onToggle != null) FoldChevron(open = expanded, contentDescription = null, modifier = Modifier.padding(start = 6.dp).size(14.dp))
             }
             if (content != null) {
-                Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+                Column(modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
             }
         }
     }
@@ -796,9 +809,8 @@ private fun ReasoningRow(item: TranscriptItem, edge: RunEdge) {
 
     ProcessRow(
         edge = edge,
-        icon = Icons.Outlined.Psychology,
+        icon = WhaleIcons.Thought,
         title = stringResource(R.string.session_reasoning_label),
-        titleColor = MaterialTheme.colorScheme.onSurfaceVariant,
         detail = if (expanded) null else remember(item.text) { firstLine(item.text) },
         expanded = expanded,
         onToggle = { expandedByHand = !expanded },
@@ -825,9 +837,9 @@ private fun MachineNoteRow(item: TranscriptItem, edge: RunEdge) {
     var expanded by remember(item.id) { mutableStateOf(false) }
     ProcessRow(
         edge = edge,
-        icon = if (item.isError) Icons.Default.Warning else Icons.Outlined.Info,
+        icon = if (item.isError) WhaleIcons.Warning else WhaleIcons.Info,
         title = item.toolName.ifBlank { authorDisplayLabel(item.author) },
-        titleColor = if (item.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        titleColor = if (item.isError) WhaleTheme.colors.danger else WhaleTheme.colors.textMuted,
         detail = if (expanded) null else remember(item.text) { firstLine(item.text) },
         expanded = expanded,
         onToggle = { expanded = !expanded },
@@ -844,9 +856,8 @@ private fun ContextBlockRow(context: InjectedContext, mode: ContextBlockMode, ed
     val open = expanded && mode.allowsBody
     ProcessRow(
         edge = edge,
-        icon = Icons.AutoMirrored.Filled.List,
+        icon = WhaleIcons.Context,
         title = context.title,
-        titleColor = MaterialTheme.colorScheme.onSurfaceVariant,
         detail = if (open) null else context.skill?.description?.takeIf { it.isNotBlank() } ?: mode.secondaryLine(context),
         expanded = open,
         onToggle = if (mode.allowsBody) ({ expanded = !expanded }) else null,
@@ -894,7 +905,14 @@ fun ToolCardView(
         edge = edge,
         icon = toolKindIcon(card.kind),
         title = if (card.title == card.kind.label) toolKindLabel(card.kind) else card.title,
-        titleColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+        titleColor = if (failed) WhaleTheme.colors.danger else WhaleTheme.colors.textMuted,
+        status = stringResource(
+            when (card.status) {
+                ToolCard.Status.RUNNING -> R.string.session_status_running_state
+                ToolCard.Status.FAILED -> R.string.session_status_failed_cd
+                ToolCard.Status.OK -> R.string.session_status_finished_state
+            },
+        ),
         detail = card.summary,
         expanded = expanded,
         onToggle = { expanded = !expanded },
@@ -905,9 +923,9 @@ fun ToolCardView(
             }
             Spacer(Modifier.width(6.dp))
             when (card.status) {
-                ToolCard.Status.RUNNING -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp)
-                ToolCard.Status.FAILED -> Icon(Icons.Default.Warning, contentDescription = stringResource(R.string.session_status_failed_cd), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
-                ToolCard.Status.OK -> Icon(Icons.Default.Check, contentDescription = stringResource(R.string.session_status_finished_cd), tint = sessionOkColor().copy(alpha = 0.75f), modifier = Modifier.size(14.dp))
+                ToolCard.Status.RUNNING -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp, color = WhaleTheme.colors.running)
+                ToolCard.Status.FAILED -> Icon(WhaleIcons.Error, contentDescription = null, tint = WhaleTheme.colors.danger, modifier = Modifier.size(15.dp))
+                ToolCard.Status.OK -> Unit
             }
         },
         content = if (!hasContent) null else {
@@ -935,11 +953,11 @@ fun ToolCardView(
                             onAction = { sessionStore.retryToolImage(path, sessionId) },
                         )
                     } else if (!expanded) {
-                        Text(sentence, style = MaterialTheme.typography.labelSmall, color = sessionWarningColor())
+                        Text(sentence, style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.warning)
                     }
                 }
                 if (offersQuestions) {
-                    OutlinedButton(
+                    SecondaryButton(
                         onClick = {
                             sessionStore.reopenHiddenQuestions(sessionId, callId)
                             onOpenQuestions()
@@ -982,7 +1000,7 @@ private fun ToolBlockContent(
                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Top) {
                         if (boxed) {
                             val checked = item.startsWith("[x] ")
-                            Icon(if (checked) Icons.Default.Check else Icons.Default.Close, contentDescription = null, tint = if (checked) sessionOkColor() else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(14.dp))
+                            Icon(if (checked) WhaleIcons.Check else WhaleIcons.Close, contentDescription = null, tint = if (checked) WhaleTheme.colors.success else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(14.dp))
                         }
                         SelectionContainer(modifier = Modifier.weight(1f)) { Text(if (boxed) item.drop(4) else item, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp)) }
                     }
@@ -1087,7 +1105,7 @@ private fun ToolImagePresentationContent(
                     Dialog(onDismissRequest = { zoom = false }) {
                         Surface(shape = RoundedCornerShape(12.dp)) {
                             Column(modifier = Modifier.padding(12.dp)) {
-                                Row { Spacer(Modifier.weight(1f)); IconButton(onClick = { zoom = false }) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.session_close_image)) } }
+                                Row { Spacer(Modifier.weight(1f)); IconButton(onClick = { zoom = false }) { Icon(WhaleIcons.Close, contentDescription = stringResource(R.string.session_close_image)) } }
                                 Image(bitmap = bitmap, contentDescription = path, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth())
                             }
                         }
@@ -1096,9 +1114,9 @@ private fun ToolImagePresentationContent(
             }
         }
         ToolImagePresentation.Loading -> BusyInline(stringResource(R.string.session_loading_image))
-        ToolImagePresentation.Waiting -> TextButton(onClick = { sessionStore.requestToolImage(path, sessionId) }) { Text(stringResource(R.string.session_load_image)) }
-        is ToolImagePresentation.Failed -> OutlinedButton(onClick = { sessionStore.retryToolImage(path, sessionId) }) { Text(stringResource(R.string.session_retry_image_with_code, presentation.code)) }
-        ToolImagePresentation.TooLarge -> Text(dev.dsh.whale.session.model.SessionStrings.toolImageTooLarge(dev.dsh.whale.core.ProtocolV1.MAX_FRAME_BYTES.toLong()), style = MaterialTheme.typography.labelSmall, color = sessionWarningColor())
+        ToolImagePresentation.Waiting -> QuietButton(onClick = { sessionStore.requestToolImage(path, sessionId) }) { Text(stringResource(R.string.session_load_image)) }
+        is ToolImagePresentation.Failed -> SecondaryButton(onClick = { sessionStore.retryToolImage(path, sessionId) }) { Text(stringResource(R.string.session_retry_image_with_code, presentation.code)) }
+        ToolImagePresentation.TooLarge -> Text(dev.dsh.whale.session.model.SessionStrings.toolImageTooLarge(dev.dsh.whale.core.ProtocolV1.MAX_FRAME_BYTES.toLong()), style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.warning)
         ToolImagePresentation.Chip -> Unit
     }
 }
@@ -1147,9 +1165,9 @@ private fun MessageAttachmentTile(attachment: MessageAttachment, sessionStore: S
                 verticalArrangement = Arrangement.Center,
             ) {
                 Icon(
-                    imageVector = if (failed) Icons.Default.Warning else Icons.AutoMirrored.Filled.OpenInNew,
+                    imageVector = if (failed) WhaleIcons.Warning else WhaleIcons.External,
                     contentDescription = null,
-                    tint = if (failed) sessionWarningColor() else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (failed) WhaleTheme.colors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
@@ -1159,9 +1177,9 @@ private fun MessageAttachmentTile(attachment: MessageAttachment, sessionStore: S
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (failed && attachment.isFetchable) {
-                    TextButton(
+                    QuietButton(
                         onClick = {
-                            if (loading) return@TextButton
+                            if (loading) return@QuietButton
                             loading = true
                             scope.launch {
                                 val loaded = sessionStore.retryAttachment(attachment.attachmentId)
@@ -1182,7 +1200,7 @@ private fun MessageAttachmentTile(attachment: MessageAttachment, sessionStore: S
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row {
                         Text(attachment.name ?: stringResource(R.string.session_image_title), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { zoom = false }) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.session_close)) }
+                        IconButton(onClick = { zoom = false }) { Icon(WhaleIcons.Close, contentDescription = stringResource(R.string.session_close)) }
                     }
                     Image(bitmap = bitmap, contentDescription = attachment.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth())
                 }
@@ -1219,7 +1237,6 @@ private fun SubagentThreadCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
@@ -1237,19 +1254,19 @@ private fun SubagentThreadCard(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         val dotColor = when (thread.state) {
-                            SubagentThread.State.RUNNING -> sessionRunningColor()
-                            SubagentThread.State.SETTLED -> sessionOkColor()
+                            SubagentThread.State.RUNNING -> WhaleTheme.colors.running
+                            SubagentThread.State.SETTLED -> WhaleTheme.colors.success
                             SubagentThread.State.FAILED -> MaterialTheme.colorScheme.error
                             SubagentThread.State.RESTORED -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
-                        RunDot(color = dotColor)
+                        RunDot(color = dotColor, live = thread.state == SubagentThread.State.RUNNING)
                         if (!thread.mode.isNullOrBlank()) RowMetaText(thread.mode)
-                        RowMetaText(thread.state.wire)
+                        RowMetaText(subagentStateLabel(thread.state))
                         RowMetaText(summary)
                     }
                 }
                 IconButton(onClick = { onOpenSession(thread.childId) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.session_open_session), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    Icon(WhaleIcons.External, contentDescription = stringResource(R.string.session_open_session), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                 }
                 FoldChevron(open = isExpanded, contentDescription = if (isExpanded) stringResource(R.string.session_close_subagent_run) else stringResource(R.string.session_open_subagent_run))
             }
@@ -1309,13 +1326,12 @@ private fun TaskMessageCard(task: TaskMessage, text: String, time: Double?, onOp
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(direction, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
                 if (!task.peerSessionId.isNullOrBlank()) {
-                    TextButton(onClick = { task.peerSessionId?.let(onOpenSession) }) { Text(stringResource(R.string.session_open_peer_session)) }
+                    QuietButton(onClick = { task.peerSessionId?.let(onOpenSession) }) { Text(stringResource(R.string.session_open_peer_session)) }
                 }
             }
             if (text.isNotBlank()) MarkdownText(markdown = text)
@@ -1366,7 +1382,7 @@ private fun TopicThreadHeadCard(placement: TopicThreadPlacement, onOpen: () -> U
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
     ) {
         Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+            Icon(WhaleIcons.Run, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(thread.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.session_topic_thread_fallback_title, thread.id.takeLast(8)), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1382,7 +1398,7 @@ private fun TopicThreadHeadCard(placement: TopicThreadPlacement, onOpen: () -> U
                     )
                 }
             }
-            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.session_open_topic_thread_session), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(WhaleIcons.External, contentDescription = stringResource(R.string.session_open_topic_thread_session), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

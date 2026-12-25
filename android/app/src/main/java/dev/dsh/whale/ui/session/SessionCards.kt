@@ -1,5 +1,6 @@
 package dev.dsh.whale.ui.session
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,38 +16,26 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,6 +47,16 @@ import dev.dsh.whale.session.model.OutboxEntry
 import dev.dsh.whale.session.model.QuestionRequest
 import dev.dsh.whale.session.model.RemoteQuestion
 import dev.dsh.whale.session.model.UISurface
+import dev.dsh.whale.ui.components.ButtonLabel
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.SecondaryButton
+import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSheet
+import dev.dsh.whale.ui.components.WhaleTextField
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.launch
 
 @Composable
@@ -85,23 +84,22 @@ fun ApprovalCard(
         }
     }
 
-    val border = androidx.compose.foundation.BorderStroke(1.dp, sessionWarningColor().copy(alpha = 0.65f))
-    androidx.compose.material3.OutlinedCard(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        border = border,
-        colors = androidx.compose.material3.CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(18.dp),
+        color = WhaleTheme.colors.card,
+        border = BorderStroke(1.dp, WhaleTheme.colors.warning.copy(alpha = 0.5f)),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.Warning, contentDescription = null, tint = sessionWarningColor(), modifier = Modifier.size(20.dp))
+                Icon(WhaleIcons.Permission, contentDescription = null, tint = WhaleTheme.colors.warning, modifier = Modifier.size(20.dp))
                 Text(
                     text = if (prompt.toolName.isBlank()) stringResource(R.string.session_approval_requested) else prompt.toolName,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                Text(text = prompt.state, style = MaterialTheme.typography.labelSmall, color = sessionWarningColor())
+                StatusPill(stringResource(R.string.session_waiting_on_you), WhaleTheme.colors.warning)
             }
             SelectionContainer {
                 Text(text = approvalSummaryOrDefault(prompt.summary), style = MaterialTheme.typography.bodyMedium)
@@ -114,25 +112,11 @@ fun ApprovalCard(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = { decide(ApprovalPrompt.ALLOWED_ONCE) },
-                    enabled = pendingDecision == null,
-                ) {
-                    if (pendingDecision == ApprovalPrompt.ALLOWED_ONCE) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(stringResource(R.string.session_allow_once))
+                SecondaryButton(onClick = { decide(ApprovalPrompt.REJECTED) }, enabled = pendingDecision == null, modifier = Modifier.weight(1f)) {
+                    ButtonLabel(stringResource(R.string.session_reject), busy = pendingDecision == ApprovalPrompt.REJECTED)
                 }
-                OutlinedButton(
-                    onClick = { decide(ApprovalPrompt.REJECTED) },
-                    enabled = pendingDecision == null,
-                ) {
-                    if (pendingDecision == ApprovalPrompt.REJECTED) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(stringResource(R.string.session_reject))
+                PrimaryButton(onClick = { decide(ApprovalPrompt.ALLOWED_ONCE) }, enabled = pendingDecision == null, modifier = Modifier.weight(1f)) {
+                    ButtonLabel(stringResource(R.string.session_allow_once), busy = pendingDecision == ApprovalPrompt.ALLOWED_ONCE)
                 }
             }
         }
@@ -177,17 +161,15 @@ fun QuestionCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        shadowElevation = 1.dp,
+        color = Color.Transparent,
+        contentColor = WhaleTheme.colors.text,
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Icon(WhaleIcons.Waiting, contentDescription = null, tint = WhaleTheme.colors.warning, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = if (request.isContinued) stringResource(R.string.session_host_moved_on) else stringResource(R.string.session_waiting_on_you),
@@ -199,7 +181,7 @@ fun QuestionCard(
                     onClick = { sessionStore.hideQuestion(request) },
                     enabled = !sending,
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.session_close_question_card))
+                    Icon(WhaleIcons.Close, contentDescription = stringResource(R.string.session_close_question_card))
                 }
             }
 
@@ -209,12 +191,12 @@ fun QuestionCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     request.questions.forEachIndexed { index, q ->
-                        FilterChip(
+                        FilterPill(
                             selected = index == form.step,
                             onClick = { if (!sending) form = form.moveTo(index, request) },
                             label = { Text("${index + 1}") },
                             leadingIcon = if (form.isAnswered(q) && index != form.step) {
-                                { Icon(Icons.Default.Check, contentDescription = stringResource(R.string.session_answered), modifier = Modifier.size(16.dp)) }
+                                { Icon(WhaleIcons.Check, contentDescription = stringResource(R.string.session_answered), modifier = Modifier.size(16.dp)) }
                             } else null,
                             enabled = !sending,
                         )
@@ -222,22 +204,21 @@ fun QuestionCard(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
+            if (request.questions.size > 1 || request.expiresAt != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (request.questions.size > 1) Text(
                     text = stringResource(R.string.session_question_x_of_y, (form.step + 1).coerceAtMost(request.questions.size.coerceAtLeast(1)), request.questions.size.coerceAtLeast(1)),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 request.expiresAt?.let { expiry ->
-                    Spacer(Modifier.width(12.dp))
                     Text(
                         text = if (expiry > System.currentTimeMillis()) stringResource(R.string.session_expires_at, formatClock(expiry).orEmpty()) else stringResource(R.string.session_expiry_passed),
                         style = MaterialTheme.typography.labelSmall,
-                        color = sessionWarningColor(),
+                        color = WhaleTheme.colors.warning,
                     )
                 }
             }
-            LinearProgressIndicator(
+            if (request.questions.size > 1) LinearProgressIndicator(
                 progress = { ((form.step + 1).toFloat() / request.questions.size.coerceAtLeast(1)).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
             )
@@ -272,19 +253,18 @@ fun QuestionCard(
                 SessionBanner(text = localError!!, isError = true, onDismiss = { localError = null })
             }
 
-            HorizontalDivider()
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (form.step > 0) {
-                    OutlinedButton(onClick = { form = form.moveTo(form.step - 1, request) }, enabled = !sending) {
+                    SecondaryButton(onClick = { form = form.moveTo(form.step - 1, request) }, enabled = !sending, modifier = Modifier.weight(1f)) {
                         Text(stringResource(R.string.session_back))
                     }
                 }
                 if (question != null) {
-                    OutlinedButton(
+                    SecondaryButton(
                         onClick = {
                             val skipped = form.skip(question)
                             if (form.step >= request.questions.lastIndex) {
@@ -295,27 +275,26 @@ fun QuestionCard(
                             }
                         },
                         enabled = !sending,
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(stringResource(R.string.session_skip))
                     }
                 }
                 if (form.step < request.questions.lastIndex) {
-                    Button(
+                    PrimaryButton(
                         onClick = { form = form.moveTo(form.step + 1, request) },
                         enabled = !sending && question != null && form.isAnswered(question),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(stringResource(R.string.session_next))
                     }
                 } else {
-                    Button(
+                    PrimaryButton(
                         onClick = { submit(form) },
                         enabled = !sending && form.isComplete(request),
+                        modifier = Modifier.weight(1f),
                     ) {
-                        if (sending) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text(if (request.isContinued) stringResource(R.string.session_send_answer) else stringResource(R.string.session_answer))
+                        ButtonLabel(if (request.isContinued) stringResource(R.string.session_send_answer) else stringResource(R.string.session_answer), busy = sending)
                     }
                 }
             }
@@ -367,7 +346,7 @@ private fun QuestionPromptFields(
                 multiSelect = question.multiSelect,
             )
         }
-        OutlinedTextField(
+        WhaleTextField(
             value = form.typed[question.id].orEmpty(),
             onValueChange = onTypedChange,
             enabled = !sending,
@@ -395,14 +374,12 @@ fun QuestionStackSheet(
         if (index > questions.lastIndex) index = questions.lastIndex
     }
     val current = questions.getOrNull(index) ?: return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(
+    WhaleSheet(
         onDismissRequest = {
             sessionStore.hideQuestion(current)
             onDismiss()
         },
-        sheetState = sheetState,
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp)) {
             if (questions.size > 1) {
@@ -413,9 +390,9 @@ fun QuestionStackSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = { index -= 1 }, enabled = index > 0) { Text(stringResource(R.string.session_previous)) }
+                    QuietButton(onClick = { index -= 1 }, enabled = index > 0) { Text(stringResource(R.string.session_previous)) }
                     Spacer(Modifier.width(4.dp))
-                    TextButton(onClick = { index += 1 }, enabled = index < questions.lastIndex) { Text(stringResource(R.string.session_next)) }
+                    QuietButton(onClick = { index += 1 }, enabled = index < questions.lastIndex) { Text(stringResource(R.string.session_next)) }
                 }
             }
             QuestionCard(
@@ -458,7 +435,6 @@ fun UiSurfaceCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -534,9 +510,9 @@ fun OutboxStrip(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(
+                QuietButton(
                     onClick = {
-                        if (busy) return@TextButton
+                        if (busy) return@QuietButton
                         busy = true
                         scope.launch {
                             entries.firstOrNull()?.let { sessionStore.retryOutboxEntry(it.id) }
@@ -559,9 +535,9 @@ fun OutboxStrip(
                         Text(entry.failure, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(
+                        QuietButton(
                             onClick = {
-                                if (busy) return@TextButton
+                                if (busy) return@QuietButton
                                 busy = true
                                 scope.launch {
                                     sessionStore.retryOutboxEntry(entry.id)
@@ -570,9 +546,9 @@ fun OutboxStrip(
                             },
                             enabled = !busy,
                         ) { Text(stringResource(R.string.session_retry)) }
-                        TextButton(
+                        QuietButton(
                             onClick = {
-                                if (busy) return@TextButton
+                                if (busy) return@QuietButton
                                 busy = true
                                 scope.launch {
                                     sessionStore.discardOutboxEntry(entry.id)

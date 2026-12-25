@@ -1,44 +1,27 @@
 package dev.dsh.whale.ui.session
 
 import android.graphics.BitmapFactory
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,10 +30,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -58,31 +44,39 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.core.LinkState
+import dev.dsh.whale.session.SessionStore
 import dev.dsh.whale.session.model.JobStatus
 import dev.dsh.whale.session.model.SessionStrings
+import dev.dsh.whale.session.model.SubagentThread
 import dev.dsh.whale.session.model.ToolKind
 import dev.dsh.whale.session.model.TranscriptItem
-import dev.dsh.whale.session.SessionStore
+import dev.dsh.whale.session.store.SessionState
+import dev.dsh.whale.ui.components.GroupLabel
+import dev.dsh.whale.ui.components.NoticeBanner
+import dev.dsh.whale.ui.components.NoticeTone
+import dev.dsh.whale.ui.components.StatusDot
+import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-@Composable
-internal fun sessionOkColor(): Color = if (isSystemInDarkTheme()) Color(0xFF66D18A) else Color(0xFF1E7E44)
-
-@Composable
-internal fun sessionRunningColor(): Color = if (isSystemInDarkTheme()) Color(0xFF4DB6AC) else Color(0xFF0B7A75)
-
-@Composable
-internal fun sessionWarningColor(): Color = if (isSystemInDarkTheme()) Color(0xFFFFB74D) else Color(0xFFB26A00)
-
-internal fun toolKindIcon(kind: ToolKind): androidx.compose.ui.graphics.vector.ImageVector = when (kind) {
-    ToolKind.COMMAND, ToolKind.CODE -> Icons.Default.PlayArrow
-    ToolKind.SEARCH, ToolKind.FIND_FILES, ToolKind.WEB_SEARCH -> Icons.Default.Search
-    ToolKind.TODOS, ToolKind.JOB_LIST -> Icons.Default.List
-    ToolKind.SUBAGENT -> Icons.Default.Person
-    ToolKind.JOB_OUTPUT -> Icons.Default.Schedule
-    ToolKind.QUESTION -> Icons.Default.Info
-    else -> Icons.Default.Build
+internal fun toolKindIcon(kind: ToolKind): ImageVector = when (kind) {
+    ToolKind.COMMAND, ToolKind.JOB_OUTPUT -> WhaleIcons.Command
+    ToolKind.CODE -> WhaleIcons.Code
+    ToolKind.READ -> WhaleIcons.ReadFile
+    ToolKind.EDIT -> WhaleIcons.EditFile
+    ToolKind.WRITE -> WhaleIcons.WriteFile
+    ToolKind.SEARCH -> WhaleIcons.Search
+    ToolKind.FIND_FILES -> WhaleIcons.FindFile
+    ToolKind.WEB_SEARCH -> WhaleIcons.Web
+    ToolKind.READ_IMAGE, ToolKind.IMAGE -> WhaleIcons.Image
+    ToolKind.TODOS -> WhaleIcons.Todos
+    ToolKind.SKILL -> WhaleIcons.Skill
+    ToolKind.SUBAGENT -> WhaleIcons.Agent
+    ToolKind.JOB_LIST -> WhaleIcons.Jobs
+    ToolKind.QUESTION -> WhaleIcons.Waiting
+    ToolKind.OTHER -> WhaleIcons.Tool
 }
 
 @Composable
@@ -116,85 +110,94 @@ internal fun SessionBanner(
     onDismiss: (() -> Unit)? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-) {
-    val container = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
-    val content = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
-    Surface(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = container) {
-        Column(modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = if (onDismiss != null) 4.dp else 14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = if (isError) Icons.Default.Warning else Icons.Default.Info,
-                    contentDescription = null,
-                    tint = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                SelectionContainer(modifier = Modifier.weight(1f)) {
-                    Text(text = text, style = MaterialTheme.typography.bodySmall, color = content)
-                }
-                if (onDismiss != null) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.session_dismiss_message), tint = content, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-            if (actionLabel != null && onAction != null) {
-                TextButton(onClick = onAction) {
-                    Text(actionLabel, color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-    }
+) = NoticeBanner(
+    text = text,
+    modifier = modifier,
+    tone = if (isError) NoticeTone.Error else NoticeTone.Neutral,
+    actionLabel = actionLabel,
+    onAction = onAction,
+    dismissDescription = stringResource(R.string.session_dismiss_message),
+    onDismiss = onDismiss,
+)
+
+/** Whether the link needs the reader to act. Dialling and the first retry heal themselves and only colour [LinkChip]. */
+internal fun linkNeedsAttention(state: SessionState): Boolean {
+    val link = state.link
+    return state.unpaired || link is LinkState.Failed || link == LinkState.Closed || (link is LinkState.Retrying && link.attempt >= 3)
 }
 
 @Composable
 internal fun LinkStatusBanner(
-    state: dev.dsh.whale.session.store.SessionState,
+    state: SessionState,
     sessionStore: SessionStore,
     onOpenPairing: () -> Unit,
     onOpenConnection: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val linkWord = SessionStrings.linkWord(state.link)
-    when {
-        state.authBroken || (state.link is LinkState.Live && !state.link.paired) -> SessionBanner(
+    if (!linkNeedsAttention(state)) return
+    if (state.unpaired) {
+        NoticeBanner(
             text = stringResource(R.string.session_link_unpaired_banner),
             modifier = modifier,
-            isError = true,
+            tone = NoticeTone.Warning,
             actionLabel = stringResource(R.string.session_pair_action),
             onAction = onOpenPairing,
         )
-        !state.isLive -> {
-            val detail = when (val link = state.link) {
-                is LinkState.Retrying -> stringResource(R.string.session_link_reconnecting, link.attempt, link.reason)
-                is LinkState.Failed -> stringResource(R.string.session_link_failed, link.reason)
-                LinkState.Connecting -> stringResource(R.string.session_link_connecting)
-                LinkState.Closed -> stringResource(R.string.session_link_closed)
-                LinkState.Idle -> stringResource(R.string.session_link_idle)
-                is LinkState.Live -> stringResource(R.string.session_link_live_word, linkWord)
-            }
-            val text = if (state.rosterIsCached) stringResource(R.string.session_link_detail_with_cached, detail) else detail
-            Surface(
-                modifier = modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (state.link !is LinkState.Connecting) {
-                            TextButton(onClick = { sessionStore.reconnect("session-ui") }) { Text(stringResource(R.string.session_reconnect)) }
-                        }
-                        TextButton(onClick = onOpenConnection) { Text(stringResource(R.string.session_connection_settings)) }
-                    }
-                }
-            }
-        }
-        state.rosterIsCached -> SessionBanner(
-            text = stringResource(R.string.session_cached_session_list_notice),
-            modifier = modifier,
-        )
+        return
     }
+    val detail = linkDetail(state) ?: return
+    NoticeBanner(
+        text = if (state.rosterIsCached) stringResource(R.string.session_link_detail_with_cached, detail) else detail,
+        modifier = modifier,
+        tone = NoticeTone.Warning,
+        actionLabel = stringResource(R.string.session_reconnect),
+        onAction = { sessionStore.reconnect("session-ui") },
+    )
+}
+
+/** Why the host cannot be reached, or null while the link is fine or still being dialled. */
+@Composable
+internal fun linkDetail(state: SessionState): String? = when (val link = state.link) {
+    is LinkState.Retrying -> stringResource(R.string.session_link_reconnecting, link.attempt, link.reason)
+    is LinkState.Failed -> stringResource(R.string.session_link_failed, link.reason)
+    LinkState.Closed -> stringResource(R.string.session_link_closed)
+    else -> null
+}
+
+@Composable
+internal fun linkLabel(state: SessionState): String = stringResource(
+    when (state.link) {
+        is LinkState.Live -> when {
+            state.unpaired -> R.string.connection_state_live_unpaired
+            state.rosterIsCached -> R.string.session_link_syncing
+            else -> R.string.connection_state_live
+        }
+        LinkState.Connecting -> R.string.connection_state_connecting
+        is LinkState.Retrying -> R.string.connection_state_retrying
+        is LinkState.Failed -> R.string.connection_state_failed
+        LinkState.Closed -> R.string.connection_state_closed
+        LinkState.Idle -> R.string.connection_state_idle
+    },
+)
+
+@Composable
+internal fun linkColor(state: SessionState): Color = when {
+    state.unpaired -> WhaleTheme.colors.warning
+    state.isLive -> WhaleTheme.colors.success
+    state.link is LinkState.Failed -> WhaleTheme.colors.danger
+    state.link == LinkState.Connecting || state.link is LinkState.Retrying -> WhaleTheme.colors.warning
+    else -> WhaleTheme.colors.textFaint
+}
+
+/** Link state beside the page title. It holds one line whatever happens, so the list below never jumps while dialling. */
+@Composable
+internal fun LinkChip(state: SessionState, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    StatusPill(
+        label = linkLabel(state),
+        color = linkColor(state),
+        live = !state.isLive && (state.link == LinkState.Connecting || state.link is LinkState.Retrying),
+        modifier = modifier.clip(CircleShape).clickable(onClickLabel = stringResource(R.string.session_connection_settings), role = Role.Button, onClick = onClick),
+    )
 }
 
 @Composable
@@ -208,70 +211,45 @@ internal fun ChoiceRow(
     multiSelect: Boolean = false,
     monoTitle: Boolean = false,
 ) {
-    val contentColor = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-    OutlinedCard(
-        modifier = modifier.fillMaxWidth().selectable(
-            selected = selected,
-            enabled = enabled,
-            role = if (multiSelect) Role.Checkbox else Role.RadioButton,
-            onClick = onClick,
-        ),
-        shape = RoundedCornerShape(12.dp),
-        colors = androidx.compose.material3.CardDefaults.outlinedCardColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface,
-        ),
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-        ),
+    val colors = WhaleTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) colors.accentSoft else if (colors.isDark) colors.raised else colors.card)
+            .selectable(selected = selected, enabled = enabled, role = if (multiSelect) Role.Checkbox else Role.RadioButton, onClick = onClick)
+            .heightIn(min = 50.dp)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (multiSelect) {
-                Checkbox(checked = selected, onCheckedChange = null, enabled = enabled)
-            } else {
-                RadioButton(selected = selected, onClick = null, enabled = enabled)
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    fontFamily = if (monoTitle) FontFamily.Monospace else FontFamily.Default,
-                    color = contentColor,
-                )
-                if (!detail.isNullOrBlank()) {
-                    Text(text = detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                fontFamily = if (monoTitle) FontFamily.Monospace else FontFamily.Default,
+                color = if (enabled || selected) colors.text else colors.textFaint,
+            )
+            if (!detail.isNullOrBlank()) Text(text = detail, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
         }
+        val mark = if (multiSelect) RoundedCornerShape(6.dp) else CircleShape
+        Box(
+            Modifier.size(20.dp).clip(mark)
+                .background(if (selected) colors.accentFill else Color.Transparent)
+                .border(1.5.dp, if (selected) colors.accentFill else MaterialTheme.colorScheme.outline, mark),
+            contentAlignment = Alignment.Center,
+        ) { if (selected) Icon(WhaleIcons.Check, contentDescription = null, tint = colors.onAccentFill, modifier = Modifier.size(13.dp)) }
     }
 }
 
 @Composable
-internal fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier,
-    )
-}
+internal fun SectionLabel(text: String, modifier: Modifier = Modifier) = GroupLabel(text, modifier.padding(top = 4.dp))
 
 @Composable
-internal fun FoldChevron(open: Boolean, contentDescription: String?, onClick: (() -> Unit)? = null, modifier: Modifier = Modifier) {
-    val icon = if (open) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight
-    if (onClick != null) {
-        IconButton(onClick = onClick, modifier = modifier.size(36.dp)) {
-            Icon(icon, contentDescription = contentDescription, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    } else {
-        Icon(icon, contentDescription = contentDescription, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = modifier.size(20.dp))
-    }
+internal fun FoldChevron(open: Boolean, contentDescription: String?, modifier: Modifier = Modifier) {
+    val turn by animateFloatAsState(if (open) 90f else 0f, label = "fold")
+    Icon(WhaleIcons.Forward, contentDescription = contentDescription, tint = WhaleTheme.colors.textFaint, modifier = modifier.size(16.dp).rotate(turn))
 }
 
 @Composable
@@ -291,14 +269,12 @@ internal fun rememberDecodedBitmap(bytes: ByteArray?): ImageBitmap? {
 }
 
 @Composable
-internal fun RunDot(color: Color, modifier: Modifier = Modifier) {
-    Box(modifier.size(9.dp).background(color, CircleShape))
-}
+internal fun RunDot(color: Color, modifier: Modifier = Modifier, live: Boolean = false) = StatusDot(color, modifier, live = live)
 
 @Composable
 internal fun statusColorForWord(word: String): Color = when (word) {
-    "running" -> sessionRunningColor()
-    "ok" -> sessionOkColor()
+    "running" -> WhaleTheme.colors.running
+    "ok" -> WhaleTheme.colors.success
     "error" -> MaterialTheme.colorScheme.error
     else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
@@ -363,3 +339,11 @@ internal fun formatClock(epochMs: Double?): String? {
 }
 
 internal fun approvalSummaryOrDefault(summary: String): String = summary.trim().ifEmpty { SessionStrings.APPROVAL_FALLBACK_SUMMARY }
+
+@Composable
+internal fun subagentStateLabel(state: SubagentThread.State): String = when (state) {
+    SubagentThread.State.RUNNING -> stringResource(R.string.session_running)
+    SubagentThread.State.SETTLED -> stringResource(R.string.session_settled)
+    SubagentThread.State.FAILED -> stringResource(R.string.session_job_status_failed)
+    SubagentThread.State.RESTORED -> stringResource(R.string.session_subagent_restored)
+}

@@ -1,10 +1,7 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package dev.dsh.whale.ui.orchestration
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,34 +12,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,16 +39,28 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.orchestration.AgentDirectoryStore
-import dev.dsh.whale.orchestration.BoardRules
 import dev.dsh.whale.orchestration.SquadRun
 import dev.dsh.whale.orchestration.SquadsStore
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.IconAction
+import dev.dsh.whale.ui.components.IconTile
+import dev.dsh.whale.ui.components.PageHeader
+import dev.dsh.whale.ui.components.RefreshableBox
+import dev.dsh.whale.ui.components.RowDivider
+import dev.dsh.whale.ui.components.SearchField
+import dev.dsh.whale.ui.components.SegmentedTabs
+import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.groupedShape
+import dev.dsh.whale.ui.components.plainPreview
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -71,6 +68,36 @@ private const val TAB_SQUADS = 0
 private const val TAB_MEMBERS = 1
 private const val TAB_RUNS = 2
 private const val TAB_AGENTS = 3
+
+/** A search box over a handful of rows is furniture; it appears once the list outgrows a screen. */
+private const val SEARCH_THRESHOLD = 8
+
+@Composable
+private fun EntityRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String?,
+    meta: String,
+    first: Boolean,
+    last: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = WhaleTheme.colors
+    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), shape = groupedShape(first, last), color = colors.card) {
+        Column {
+            if (!first) RowDivider(66.dp)
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                IconTile(icon)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(meta, style = MaterialTheme.typography.labelSmall, color = colors.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Icon(WhaleIcons.Forward, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(17.dp))
+            }
+        }
+    }
+}
 
 private sealed interface SquadsNavTarget {
     data class SquadTarget(val squadId: String) : SquadsNavTarget
@@ -84,6 +111,7 @@ fun SquadsRoute(
     onOpenSession: (String) -> Unit,
     modifier: Modifier = Modifier,
     isTabActive: Boolean = true,
+    onDetailOpenChange: (Boolean) -> Unit = {},
 ) {
     val state by squadsStore.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -139,191 +167,50 @@ fun SquadsRoute(
         navStack = navStack.dropLast(1)
     }
 
-    val tabTitles = listOf(stringResource(R.string.orch_squads), stringResource(R.string.orch_members), stringResource(R.string.orch_runs), stringResource(R.string.orch_agents))
-    val refreshing = when (selectedTab) {
-        TAB_AGENTS -> false
-        TAB_RUNS -> state.loading || state.loadingRuns
-        else -> state.loading || state.loadingList
-    }
+    val tabTitles = listOf(stringResource(R.string.orch_squads), stringResource(R.string.orch_members), stringResource(R.string.orch_runs), stringResource(R.string.orch_member_presets))
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val isWide = maxWidth >= 840.dp
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = stringResource(R.string.orch_squads_agents_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+        val detailCovers = navStack.isNotEmpty() && (!isWide || selectedTab == TAB_AGENTS)
+        LaunchedEffect(detailCovers) { onDetailOpenChange(detailCovers) }
+        Box(Modifier.fillMaxSize().background(WhaleTheme.colors.canvas).navigationBarsPadding()) {
+            Column(Modifier.fillMaxSize().background(WhaleTheme.colors.canvas)) {
+                PageHeader(
+                    title = stringResource(R.string.orch_agents_tab_title),
+                    status = state.runs.count { it.status.isRunning }.takeIf { it > 0 }?.let { running ->
+                        { StatusPill(stringResource(R.string.orch_run_count_running, running), WhaleTheme.colors.running, live = true) }
                     },
                     actions = {
-                        IconButton(
-                            onClick = { refreshCurrentTab() },
-                            enabled = !refreshing,
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.orch_refresh))
-                        }
-                        IconButton(onClick = { showCreateSession = true }) {
-                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.orch_new_session))
-                        }
+                        IconAction(WhaleIcons.Refresh, stringResource(R.string.orch_refresh), { refreshCurrentTab() })
+                        IconAction(WhaleIcons.Compose, stringResource(R.string.orch_new_session), { showCreateSession = true })
                     },
                 )
-            },
-        ) { innerPadding ->
-            Surface(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                color = MaterialTheme.colorScheme.background,
-            ) {
-                Column(Modifier.fillMaxSize()) {
-                    TabRow(
-                        selectedTabIndex = selectedTab,
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ) {
-                        tabTitles.forEachIndexed { index, title ->
-                            Tab(
-                                selected = selectedTab == index,
-                                onClick = {
-                                    selectedTab = index
-                                    wideDetailClosed = false
-                                },
-                                text = { Text(title, maxLines = 1) },
-                            )
-                        }
-                    }
+                SegmentedTabs(
+                    labels = tabTitles,
+                    selectedIndex = selectedTab,
+                    onSelect = { index ->
+                        selectedTab = index
+                        wideDetailClosed = false
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp).widthIn(max = 560.dp),
+                )
 
-                    if (selectedTab == TAB_AGENTS) {
-                        AgentDirectoryContent(
-                            agentDirectory = agentDirectory,
-                            onOpenSession = onOpenSession,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            squads = state.squads,
-                            onOpenMember = { sid, mid -> openMember(sid, mid) },
-                            backEnabled = isTabActive && navStack.isEmpty(),
-                        )
-                    } else if (isWide) {
-                        Row(Modifier.weight(1f).fillMaxWidth()) {
-                            Box(
-                                modifier = Modifier
-                                    .width(380.dp)
-                                    .fillMaxHeight(),
-                            ) {
-                                when (selectedTab) {
-                                    TAB_SQUADS -> SquadsListPane(
-                                        squadsStore = squadsStore,
-                                        onOpenSquad = { openSquad(it) },
-                                    )
-                                    TAB_MEMBERS -> MembersListPane(
-                                        squadsStore = squadsStore,
-                                        onOpenMember = { sid, mid -> openMember(sid, mid) },
-                                    )
-                                    else -> RunsListPane(
-                                        squadsStore = squadsStore,
-                                        onOpenSession = onOpenSession,
-                                        onOpenSquad = { openSquad(it) },
-                                        onOpenMember = { sid, mid -> openMember(sid, mid) },
-                                    )
-                                }
-                            }
-                            VerticalRule(Modifier.fillMaxHeight())
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                            ) {
-                                val current = navStack.lastOrNull()
-                                when {
-                                    current is SquadsNavTarget.SquadTarget -> {
-                                        SquadDetailContent(
-                                            squadsStore = squadsStore,
-                                            agentDirectory = agentDirectory,
-                                            squadId = current.squadId,
-                                            onOpenSession = onOpenSession,
-                                            onOpenMember = { sid, mid -> openMember(sid, mid) },
-                                            modifier = Modifier.fillMaxSize(),
-                                            onClose = {
-                                                navStack = emptyList()
-                                                wideDetailClosed = true
-                                            },
-                                            closeShowsBackArrow = false,
-                                            onOpenSquad = { openSquad(it) },
-                                        )
-                                    }
-                                    current is SquadsNavTarget.MemberTarget -> {
-                                        MemberDetailContent(
-                                            squadsStore = squadsStore,
-                                            agentDirectory = agentDirectory,
-                                            squadId = current.squadId,
-                                            memberId = current.memberId,
-                                            onOpenSession = onOpenSession,
-                                            onOpenSquad = { openSquad(it) },
-                                            modifier = Modifier.fillMaxSize(),
-                                            onClose = {
-                                                navStack = emptyList()
-                                                wideDetailClosed = true
-                                            },
-                                            closeShowsBackArrow = false,
-                                        )
-                                    }
-                                    !wideDetailClosed && selectedTab == TAB_SQUADS && state.squads.isNotEmpty() -> {
-                                        SquadDetailContent(
-                                            squadsStore = squadsStore,
-                                            agentDirectory = agentDirectory,
-                                            squadId = state.squads.first().id,
-                                            onOpenSession = onOpenSession,
-                                            onOpenMember = { sid, mid -> openMember(sid, mid) },
-                                            modifier = Modifier.fillMaxSize(),
-                                            onClose = { wideDetailClosed = true },
-                                            closeShowsBackArrow = false,
-                                            onOpenSquad = { openSquad(it) },
-                                        )
-                                    }
-                                    !wideDetailClosed && selectedTab == TAB_MEMBERS && state.memberDirectory.isNotEmpty() -> {
-                                        val first = state.memberDirectory.first()
-                                        MemberDetailContent(
-                                            squadsStore = squadsStore,
-                                            agentDirectory = agentDirectory,
-                                            squadId = first.squadId,
-                                            memberId = first.memberId,
-                                            onOpenSession = onOpenSession,
-                                            onOpenSquad = { openSquad(it) },
-                                            modifier = Modifier.fillMaxSize(),
-                                            onClose = { wideDetailClosed = true },
-                                            closeShowsBackArrow = false,
-                                        )
-                                    }
-                                    else -> {
-                                        Column(
-                                            modifier = Modifier.fillMaxSize(),
-                                            verticalArrangement = Arrangement.Center,
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                        ) {
-                                            val placeholderTitle = when (selectedTab) {
-                                                TAB_MEMBERS -> stringResource(R.string.orch_select_member)
-                                                TAB_RUNS -> stringResource(R.string.orch_inspect_run_target)
-                                                else -> stringResource(R.string.orch_select_squad)
-                                            }
-                                            val placeholderDetail = when (selectedTab) {
-                                                TAB_RUNS -> stringResource(R.string.orch_inspect_run_detail)
-                                                else -> stringResource(R.string.orch_pick_item_detail)
-                                            }
-                                            EmptyStateWithAction(
-                                                title = placeholderTitle,
-                                                detail = placeholderDetail,
-                                                actionLabel = stringResource(R.string.orch_new_session),
-                                                onAction = { showCreateSession = true },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (selectedTab == TAB_AGENTS) {
+                    AgentDirectoryContent(
+                        agentDirectory = agentDirectory,
+                        onOpenSession = onOpenSession,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        squads = state.squads,
+                        onOpenMember = { sid, mid -> openMember(sid, mid) },
+                        backEnabled = isTabActive && navStack.isEmpty(),
+                    )
+                } else if (isWide) {
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .width(380.dp)
+                                .fillMaxHeight(),
+                        ) {
                             when (selectedTab) {
                                 TAB_SQUADS -> SquadsListPane(
                                     squadsStore = squadsStore,
@@ -341,6 +228,117 @@ fun SquadsRoute(
                                 )
                             }
                         }
+                        VerticalRule(Modifier.fillMaxHeight())
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        ) {
+                            val current = navStack.lastOrNull()
+                            when {
+                                current is SquadsNavTarget.SquadTarget -> {
+                                    SquadDetailContent(
+                                        squadsStore = squadsStore,
+                                        agentDirectory = agentDirectory,
+                                        squadId = current.squadId,
+                                        onOpenSession = onOpenSession,
+                                        onOpenMember = { sid, mid -> openMember(sid, mid) },
+                                        modifier = Modifier.fillMaxSize(),
+                                        onClose = {
+                                            navStack = emptyList()
+                                            wideDetailClosed = true
+                                        },
+                                        closeShowsBackArrow = false,
+                                        onOpenSquad = { openSquad(it) },
+                                    )
+                                }
+                                current is SquadsNavTarget.MemberTarget -> {
+                                    MemberDetailContent(
+                                        squadsStore = squadsStore,
+                                        agentDirectory = agentDirectory,
+                                        squadId = current.squadId,
+                                        memberId = current.memberId,
+                                        onOpenSession = onOpenSession,
+                                        onOpenSquad = { openSquad(it) },
+                                        modifier = Modifier.fillMaxSize(),
+                                        onClose = {
+                                            navStack = emptyList()
+                                            wideDetailClosed = true
+                                        },
+                                        closeShowsBackArrow = false,
+                                    )
+                                }
+                                !wideDetailClosed && selectedTab == TAB_SQUADS && state.squads.isNotEmpty() -> {
+                                    SquadDetailContent(
+                                        squadsStore = squadsStore,
+                                        agentDirectory = agentDirectory,
+                                        squadId = state.squads.first().id,
+                                        onOpenSession = onOpenSession,
+                                        onOpenMember = { sid, mid -> openMember(sid, mid) },
+                                        modifier = Modifier.fillMaxSize(),
+                                        onClose = { wideDetailClosed = true },
+                                        closeShowsBackArrow = false,
+                                        onOpenSquad = { openSquad(it) },
+                                    )
+                                }
+                                !wideDetailClosed && selectedTab == TAB_MEMBERS && state.memberDirectory.isNotEmpty() -> {
+                                    val first = state.memberDirectory.first()
+                                    MemberDetailContent(
+                                        squadsStore = squadsStore,
+                                        agentDirectory = agentDirectory,
+                                        squadId = first.squadId,
+                                        memberId = first.memberId,
+                                        onOpenSession = onOpenSession,
+                                        onOpenSquad = { openSquad(it) },
+                                        modifier = Modifier.fillMaxSize(),
+                                        onClose = { wideDetailClosed = true },
+                                        closeShowsBackArrow = false,
+                                    )
+                                }
+                                else -> {
+                                    Column(
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        val placeholderTitle = when (selectedTab) {
+                                            TAB_MEMBERS -> stringResource(R.string.orch_select_member)
+                                            TAB_RUNS -> stringResource(R.string.orch_inspect_run_target)
+                                            else -> stringResource(R.string.orch_select_squad)
+                                        }
+                                        val placeholderDetail = when (selectedTab) {
+                                            TAB_RUNS -> stringResource(R.string.orch_inspect_run_detail)
+                                            else -> stringResource(R.string.orch_pick_item_detail)
+                                        }
+                                        EmptyStateWithAction(
+                                            title = placeholderTitle,
+                                            detail = placeholderDetail,
+                                            actionLabel = stringResource(R.string.orch_new_session),
+                                            onAction = { showCreateSession = true },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        when (selectedTab) {
+                            TAB_SQUADS -> SquadsListPane(
+                                squadsStore = squadsStore,
+                                onOpenSquad = { openSquad(it) },
+                            )
+                            TAB_MEMBERS -> MembersListPane(
+                                squadsStore = squadsStore,
+                                onOpenMember = { sid, mid -> openMember(sid, mid) },
+                            )
+                            else -> RunsListPane(
+                                squadsStore = squadsStore,
+                                onOpenSession = onOpenSession,
+                                onOpenSquad = { openSquad(it) },
+                                onOpenMember = { sid, mid -> openMember(sid, mid) },
+                            )
+                        }
                     }
                 }
             }
@@ -348,7 +346,7 @@ fun SquadsRoute(
 
             val topTarget = navStack.lastOrNull()
             if (topTarget != null && (!isWide || selectedTab == TAB_AGENTS)) {
-                Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                Box(Modifier.fillMaxSize()) {
                     when (topTarget) {
                         is SquadsNavTarget.SquadTarget -> {
                             SquadDetailContent(
@@ -421,41 +419,8 @@ private fun SquadsListPane(
             squad.id.contains(needle, ignoreCase = true)
     }
     Column(Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.orch_search_squads)) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (state.squads.isNotEmpty()) stringResource(R.string.orch_squads_count, state.squads.size) else stringResource(R.string.orch_squads),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                if (state.loadingList) {
-                    BusyLabel(stringResource(R.string.orch_reading_squads_list))
-                } else {
-                    TextButton(onClick = {
-                        scope.launch {
-                            try {
-                                squadsStore.loadList()
-                            } catch (cancel: CancellationException) {
-                                throw cancel
-                            } catch (_: Exception) {
-                                // Store publishes errorMessage.
-                            }
-                        }
-                    }) { Text(stringResource(R.string.orch_reload_squads_list)) }
-                }
-            }
+        if (state.squads.size > SEARCH_THRESHOLD || query.isNotEmpty()) {
+            SearchField(query, { query = it }, stringResource(R.string.orch_search_squads), stringResource(R.string.orch_clear_search), Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp))
         }
         if (state.errorMessage != null && state.squads.isNotEmpty()) {
             HostErrorBanner(
@@ -467,64 +432,21 @@ private fun SquadsListPane(
         }
         when {
             squads.isNotEmpty() -> {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(squads, key = { it.id }) { squad ->
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = { onOpenSquad(squad.id) }),
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = squad.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Row(
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        MetaBadge(
-                                            if (squad.memberCount == 1) stringResource(R.string.orch_member_count_one) else stringResource(R.string.orch_member_count_other, squad.memberCount),
-                                        )
-                                        squad.leadPreset?.let { MetaBadge(stringResource(R.string.orch_lead_lowercase_badge, it)) }
-                                    }
-                                    squad.summary?.takeIf { it.isNotBlank() }?.let { summary ->
-                                        Text(
-                                            text = summary,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                Icon(
-                                    imageVector = Icons.Default.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            }
+                RefreshableBox({ squadsStore.refresh() }, Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp)) {
+                        itemsIndexed(squads, key = { _, squad -> squad.id }) { index, squad ->
+                            EntityRow(
+                                icon = WhaleIcons.Team,
+                                title = squad.title,
+                                subtitle = squad.summary?.takeIf { it.isNotBlank() }?.let(::plainPreview),
+                                meta = listOfNotNull(
+                                    if (squad.memberCount == 1) stringResource(R.string.orch_member_count_one) else stringResource(R.string.orch_member_count_other, squad.memberCount),
+                                    squad.leadPreset?.let { stringResource(R.string.orch_lead_lowercase_badge, it) },
+                                ).joinToString(" · "),
+                                first = index == 0,
+                                last = index == squads.lastIndex,
+                                onClick = { onOpenSquad(squad.id) },
+                            )
                         }
                     }
                 }
@@ -600,41 +522,8 @@ private fun MembersListPane(
             entry.member.model.orEmpty().contains(needle, ignoreCase = true)
     }
     Column(Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.orch_search_members)) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = stringResource(R.string.orch_member_directory_count, state.memberDirectory.size),
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            try {
-                                squadsStore.loadList()
-                            } catch (cancel: CancellationException) {
-                                throw cancel
-                            } catch (_: Exception) {
-                                // Store publishes errorMessage.
-                            }
-                        }
-                    },
-                    enabled = !state.loadingList,
-                ) {
-                    Text(stringResource(if (state.loadingList) R.string.orch_loading else R.string.orch_reload))
-                }
-            }
+        if (state.memberDirectory.size > SEARCH_THRESHOLD || query.isNotEmpty()) {
+            SearchField(query, { query = it }, stringResource(R.string.orch_search_members), stringResource(R.string.orch_clear_search), Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp))
         }
         state.errorMessage?.let { error ->
             if (state.squads.isNotEmpty()) {
@@ -704,59 +593,23 @@ private fun MembersListPane(
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(directory, key = { it.key }) { entry ->
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = { onOpenMember(entry.squadId, entry.memberId) }),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = entry.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Icon(
-                                    Icons.Default.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                MetaBadge(entry.squadName, emphasized = true)
-                                entry.member.preset?.let { MetaBadge(it) }
-                            }
-                            val bits = listOfNotNull(
+            RefreshableBox({ squadsStore.refresh() }, Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp)) {
+                    itemsIndexed(directory, key = { _, entry -> entry.key }) { index, entry ->
+                        EntityRow(
+                            icon = WhaleIcons.Agent,
+                            title = entry.title,
+                            subtitle = listOfNotNull(
+                                entry.member.preset,
                                 entry.member.permission?.let { boardPermissionLabel(it) },
-                                entry.member.model,
+                                entry.member.model?.substringAfterLast('/'),
                                 entry.member.reasoningEffort,
-                            )
-                            if (bits.isNotEmpty()) {
-                                Text(
-                                    text = bits.joinToString(" · "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
+                            ).joinToString(" · ").ifEmpty { null },
+                            meta = entry.squadName,
+                            first = index == 0,
+                            last = index == directory.lastIndex,
+                            onClick = { onOpenMember(entry.squadId, entry.memberId) },
+                        )
                     }
                 }
             }
@@ -803,64 +656,25 @@ private fun RunsListPane(
     val runningCount = state.runs.count { it.status.isRunning }
 
     Column(Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        if (state.runs.size > SEARCH_THRESHOLD || query.isNotEmpty()) {
+            SearchField(query, { query = it }, stringResource(R.string.orch_search_runs), stringResource(R.string.orch_clear_search), Modifier.padding(horizontal = 16.dp).padding(bottom = 4.dp))
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.orch_search_runs)) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            )
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf("all" to stringResource(R.string.orch_all), "running" to stringResource(R.string.orch_running), "settled" to stringResource(R.string.orch_settled), "failed" to stringResource(R.string.orch_failed)).forEach { (id, label) ->
-                    FilterChip(
-                        selected = statusFilter == id,
-                        onClick = { statusFilter = id },
-                        label = { Text(label) },
-                    )
-                }
+            listOf("all" to R.string.orch_all, "running" to R.string.orch_running, "settled" to R.string.orch_settled, "failed" to R.string.orch_failed).forEach { (id, label) ->
+                FilterPill(
+                    selected = statusFilter == id,
+                    onClick = { statusFilter = id },
+                    label = { Text(if (id == "running" && runningCount > 0) stringResource(label) + " " + runningCount else stringResource(label)) },
+                )
             }
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                listOf("all" to stringResource(R.string.orch_all_kinds), "squad" to stringResource(R.string.orch_squad_runs_filter), "member" to stringResource(R.string.orch_member_runs_filter)).forEach { (id, label) ->
-                    FilterChip(
-                        selected = kindFilter == id,
-                        onClick = { kindFilter = id },
-                        label = { Text(label) },
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            try {
-                                squadsStore.loadRuns()
-                            } catch (cancel: CancellationException) {
-                                throw cancel
-                            } catch (_: Exception) {
-                                // Store publishes errorMessage.
-                            }
-                        }
-                    },
-                    enabled = !state.loadingRuns,
-                ) {
-                    Text(if (state.loadingRuns) stringResource(R.string.orch_loading) else stringResource(R.string.orch_reload_runs))
-                }
+            Box(Modifier.width(0.75.dp).height(20.dp).background(WhaleTheme.colors.pressed))
+            listOf("squad" to R.string.orch_squad, "member" to R.string.orch_member).forEach { (id, label) ->
+                FilterPill(selected = kindFilter == id, onClick = { kindFilter = if (kindFilter == id) "all" else id }, label = { Text(stringResource(label)) })
             }
-            Text(
-                text = stringResource(R.string.orch_runs_summary, state.runs.size, runningCount),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
         state.errorMessage?.let { error ->
             HostErrorBanner(
@@ -912,19 +726,17 @@ private fun RunsListPane(
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(filtered, key = { it.id }) { run ->
-                    SquadRunCard(
-                        run = run,
-                        squadName = state.squad(run.squadId)?.title ?: run.squadId,
-                        memberName = run.memberId?.let { mid -> state.member(run.squadId, mid)?.title ?: mid },
-                        onOpenSession = onOpenSession,
-                        onOpenDetail = { selectedRun = run },
-                    )
+            RefreshableBox({ squadsStore.loadRuns() }, Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(filtered, key = { it.id }) { run ->
+                        SquadRunCard(
+                            run = run,
+                            squadName = state.squad(run.squadId)?.title ?: run.squadId,
+                            memberName = run.memberId?.let { mid -> state.member(run.squadId, mid)?.title ?: mid },
+                            onOpenSession = onOpenSession,
+                            onOpenDetail = { selectedRun = run },
+                        )
+                    }
                 }
             }
         }

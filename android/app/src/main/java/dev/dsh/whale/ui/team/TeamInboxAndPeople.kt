@@ -12,17 +12,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +33,14 @@ import dev.dsh.whale.team.TeamIssueStatus
 import dev.dsh.whale.team.TeamMember
 import dev.dsh.whale.team.TeamPeopleRow
 import dev.dsh.whale.ui.components.EmptyState
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.GroupLabel
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.RowDivider
+import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.SectionCard
+import dev.dsh.whale.ui.components.SegmentedTabs
 import dev.dsh.whale.ui.components.StatusPill
 
 internal enum class TeamLens {
@@ -48,17 +50,12 @@ internal enum class TeamLens {
 }
 
 @Composable
-internal fun TeamLensTabs(
-    selected: TeamLens,
-    onSelect: (TeamLens) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    TabRow(selectedTabIndex = selected.ordinal, modifier = modifier) {
-        Tab(selected = selected == TeamLens.INBOX, onClick = { onSelect(TeamLens.INBOX) }, text = { Text(stringResource(R.string.team_ui_tab_inbox)) })
-        Tab(selected = selected == TeamLens.ISSUES, onClick = { onSelect(TeamLens.ISSUES) }, text = { Text(stringResource(R.string.team_ui_tab_issues)) })
-        Tab(selected = selected == TeamLens.PEOPLE, onClick = { onSelect(TeamLens.PEOPLE) }, text = { Text(stringResource(R.string.team_ui_tab_people)) })
-    }
-}
+internal fun TeamLensTabs(selected: TeamLens, onSelect: (TeamLens) -> Unit, modifier: Modifier = Modifier) = SegmentedTabs(
+    labels = listOf(stringResource(R.string.team_ui_tab_inbox), stringResource(R.string.team_ui_tab_issues), stringResource(R.string.team_ui_tab_people)),
+    selectedIndex = selected.ordinal,
+    onSelect = { onSelect(TeamLens.entries[it]) },
+    modifier = modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
+)
 
 @Composable
 internal fun TeamInboxPane(
@@ -134,10 +131,10 @@ internal fun TeamInboxPane(
                 Surface(
                     onClick = { onOpenQuestion(question.issueId, question.id) },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                 ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             StatusPill(stringResource(if (question.multiSelect) R.string.team_ui_multi_select else R.string.team_ui_question), MaterialTheme.colorScheme.primary)
                             Text(
@@ -150,7 +147,7 @@ internal fun TeamInboxPane(
                         }
                         Text(question.text, style = MaterialTheme.typography.titleSmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         Text(
-                            if (question.options.isEmpty()) stringResource(R.string.team_ui_time_write_answer_format, TeamUiLogic.relativeTime(question.createdAtEpochMs)) else stringResource(R.string.team_ui_time_option_count_format, TeamUiLogic.relativeTime(question.createdAtEpochMs), question.options.size),
+                            if (question.options.isEmpty()) stringResource(R.string.team_ui_time_write_answer_format, teamRelativeTime(question.createdAtEpochMs)) else stringResource(R.string.team_ui_time_option_count_format, teamRelativeTime(question.createdAtEpochMs), question.options.size),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -167,11 +164,11 @@ internal fun TeamInboxPane(
                     ?: if (mention.comment.authorType == "agent") anAgentText else aTeammateText
                 val refText = if (issue != null) stringResource(R.string.team_ui_on_reference_format, issue.reference) else null
                 Surface(
-                    shape = MaterialTheme.shapes.large,
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             listOfNotNull(author, refText).joinToString(" "),
                             style = MaterialTheme.typography.labelLarge,
@@ -185,17 +182,17 @@ internal fun TeamInboxPane(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                TeamUiLogic.relativeTime(mention.comment.createdAtEpochMs),
+                                teamRelativeTime(mention.comment.createdAtEpochMs),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            TextButton(
+                            QuietButton(
                                 onClick = {
                                     onMarkMentionRead(mention.comment.id)
                                     onOpenIssue(mention.issueId)
                                 },
                             ) { Text(stringResource(R.string.team_ui_open)) }
-                            TextButton(onClick = { onMarkMentionRead(mention.comment.id) }) { Text(stringResource(R.string.team_ui_mark_read)) }
+                            QuietButton(onClick = { onMarkMentionRead(mention.comment.id) }) { Text(stringResource(R.string.team_ui_mark_read)) }
                         }
                     }
                 }
@@ -229,24 +226,20 @@ internal fun TeamInboxPane(
             item(key = "header-inbox-people") {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TeamSectionLabel(stringResource(R.string.team_ui_people_count_format, members.size), modifier = Modifier.weight(1f))
-                    TextButton(onClick = onSeeAllPeople) { Text(stringResource(R.string.team_ui_see_all)) }
+                    QuietButton(onClick = onSeeAllPeople) { Text(stringResource(R.string.team_ui_see_all)) }
                     if (currentMember?.role == "admin") {
-                        OutlinedButton(onClick = onOpenInvite) { Text(stringResource(R.string.team_ui_invite)) }
+                        SecondaryButton(onClick = onOpenInvite) { Text(stringResource(R.string.team_ui_invite)) }
                     }
                 }
             }
             val preview = people.take(6)
-            items(preview, key = { "inbox-person-" + it.id }) { row ->
-                val raw = memberMap[row.id]
+            item(key = "inbox-people-group") {
                 SectionCard {
-                    Box(Modifier.padding(12.dp)) {
-                        TeamMemberRowContent(
-                            name = row.name,
-                            handle = row.handle,
-                            role = row.role,
-                            isMe = row.isMe,
-                            status = raw?.status ?: "active",
-                        )
+                    preview.forEachIndexed { index, row ->
+                        if (index > 0) RowDivider(68.dp)
+                        Box(Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
+                            TeamMemberRowContent(name = row.name, handle = row.handle, role = row.role, isMe = row.isMe, status = memberMap[row.id]?.status ?: "active")
+                        }
                     }
                 }
             }
@@ -290,14 +283,14 @@ internal fun TeamIssuesPane(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "filter-all") {
-                FilterChip(
+                FilterPill(
                     selected = statusFilter == null && !onlyMine,
                     onClick = { onFilterChange(null, false) },
                     label = { Text(stringResource(R.string.team_ui_filter_all)) },
                 )
             }
             item(key = "filter-mine") {
-                FilterChip(
+                FilterPill(
                     selected = onlyMine,
                     enabled = currentMemberId != null,
                     onClick = { onFilterChange(statusFilter, !onlyMine) },
@@ -305,7 +298,7 @@ internal fun TeamIssuesPane(
                 )
             }
             items(TeamIssueStatus.entries, key = { "filter-" + it.wire }) { status ->
-                FilterChip(
+                FilterPill(
                     selected = statusFilter == status,
                     onClick = { onFilterChange(if (statusFilter == status) null else status, onlyMine) },
                     label = { Text(teamStatusLabelText(status, status.label)) },
@@ -334,7 +327,7 @@ internal fun TeamIssuesPane(
                     )
                 }
                 item(key = "new-issue-bottom") {
-                    OutlinedButton(onClick = onCreateIssue, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.team_ui_new_issue)) }
+                    SecondaryButton(onClick = onCreateIssue, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.team_ui_new_issue)) }
                 }
             }
         }
@@ -364,7 +357,7 @@ internal fun TeamPeoplePane(
                 Text(stringResource(R.string.team_ui_people_count_format, members.size), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 if (isLoading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 if (currentMember?.role == "admin") {
-                    Button(onClick = onInvite) { Text(stringResource(R.string.team_ui_invite)) }
+                    PrimaryButton(onClick = onInvite) { Text(stringResource(R.string.team_ui_invite)) }
                 }
             }
         }
@@ -378,20 +371,16 @@ internal fun TeamPeoplePane(
                 Text(stringResource(R.string.team_ui_hub_no_members), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        items(rows, key = { "person-" + it.id }) { row ->
-            val raw = memberMap[row.id]
-            SectionCard {
-                Column(Modifier.padding(14.dp)) {
-                    TeamMemberRowContent(
-                        name = row.name,
-                        handle = row.handle,
-                        role = row.role,
-                        isMe = row.isMe,
-                        status = raw?.status ?: "active",
-                    )
+        if (rows.isNotEmpty()) item(key = "people-group") {
+                SectionCard {
+                    rows.forEachIndexed { index, row ->
+                        if (index > 0) RowDivider(68.dp)
+                        Box(Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
+                            TeamMemberRowContent(name = row.name, handle = row.handle, role = row.role, isMe = row.isMe, status = memberMap[row.id]?.status ?: "active")
+                        }
+                    }
                 }
             }
-        }
 
         item(key = "agents-header") {
             Text(stringResource(R.string.team_ui_agents_hosts_count_format, agents.size), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
@@ -407,7 +396,7 @@ internal fun TeamPeoplePane(
         }
         items(agents, key = { "agent-" + it.id }) { agent ->
             SectionCard {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text(agent.name, style = MaterialTheme.typography.titleSmall)
@@ -427,6 +416,4 @@ internal fun TeamPeoplePane(
 }
 
 @Composable
-internal fun TeamSectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = modifier)
-}
+internal fun TeamSectionLabel(text: String, modifier: Modifier = Modifier) = GroupLabel(text, modifier.padding(horizontal = 4.dp))

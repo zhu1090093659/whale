@@ -2,7 +2,6 @@ package dev.dsh.whale.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -19,14 +18,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -99,17 +94,17 @@ internal fun CodeWell(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(caption, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                if (!terminal) TextButton(
+                if (!terminal) QuietButton(
                     onClick = { wrapped = !wrapped },
                     contentPadding = PaddingValues(horizontal = 7.dp),
                     modifier = Modifier.heightIn(min = 32.dp),
                 ) { Text(if (wrapped) stringResource(R.string.session_code_nowrap) else stringResource(R.string.session_code_wrap), style = MaterialTheme.typography.labelSmall, color = palette.muted) }
-                TextButton(
+                QuietButton(
                     onClick = { clipboard.setText(AnnotatedString(plain)); copied = true },
                     contentPadding = PaddingValues(horizontal = 7.dp),
                     modifier = Modifier.heightIn(min = 32.dp),
                 ) {
-                    Icon(if (copied) Icons.Default.Check else Icons.Default.ContentCopy, contentDescription = null, tint = if (copied) MaterialTheme.colorScheme.primary else palette.muted, modifier = Modifier.size(14.dp))
+                    Icon(if (copied) WhaleIcons.Check else WhaleIcons.Copy, contentDescription = null, tint = if (copied) MaterialTheme.colorScheme.primary else palette.muted, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(stringResource(if (copied) R.string.session_code_copied else R.string.session_code_copy), style = MaterialTheme.typography.labelSmall, color = if (copied) MaterialTheme.colorScheme.primary else palette.muted)
                 }

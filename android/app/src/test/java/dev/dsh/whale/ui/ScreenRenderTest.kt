@@ -1,0 +1,395 @@
+package dev.dsh.whale.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performClick
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import dev.dsh.whale.CoreContainer
+import dev.dsh.whale.account.AccountSession
+import dev.dsh.whale.account.AccountStore
+import dev.dsh.whale.account.AccountVault
+import dev.dsh.whale.account.PairedHost
+import dev.dsh.whale.account.ServiceAddresses
+import dev.dsh.whale.account.ServiceAddressStore
+import dev.dsh.whale.account.ServiceAddressVault
+import dev.dsh.whale.core.LinkState
+import dev.dsh.whale.core.WireJson
+import dev.dsh.whale.orchestration.AgentDirectoryStore
+import dev.dsh.whale.orchestration.AgentDirectoryTransport
+import dev.dsh.whale.orchestration.BoardCommand
+import dev.dsh.whale.orchestration.BoardExecution
+import dev.dsh.whale.orchestration.BoardPower
+import dev.dsh.whale.orchestration.BoardSchedule
+import dev.dsh.whale.orchestration.BoardSnapshot
+import dev.dsh.whale.orchestration.BoardStore
+import dev.dsh.whale.orchestration.BoardTag
+import dev.dsh.whale.orchestration.BoardTask
+import dev.dsh.whale.orchestration.BoardTransport
+import dev.dsh.whale.orchestration.SquadsStore
+import dev.dsh.whale.orchestration.SquadsTransport
+import dev.dsh.whale.core.ProtocolV1
+import dev.dsh.whale.session.FakeSessionBridge
+import dev.dsh.whale.session.SessionStore
+import dev.dsh.whale.session.model.ApprovalPrompt
+import dev.dsh.whale.session.model.HistoryStatus
+import dev.dsh.whale.session.model.ModelCatalog
+import dev.dsh.whale.session.model.ModelSelection
+import dev.dsh.whale.session.model.PermissionCurrent
+import dev.dsh.whale.session.model.QuestionOption
+import dev.dsh.whale.session.model.QuestionRequest
+import dev.dsh.whale.session.model.RemoteQuestion
+import dev.dsh.whale.session.model.RemoteSession
+import dev.dsh.whale.team.TeamHubAccount
+import dev.dsh.whale.team.TeamHubCredentialVault
+import dev.dsh.whale.team.TeamHubStore
+import dev.dsh.whale.team.TeamHubTokens
+import dev.dsh.whale.ui.account.AccountSettingsRoute
+import dev.dsh.whale.ui.session.NewSessionSheet
+import dev.dsh.whale.ui.settings.SettingsPage
+import dev.dsh.whale.ui.team.TeamRoute
+import dev.dsh.whale.session.model.SessionPermissions
+import dev.dsh.whale.session.model.ToolCallInput
+import dev.dsh.whale.session.model.ToolPresenters
+import dev.dsh.whale.session.model.TranscriptItem
+import dev.dsh.whale.session.store.SessionState
+import dev.dsh.whale.ui.components.NavEntry
+import dev.dsh.whale.ui.components.WhaleBottomBar
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.orchestration.BoardRoute
+import dev.dsh.whale.ui.orchestration.SquadsRoute
+import dev.dsh.whale.ui.session.ContextBlockMode
+import dev.dsh.whale.ui.session.SessionDetailPane
+import dev.dsh.whale.ui.session.SessionRosterFilter
+import dev.dsh.whale.ui.session.SessionRosterPane
+import dev.dsh.whale.ui.settings.SettingsHome
+import dev.dsh.whale.ui.settings.SettingsHomeState
+import dev.dsh.whale.ui.theme.WhaleTheme
+import java.io.File
+import java.security.Provider
+import java.security.Security
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.ParameterizedRobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Draws the main pages with Chinese fixtures in both themes. The assertions only catch a page that fails to compose or
+ * comes out blank; the PNGs in build/ui-shots are for a person to look at.
+ */
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], application = Application::class, qualifiers = "zh-rCN-w400dp-h860dp-xhdpi")
+class ScreenRenderTest(private val dark: Boolean) {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+    private val now = System.currentTimeMillis()
+    private val minute = 60_000L
+    private val sessionStore = SessionStore(bridge = FakeSessionBridge(), scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+
+    private fun page(tab: Int, bar: Boolean = true, content: @Composable () -> Unit) {
+        lateinit var root: View
+        rule.setContent {
+            root = LocalView.current
+            WhaleTheme(darkTheme = dark) { Frame(tab, bar, content) }
+        }
+        rule.runOnIdle {
+            ViewCompat.dispatchApplyWindowInsets(
+                root,
+                WindowInsetsCompat.Builder()
+                    .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 60, 0, 0))
+                    .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, 48))
+                    .build(),
+            )
+        }
+    }
+
+    @Composable
+    private fun Frame(tab: Int, bar: Boolean, content: @Composable () -> Unit) {
+        CompactFrame(
+            showBottomBar = bar,
+            bottomBar = {
+                WhaleBottomBar(
+                    listOf(
+                        NavEntry("会话", WhaleIcons.Sessions, badge = 1), NavEntry("任务", WhaleIcons.Tasks), NavEntry("智能体", WhaleIcons.Agents),
+                        NavEntry("团队", WhaleIcons.Team), NavEntry("设置", WhaleIcons.Settings),
+                    ),
+                    tab,
+                ) {}
+            },
+        ) { Box { content() } }
+    }
+
+    private fun shoot(name: String) {
+        rule.waitForIdle()
+        val decor = rule.activity.window.decorView
+        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+        rule.runOnUiThread {
+            // Sheets, dialogs and menus live in windows of their own, stacked in this order.
+            for (view in WindowInspector.getGlobalWindowViews()) {
+                val at = IntArray(2).also(view::getLocationOnScreen)
+                val canvas = Canvas(bitmap)
+                canvas.translate(at[0].toFloat(), at[1].toFloat())
+                view.draw(canvas)
+            }
+        }
+        val colors = HashSet<Int>()
+        for (y in 0 until bitmap.height step 9) for (x in 0 until bitmap.width step 9) colors += bitmap.getPixel(x, y)
+        assertTrue("$name drew only ${colors.size} colours", colors.size > 12)
+        val file = File("build/ui-shots/$name-${if (dark) "dark" else "light"}.png")
+        file.parentFile?.mkdirs()
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun tap(description: String) { rule.onAllNodes(hasContentDescription(description)).onFirst().performClick() }
+    private fun tapText(text: String) { rule.onAllNodes(hasText(text)).onFirst().performClick() }
+    private fun awaitText(text: String) {
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    // ---------- Sessions ----------
+
+    private fun session(id: String, title: String, minutesAgo: Long, cwd: String, running: Boolean = false, parent: String? = null) =
+        RemoteSession(id, title, (now - minutesAgo * minute).toDouble(), running, cwd = cwd, parentSessionId = parent)
+
+    private val whale = "C:\\Users\\A\\Documents\\ChatGPT\\whale"
+    private val dshWeb = "C:\\Users\\A\\Documents\\ChatGPT\\dsh-web"
+    private val roster = SessionState(
+        link = LinkState.Live(true), paired = true, rosterAsked = true,
+        sessions = listOf(
+            session("s1", "重构手机端界面与交互", 1, whale, running = true),
+            session("s2", "修复看板快照超过 10 MiB 的问题", 24, whale),
+            session("s3", "核对依赖许可证", 65, whale, parent = "s1"),
+            session("s4", "远程看板插件：只保留一份任务表，并让旧客户端继续可用", 190, dshWeb),
+            session("s5", "整理发布说明", 1500, dshWeb),
+        ),
+        approvals = listOf(ApprovalPrompt("a1", "s2", "运行 git status", "bash")),
+    )
+
+    private fun showRoster(state: SessionState) = page(0) {
+        SessionRosterPane(sessionStore, state, SessionRosterFilter(), {}, null, {}, {}, {}, {}, { _, _ -> }, {})
+    }
+
+    @Test fun sessionList() { showRoster(roster); shoot("sessions") }
+
+    @Test fun sessionOptionsMenu() { showRoster(roster); tap("列表选项"); awaitText("手动排序"); shoot("sessions-options") }
+
+    @Test fun newSession() {
+        page(0) { NewSessionSheet(sessionStore, roster, null, {}, {}, {}, {}) }
+        awaitText("新建会话"); shoot("new-session")
+    }
+
+    @Test fun sessionListOffline() {
+        showRoster(SessionState(link = LinkState.Failed("connect timed out"), paired = true)); shoot("sessions-offline")
+    }
+
+    private fun call(id: String, tool: String, args: String, result: String = "ok", done: Boolean = true, error: Boolean = false) = TranscriptItem(
+        TranscriptItem.Kind.TOOL_CALL, "", id = id, callId = id, toolName = tool, turn = 1,
+        card = ToolPresenters.card(ToolCallInput(tool, args, result, error, done, null)),
+    )
+
+    private val conversation = roster.copy(
+        selectedSessionId = "s1", turnRunning = true, historyStatus = HistoryStatus.entries.first { it != HistoryStatus.LOADING }, approvals = emptyList(),
+        permissions = SessionPermissions(PermissionCurrent("workspace-write", "工作区写入"), emptyList(), false),
+        models = ModelCatalog(ModelSelection("deepseek", "deepseek-chat")),
+        transcript = listOf(
+            TranscriptItem(TranscriptItem.Kind.USER, "帮我看看会话列表为什么会跳动，并给出修法。", id = "u1", fromPerson = true, turn = 1, time = (now - 9 * minute).toDouble()),
+            TranscriptItem(TranscriptItem.Kind.REASONING, "先看连接横幅的高度变化。", id = "r1", turn = 1),
+            call("c1", "read", "{\"file_path\":\"ui/session/SessionRosterScreen.kt\"}"),
+            call("c2", "grep", "{\"pattern\":\"LinkStatusBanner\"}"),
+            call("c3", "bash", "{\"command\":\"./gradlew testDebugUnitTest\"}", result = "1 failed", error = true),
+            TranscriptItem(
+                TranscriptItem.Kind.ASSISTANT,
+                "## 原因\n\n重连时横幅反复出现和消失，把下面的列表**整体推动**。\n\n- 连接状态改放到标题旁，高度固定\n- 只有需要你处理时才显示横幅\n\n```kotlin\nif (!linkNeedsAttention(state)) return\n```\n\n改完后列表不再跳动。",
+                id = "m1", seq = 7, turn = 1, time = (now - 7 * minute).toDouble(),
+            ),
+            TranscriptItem(TranscriptItem.Kind.USER, "好，顺手把测试也修了。", id = "u2", fromPerson = true, turn = 2, time = (now - minute).toDouble()),
+            call("c4", "bash", "{\"command\":\"./gradlew testDebugUnitTest\"}", result = "", done = false),
+        ),
+    )
+
+    private fun showConversation(state: SessionState) = page(0, bar = false) {
+        SessionDetailPane(sessionStore, state, "s1", "", {}, ContextBlockMode.FOLDED, {}, {}, {}, {}, {}, {}, {}, null, {})
+    }
+
+    @Test fun conversationPage() { showConversation(conversation); shoot("conversation") }
+
+    @Test fun conversationWithApproval() {
+        showConversation(conversation.copy(approvals = listOf(ApprovalPrompt("a2", "s1", "git push origin main", "bash")))); shoot("conversation-approval")
+    }
+
+    @Test fun conversationMenu() { showConversation(conversation); tap("会话菜单"); awaitText("衍生会话"); shoot("conversation-menu") }
+
+    @Test fun questionSheet() {
+        val question = RemoteQuestion(
+            "q", "发布前要跑哪些检查？", header = "检查范围",
+            options = listOf(QuestionOption("只跑单测", "约 1 分钟"), QuestionOption("单测加 Lint", "约 4 分钟"), QuestionOption("完整回归", "需要连接真机")),
+        )
+        showConversation(conversation.copy(questions = listOf(QuestionRequest("s1", "c9", "open", listOf(question)))))
+        awaitText("只跑单测"); shoot("question")
+    }
+
+    // ---------- Board ----------
+
+    private fun json(raw: String): JsonObject = WireJson.parseToJsonElement(raw).jsonObject
+
+    private val tasks = listOf(
+        BoardTask(
+            "t1", "升级安卓端的图标与配色", prompt = "## 目标\n\n把所有页面换成同一套图标，并统一状态色。\n\n1. 盘点现有图标\n2. 按含义建立映射\n3. 逐页替换\n\n**验收**：深色与浅色都要目检。\n\n" + (1..9).joinToString("\n") { "- 第 $it 项检查：页面在两种主题下层级清楚" },
+            status = "running", updatedAt = now - 6 * minute, tags = listOf(BoardTag("android"), BoardTag("ui")), model = "deepseek/deepseek-chat", reasoningEffort = "high",
+            executions = listOf(BoardExecution("e1", "s1", now - 6 * minute)),
+        ),
+        BoardTask("t2", "每周检查依赖更新", description = "列出可升级的依赖并说明风险。", status = "todo", updatedAt = now - 90 * minute, schedule = BoardSchedule(true, cron = "0 9 * * 1")),
+        BoardTask(
+            "t3", "生成发布说明", prompt = "汇总本周合并的改动。", status = "running", updatedAt = now - 40 * minute, parentId = "t1",
+            executions = listOf(BoardExecution("e0", "s5", now - 60 * minute, now - 40 * minute, "succeeded")),
+        ),
+        BoardTask("t4", "跑一次完整回归", status = "failed", updatedAt = now - 300 * minute, executions = listOf(BoardExecution("e4", "s4", now - 310 * minute, now - 300 * minute, "failed", "Gradle 退出码 1"))),
+    )
+
+    private fun boardStore() = BoardStore(object : BoardTransport {
+        override suspend fun boardSnapshot() = buildJsonObject {
+            put("mode", "reset"); put("token", ""); put("revision", 3)
+            put("snapshot", BoardSnapshot(3, tasks, power = BoardPower("idle", true, runningSessions = 2), sessionDefaultPermission = "workspace-write").toJson())
+        }
+        override suspend fun boardOptions() = json("""{"verification":{"catalog":{"groups":[{"id":"deepseek","name":"DeepSeek","models":[{"id":"deepseek-chat","name":"DeepSeek Chat","reasoning":{"efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"}],"defaultEffort":"high"}}]}]}},"meta":{"sessionDefaultPermission":"workspace-write","maxSubtaskDepth":1,"teamRunAvailable":true,"goalRunEnabled":true}}""")
+        override suspend fun applyBoard(command: BoardCommand) = error("read only fixture")
+    })
+
+    @Test fun board() {
+        val store = boardStore()
+        page(1) { BoardRoute(store, {}) }
+        awaitText("升级安卓端"); shoot("board")
+        tap("看板选项"); awaitText("只看已归档"); shoot("board-options")
+    }
+
+    @Test fun newTask() {
+        val store = boardStore()
+        page(1) { BoardRoute(store, {}) }
+        awaitText("升级安卓端"); tapText("新建任务"); awaitText("创建任务"); shoot("new-task")
+    }
+
+    @Test fun taskDetailReadsFirstThenEdits() {
+        val store = boardStore()
+        page(1, bar = false) { BoardRoute(store, {}) }
+        awaitText("升级安卓端"); tapText("升级安卓端的图标与配色")
+        awaitText("运行设置"); shoot("task")
+        tap("编辑任务"); awaitText("保存更改"); shoot("task-edit")
+    }
+
+    // ---------- Agents ----------
+
+    private val squads = """[{"id":"q1","name":"发布小队","description":"负责打包、回归与发布说明","leadPreset":"liangshen","order":1,"members":[{"id":"m1","name":"主控","preset":"liangshen","permission":"workspace-write"},{"id":"m2","name":"评审","model":"deepseek/deepseek-chat","reasoningEffort":"high","brief":"合并前读完差异"}]},{"id":"q2","name":"文档小队","order":2,"members":[{"id":"m3","name":"编辑"}]}]"""
+    private val runs = """[{"id":"run-1","squadId":"q1","kind":"member","memberId":"m2","sessionId":"session-7f3a91","createdAt":${now - 3 * minute},"status":"running"},{"id":"run-2","squadId":"q1","kind":"squad","sessionId":"session-20bc44","createdAt":${now - 200 * minute},"status":"settled"},{"id":"run-3","squadId":"q2","kind":"member","memberId":"m3","createdAt":${now - 900 * minute},"status":"failed","failure":"宿主拒绝启动：预设已损坏"}]"""
+
+    private fun showAgents() {
+        val store = SquadsStore(object : SquadsTransport {
+            override suspend fun squadsState() = json("""{"squads":$squads,"runs":$runs}""")
+            override suspend fun squadsList() = json("""{"squads":$squads}""")
+            override suspend fun squadsRuns() = json("""{"runs":$runs}""")
+            override suspend fun squadsRunMember(squadId: String, memberId: String, firstMessage: String?) = error("read only fixture")
+            override suspend fun squadsRunSquad(squadId: String, goal: String?) = error("read only fixture")
+        }, { setOf(ProtocolV1.Capability.SQUADS) })
+        val agents = AgentDirectoryStore(object : AgentDirectoryTransport {
+            override suspend fun listPresets() = json("""{"presets":[{"id":"liangshen","name":"良审","description":"擅长读差异与找回归","isDefault":true},{"id":"writer","name":"写手","description":"整理说明与变更记录"},{"id":"old","name":"旧预设","broken":"缺少定义文件"}]}""")
+            override suspend fun createSession(request: JsonObject) = error("read only fixture")
+        }, { setOf(ProtocolV1.Capability.AGENTS) })
+        page(2) { SquadsRoute(store, agents, {}) }
+        awaitText("发布小队")
+    }
+
+    @Test fun agentPages() {
+        showAgents(); shoot("agents")
+        tapText("运行"); awaitText("宿主拒绝启动"); shoot("agent-runs")
+        tapText("预设"); awaitText("写手"); shoot("agent-presets")
+    }
+
+    @Test fun squadDetail() { showAgents(); tapText("发布小队"); awaitText("主控"); shoot("squad") }
+
+    // ---------- Settings ----------
+
+    @Test fun settings() {
+        val host = PairedHost("h1", "书房电脑", "ws://192.168.1.20:8099", deviceId = "d1", pairedAtEpochSeconds = 1, lastUsedAtEpochSeconds = 1)
+        page(4) {
+            SettingsHome(
+                SettingsHomeState(
+                    signedIn = true, name = "林一", email = "lin@example.com", tier = "Plus", linkLabel = "在线", linkColor = WhaleTheme.colors.success,
+                    hosts = listOf(host, host.copy(id = "h2", alias = "公司工作站", origin = "wss://relay.example.com/h2")), activeHostId = "h1", version = "0.1.0-debug",
+                ),
+                {}, {}, {},
+            )
+        }
+        shoot("settings")
+    }
+
+    @Test fun pairing() {
+        // Pairing reads the Android key store at start-up; nothing is stored in it here, so any key store will do.
+        val keyStore = object : Provider("AndroidKeyStore", 1.0, "test") {
+            init { put("KeyStore.AndroidKeyStore", "org.bouncycastle.jcajce.provider.keystore.bc.BcKeyStoreSpi\$Std") }
+        }
+        Security.addProvider(keyStore)
+        val core = try { CoreContainer(rule.activity) } finally { Security.removeProvider(keyStore.name) }
+        page(4, bar = false) { ConnectionScreen(core, {}) }
+        awaitText("扫描二维码"); shoot("pairing")
+    }
+
+    @Test fun accountPagesSignedOut() {
+        val account = AccountStore(null, object : AccountVault {
+            override fun load(): AccountSession? = null
+            override fun save(session: AccountSession) = Unit
+            override fun clear() = Unit
+        })
+        val addresses = ServiceAddressStore(object : ServiceAddressVault {
+            override fun load(): ServiceAddresses? = null
+            override fun save(addresses: ServiceAddresses) = Unit
+        })
+        var shown by mutableStateOf(SettingsPage.ACCOUNT)
+        page(4, bar = false) {
+            AccountSettingsRoute(account, addresses, null, null, { null }, {}, shown, {}, {})
+        }
+        shoot("account")
+        rule.runOnIdle { shown = SettingsPage.PLAN }; shoot("plan")
+        rule.runOnIdle { shown = SettingsPage.VAULT }; shoot("vault")
+    }
+
+    @Test fun teamConnect() {
+        val account = TeamHubAccount(baseUrl = "https://hub.example.com", vault = object : TeamHubCredentialVault {
+            override fun load(): TeamHubTokens? = null
+            override fun save(tokens: TeamHubTokens) = Unit
+            override fun clear() = Unit
+        }, scope = CoroutineScope(SupervisorJob()))
+        val store = TeamHubStore(account)
+        page(3) { TeamRoute(store, {}, teamHubAccount = account, onOpenOAuth = {}, onOpenAccountSettings = {}) }
+        awaitText("连接你的团队"); shoot("team")
+    }
+
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "dark={0}")
+        fun themes(): List<Array<Any>> = listOf(arrayOf(true), arrayOf(false))
+    }
+}

@@ -84,8 +84,8 @@
     <string name="account_ui_addresses_saved">Addresses saved.</string>
     <string name="account_ui_addresses_saved_signed_out">Addresses saved. The previous server\'s session was signed out.</string>
     <string name="account_ui_addresses_saved_using">Addresses saved. Account store now uses %1$s.</string>
-    <string name="account_ui_no_account_service_active">No account service is active in AccountStore yet. Save or tap Connect account service below to probe and apply %1$s.</string>
-    <string name="account_ui_account_store_still_using">AccountStore is still using %1$s until you apply %2$s.</string>
+    <string name="account_ui_no_account_service_active">The account service is not in use yet. Save, or use the button below to check and apply %1$s.</string>
+    <string name="account_ui_account_store_still_using">Still using %1$s until %2$s is applied.</string>
     <string name="account_ui_probe_and_connect_account">Probe and connect account service</string>
     <string name="account_ui_account_service_origin">Account service origin</string>
     <string name="account_ui_account_origin_placeholder">https://account.example.com</string>
@@ -120,7 +120,6 @@
     <string name="account_ui_retry_apple_response">Retry with this Apple sign-in response</string>
     <string name="account_ui_legal_label">Legal:</string>
     <string name="account_ui_linked_sign_in_methods">Linked sign-in methods</string>
-    <string name="account_ui_no_methods_linked">No sign-in methods linked yet</string>
     <string name="account_ui_identity_list_empty">Identity list is empty. Refresh your profile to load linked identities.</string>
     <string name="account_ui_earlier">earlier</string>
     <string name="account_ui_linked_at_format">Linked %1$s</string>
@@ -183,7 +182,6 @@
     <string name="account_ui_signed_in_apple">Signed in with Apple.</string>
     <string name="account_ui_stale_sign_in_link_notice">That sign-in link arrived after its browser attempt ended. Tap Sign in again to start a fresh attempt.</string>
     <string name="account_ui_completing_sign_in">Completing sign-in...</string>
-    <string name="account_ui_session">Session</string>
     <string name="account_ui_sign_out">Sign out</string>
     <string name="account_ui_delete_account">Delete account</string>
     <string name="account_ui_delete_account_note">Deleting your account removes it, its sessions and its saved pairing vault from the server. A Google Play subscription is managed separately in Google Play.</string>
@@ -192,10 +190,6 @@
     <string name="account_ui_no_relay_grant_issued">The server did not issue a relay grant in this request.</string>
     <string name="account_ui_account_and_subscription">Account &amp; subscription</string>
     <string name="account_ui_refresh">Refresh</string>
-    <string name="account_ui_tab_account">Account</string>
-    <string name="account_ui_tab_plan">Plan</string>
-    <string name="account_ui_tab_vault">Vault</string>
-    <string name="account_ui_tab_servers">Servers</string>
     <string name="account_ui_unlink_title_format">Unlink %1$s?</string>
     <string name="account_ui_unlink_message_format">You will no longer be able to sign in to this Whale account with %1$s unless you link it again.</string>
     <string name="account_ui_delete_account_title">Delete this account?</string>
@@ -208,12 +202,10 @@
     <string name="account_ui_private_relay">Private Relay</string>
     <string name="account_ui_unknown_time">at an unknown time</string>
     <string name="account_ui_session_expires_format">Session expires %1$s</string>
-    <string name="account_ui_refreshing">Refreshing...</string>
-    <string name="account_ui_refresh_profile">Refresh profile</string>
     <string name="account_ui_not_signed_in">Not signed in</string>
     <string name="account_ui_session_inactive_hint">Your session is not active. Sign in below to sync your plan and pairings.</string>
     <string name="account_ui_account_service_not_configured">Account service not configured</string>
-    <string name="account_ui_account_store_no_api_hint">AccountStore has no account API configured. Choose and probe an account service address before signing in.</string>
+    <string name="account_ui_account_store_no_api_hint">Choose and check an account server address before signing in.</string>
     <string name="account_ui_configure_server">Configure server</string>
     <string name="account_ui_relay_and_push_relay">Relay &amp; push relay</string>
     <string name="account_ui_relay_eligible">Relay eligible</string>
@@ -493,7 +485,6 @@
     <string name="team_ui_live_socket_closed">Live socket closed.</string>
     <string name="team_ui_back_to_team">Back to team</string>
     <string name="team_ui_issue_fallback_title">Issue</string>
-    <string name="team_ui_team_id_title_format">Team %1$s</string>
     <string name="team_ui_choose_team">Choose team</string>
     <string name="team_ui_switch_team_desc">Switch team</string>
     <string name="team_ui_enter_team_id_ellipsis">Enter team ID...</string>
@@ -560,4 +551,6 @@
     <string name="team_ui_team_hub_origin">Team hub origin</string>
     <string name="team_ui_hub_origin_placeholder">https://hub.example.com</string>
     <string name="team_ui_paste_callback">Paste callback</string>
+    <string name="team_ui_advanced_hub">Team Hub address</string>
+    <string name="team_ui_socket_live_desc">Live updates on</string>
 </resources>

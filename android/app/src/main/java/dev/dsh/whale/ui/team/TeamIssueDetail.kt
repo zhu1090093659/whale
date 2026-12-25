@@ -13,18 +13,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,10 +44,17 @@ import dev.dsh.whale.team.TeamIssueAction
 import dev.dsh.whale.team.TeamMember
 import dev.dsh.whale.team.TeamPeopleRow
 import dev.dsh.whale.team.TeamQuestion
+import dev.dsh.whale.ui.components.ButtonTone
 import dev.dsh.whale.ui.components.EmptyState
 import dev.dsh.whale.ui.components.MarkdownText
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.WhaleMenu
+import dev.dsh.whale.ui.components.WhaleMenuItem
+import dev.dsh.whale.ui.components.WhaleTextField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -132,7 +132,7 @@ internal fun TeamIssueDetailPane(
                 title = stringResource(if (isLoading) R.string.team_ui_reading_issue else R.string.team_ui_issue_not_here),
                 detail = stringResource(if (isLoading) R.string.team_ui_loading_issue_snapshot else R.string.team_ui_issue_missing_detail),
             )
-            OutlinedButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.team_ui_reload_issue)) }
+            SecondaryButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.team_ui_reload_issue)) }
         }
         return
     }
@@ -191,7 +191,7 @@ internal fun TeamIssueDetailPane(
                         TeamStatusBadge(issueEntity.statusLabel, issueEntity.statusKind)
                         if (isLoading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text(
-                            TeamUiLogic.relativeTime(issueEntity.updatedAtEpochMs),
+                            teamRelativeTime(issueEntity.updatedAtEpochMs),
                             modifier = Modifier.weight(1f),
                             textAlign = androidx.compose.ui.text.style.TextAlign.End,
                             style = MaterialTheme.typography.labelSmall,
@@ -214,7 +214,7 @@ internal fun TeamIssueDetailPane(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        stringResource(R.string.team_ui_created_by_format, memberMap[issueEntity.creatorMemberId]?.label ?: aTeammateLowerText, TeamUiLogic.relativeTime(issueEntity.createdAtEpochMs)),
+                        stringResource(R.string.team_ui_created_by_format, memberMap[issueEntity.creatorMemberId]?.label ?: aTeammateLowerText, teamRelativeTime(issueEntity.createdAtEpochMs)),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -270,13 +270,13 @@ internal fun TeamIssueDetailPane(
                         MarkdownText(markdown = issueEntity.executionSummary.orEmpty(), modifier = Modifier.fillMaxWidth())
                     }
                     if (sessionId != null && sessionId.isNotBlank()) {
-                        Button(
+                        PrimaryButton(
                             onClick = { onOpenDeepLink("whale://session/" + Uri.encode(sessionId)) },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(R.string.team_ui_open_run_session)) }
                     }
                     if (customDeepLink != null && customDeepLink.isNotBlank()) {
-                        OutlinedButton(
+                        SecondaryButton(
                             onClick = { onOpenDeepLink(customDeepLink) },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(R.string.team_ui_open_linked_route)) }
@@ -304,7 +304,7 @@ internal fun TeamIssueDetailPane(
                 SectionCard {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(stringResource(R.string.team_ui_review), style = MaterialTheme.typography.titleMedium)
-                        Button(
+                        PrimaryButton(
                             enabled = !isWriting,
                             onClick = {
                                 launchDetail {
@@ -317,7 +317,7 @@ internal fun TeamIssueDetailPane(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(R.string.team_ui_approve)) }
-                        OutlinedButton(
+                        SecondaryButton(
                             enabled = !isWriting,
                             onClick = { showReject = true },
                             modifier = Modifier.fillMaxWidth(),
@@ -335,13 +335,13 @@ internal fun TeamIssueDetailPane(
                         allowedActions.forEach { action ->
                             val isCancel = action == TeamIssueAction.Cancel
                             if (isCancel) {
-                                OutlinedButton(
+                                SecondaryButton(
                                     enabled = !isWriting,
                                     onClick = { confirmCancel = true },
                                     modifier = Modifier.fillMaxWidth(),
                                 ) { Text(actionLabel(action), color = MaterialTheme.colorScheme.error) }
                             } else {
-                                Button(
+                                PrimaryButton(
                                     enabled = !isWriting,
                                     onClick = { performAction(action) },
                                     modifier = Modifier.fillMaxWidth(),
@@ -369,18 +369,18 @@ internal fun TeamIssueDetailPane(
 
         if (earlierQuestions.isNotEmpty()) {
             item(key = "earlier-q-toggle") {
-                OutlinedButton(onClick = { showEarlier = !showEarlier }, modifier = Modifier.fillMaxWidth()) {
+                SecondaryButton(onClick = { showEarlier = !showEarlier }, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(if (showEarlier) R.string.team_ui_hide_earlier_questions_format else R.string.team_ui_show_earlier_questions_format, earlierQuestions.size))
                 }
             }
             if (showEarlier) {
                 items(earlierQuestions, key = { "detail-eq-" + it.id }) { question ->
                     SectionCard {
-                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 StatusPill(teamQuestionStatusLabelText(question.statusKind, question.status), MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
-                                    TeamUiLogic.formatEpochMillis(question.answeredAtEpochMs) ?: TeamUiLogic.relativeTime(question.createdAtEpochMs),
+                                    TeamUiLogic.formatEpochMillis(question.answeredAtEpochMs) ?: teamRelativeTime(question.createdAtEpochMs),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -417,12 +417,12 @@ internal fun TeamIssueDetailPane(
                 memberMap[comment.authorMemberId]?.displayName ?: aTeammateText
             }
             SectionCard {
-                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(author, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                         if (comment.authorType == "agent") StatusPill(stringResource(R.string.team_ui_agent_badge), MaterialTheme.colorScheme.primary)
                         Text(
-                            TeamUiLogic.relativeTime(comment.createdAtEpochMs),
+                            teamRelativeTime(comment.createdAtEpochMs),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -436,7 +436,7 @@ internal fun TeamIssueDetailPane(
             SectionCard {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(stringResource(R.string.team_ui_add_comment), style = MaterialTheme.typography.titleSmall)
-                    OutlinedTextField(
+                    WhaleTextField(
                         value = commentDraft,
                         onValueChange = { commentDraft = it },
                         modifier = Modifier.fillMaxWidth(),
@@ -450,11 +450,11 @@ internal fun TeamIssueDetailPane(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box {
-                            OutlinedButton(
+                            SecondaryButton(
                                 enabled = !isWriting,
                                 onClick = { mentionMenuOpen = true },
                             ) { Text(stringResource(R.string.team_ui_mention)) }
-                            DropdownMenu(
+                            WhaleMenu(
                                 expanded = mentionMenuOpen,
                                 onDismissRequest = { mentionMenuOpen = false },
                             ) {
@@ -462,8 +462,8 @@ internal fun TeamIssueDetailPane(
                                     Text(stringResource(R.string.team_ui_no_teammate_handles), modifier = Modifier.padding(16.dp))
                                 }
                                 mentionableMembers.forEach { member ->
-                                    DropdownMenuItem(
-                                        text = { Text(member.label) },
+                                    WhaleMenuItem(
+                                        label = member.label,
                                         onClick = {
                                             val handle = TeamPeopleRow.handleOf(member)
                                             if (handle != null) {
@@ -481,7 +481,7 @@ internal fun TeamIssueDetailPane(
                                 }
                             }
                         }
-                        Button(
+                        PrimaryButton(
                             enabled = commentDraft.text.trim().isNotEmpty() && !isWriting,
                             onClick = {
                                 val text = commentDraft.text.trim()
@@ -522,7 +522,7 @@ internal fun TeamIssueDetailPane(
                         }
                     }
                     Text(
-                        TeamUiLogic.relativeTime(entry.createdAtEpochMs),
+                        teamRelativeTime(entry.createdAtEpochMs),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -533,10 +533,10 @@ internal fun TeamIssueDetailPane(
 
         if (hasMoreActivity) {
             item(key = "activity-more") {
-                OutlinedButton(
+                SecondaryButton(
                     enabled = !loadingOlder && !isLoading,
                     onClick = {
-                        if (loadingOlder) return@OutlinedButton
+                        if (loadingOlder) return@SecondaryButton
                         loadingOlder = true
                         launchDetail(onError = { e ->
                             localError = teamErrorText(e)
@@ -558,7 +558,7 @@ internal fun TeamIssueDetailPane(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(stringResource(R.string.team_ui_reject_explain_hint), style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(
+                    WhaleTextField(
                         value = rejectInstructions,
                         onValueChange = { rejectInstructions = it },
                         modifier = Modifier.fillMaxWidth(),
@@ -572,7 +572,7 @@ internal fun TeamIssueDetailPane(
                 }
             },
             confirmButton = {
-                Button(
+                PrimaryButton(
                     enabled = rejectInstructions.trim().isNotEmpty() && !isWriting,
                     onClick = {
                         val text = rejectInstructions.trim()
@@ -589,10 +589,10 @@ internal fun TeamIssueDetailPane(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    tone = ButtonTone.Danger,
                 ) { Text(stringResource(R.string.team_ui_send_back)) }
             },
-            dismissButton = { TextButton(enabled = !isWriting, onClick = { showReject = false }) { Text(stringResource(R.string.team_ui_cancel)) } },
+            dismissButton = { QuietButton(enabled = !isWriting, onClick = { showReject = false }) { Text(stringResource(R.string.team_ui_cancel)) } },
         )
     }
 
@@ -602,14 +602,14 @@ internal fun TeamIssueDetailPane(
             title = { Text(stringResource(R.string.team_ui_cancel_issue_title)) },
             text = { Text(stringResource(R.string.team_ui_cancel_issue_message_format, issueEntity.reference)) },
             confirmButton = {
-                TextButton(
+                QuietButton(
                     onClick = {
                         confirmCancel = false
                         performAction(TeamIssueAction.Cancel)
                     },
                 ) { Text(stringResource(R.string.team_ui_action_cancel_issue), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text(stringResource(R.string.team_ui_keep_issue)) } },
+            dismissButton = { QuietButton(onClick = { confirmCancel = false }) { Text(stringResource(R.string.team_ui_keep_issue)) } },
         )
     }
 }

@@ -2,34 +2,25 @@ package dev.dsh.whale.ui
 
 import android.app.Activity
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Chat
-import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -42,25 +33,43 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import dev.dsh.whale.R
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.AndroidServices
+import dev.dsh.whale.BuildConfig
+import dev.dsh.whale.R
+import dev.dsh.whale.account.AccountState
+import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.orchestration.TeamMirrorLink
+import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.ui.account.AccountSettingsRoute
+import dev.dsh.whale.ui.account.accountTierDisplayTitle
+import dev.dsh.whale.ui.components.NavEntry
+import dev.dsh.whale.ui.components.NavIcon
+import dev.dsh.whale.ui.components.WhaleBottomBar
+import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.orchestration.BoardRoute
 import dev.dsh.whale.ui.orchestration.SquadsRoute
 import dev.dsh.whale.ui.session.SessionsRoute
+import dev.dsh.whale.ui.session.linkColor
+import dev.dsh.whale.ui.session.linkLabel
+import dev.dsh.whale.ui.settings.SettingsHome
+import dev.dsh.whale.ui.settings.SettingsHomeState
+import dev.dsh.whale.ui.settings.SettingsPage
 import dev.dsh.whale.ui.team.TeamRoute
 import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-private enum class WhaleTab(val titleRes: Int) {
-    SESSIONS(R.string.tab_sessions), TASKS(R.string.tab_tasks), SQUADS(R.string.tab_squads), TEAM(R.string.tab_team), SETTINGS(R.string.tab_settings)
+private enum class WhaleTab(val titleRes: Int, val icon: ImageVector) {
+    SESSIONS(R.string.tab_sessions, WhaleIcons.Sessions),
+    TASKS(R.string.tab_tasks, WhaleIcons.Tasks),
+    SQUADS(R.string.tab_squads, WhaleIcons.Agents),
+    TEAM(R.string.tab_team, WhaleIcons.Team),
+    SETTINGS(R.string.tab_settings, WhaleIcons.Settings),
 }
-private enum class SettingsSection { CONNECTION, ACCOUNT, HOSTS }
 
 @Composable
 fun WhaleAppRoot(
@@ -75,13 +84,19 @@ fun WhaleAppRoot(
         val scope = rememberCoroutineScope()
         var tabName by rememberSaveable { mutableStateOf(WhaleTab.SESSIONS.name) }
         val tab = runCatching { WhaleTab.valueOf(tabName) }.getOrDefault(WhaleTab.SESSIONS)
-        var settingsSection by rememberSaveable { mutableStateOf(SettingsSection.CONNECTION.name) }
+        var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
         val externalUri by deepLinks.collectAsState()
         val sharedDraft by sharedDraftIds.collectAsState()
         var localUri by remember { mutableStateOf<Uri?>(null) }
         var oauthUri by remember { mutableStateOf<Uri?>(null) }
         var teamIssueId by remember { mutableStateOf<String?>(null) }
-        var conversationOpen by remember { mutableStateOf(false) }
+        // Tabs whose page currently covers its root. Such a page owns the bottom edge, so the bar steps aside.
+        var covered by remember { mutableStateOf<Set<WhaleTab>>(emptySet()) }
+        fun cover(which: WhaleTab, open: Boolean) { covered = if (open) covered + which else covered - which }
+        LaunchedEffect(settingsPage) { cover(WhaleTab.SETTINGS, settingsPage != SettingsPage.HOME) }
+        // Once opened, the account route stays composed: leaving the page mid sign-in must not drop the pending request.
+        var accountPage by remember { mutableStateOf<SettingsPage?>(null) }
+        LaunchedEffect(settingsPage) { if (settingsPage.isAccount) accountPage = settingsPage }
         val hostRevision by services.hostRevision.collectAsState()
         val sessionFlow = remember(hostRevision) { services.session.state }
         val boardFlow = remember(hostRevision) { services.board.state }
@@ -104,7 +119,7 @@ fun WhaleAppRoot(
                 uri.scheme == "whale" && uri.host == "auth" && (uri.path == "/github" || uri.path == "/apple" || uri.path == "/callback") -> {
                     oauthUri = uri
                     if (uri.path == "/callback") tabName = WhaleTab.TEAM.name
-                    else { tabName = WhaleTab.SETTINGS.name; settingsSection = SettingsSection.ACCOUNT.name }
+                    else { tabName = WhaleTab.SETTINGS.name; settingsPage = SettingsPage.ACCOUNT }
                     return true
                 }
                 uri.host == "team" -> {
@@ -162,16 +177,16 @@ fun WhaleAppRoot(
                     sessionStore = services.session,
                     isTabActive = tab == WhaleTab.SESSIONS,
                     shareDrafts = services.core.shareDrafts,
-                    onOpenPairing = { tabName = WhaleTab.SETTINGS.name; settingsSection = SettingsSection.CONNECTION.name },
-                    onOpenConnection = { tabName = WhaleTab.SETTINGS.name; settingsSection = SettingsSection.CONNECTION.name },
-                    onConversationOpenChange = { conversationOpen = it },
+                    onOpenPairing = { tabName = WhaleTab.SETTINGS.name; settingsPage = SettingsPage.CONNECTION },
+                    onOpenConnection = { tabName = WhaleTab.SETTINGS.name; settingsPage = SettingsPage.CONNECTION },
+                    onConversationOpenChange = { cover(WhaleTab.SESSIONS, it) },
                     ) }
                 }
                 Box(if (tab == WhaleTab.TASKS) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
-                    key(hostRevision) { BoardRoute(services.board, { id -> openSession(id) }, isTabActive = tab == WhaleTab.TASKS) }
+                    key(hostRevision) { BoardRoute(services.board, { id -> openSession(id) }, isTabActive = tab == WhaleTab.TASKS, onDetailOpenChange = { cover(WhaleTab.TASKS, it) }) }
                 }
                 Box(if (tab == WhaleTab.SQUADS) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
-                    key(hostRevision) { SquadsRoute(services.squads, services.agents, { id -> openSession(id) }, isTabActive = tab == WhaleTab.SQUADS) }
+                    key(hostRevision) { SquadsRoute(services.squads, services.agents, { id -> openSession(id) }, isTabActive = tab == WhaleTab.SQUADS, onDetailOpenChange = { cover(WhaleTab.SQUADS, it) }) }
                 }
                 Box(if (tab == WhaleTab.TEAM) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
                     TeamRoute(
@@ -184,74 +199,84 @@ fun WhaleAppRoot(
                     oauthCallback = oauthUri,
                     onOAuthCallbackConsumed = { if (oauthUri == it) oauthUri = null },
                     onOpenOAuth = { openOAuth(it) },
-                    onOpenAccountSettings = { tabName = WhaleTab.SETTINGS.name; settingsSection = SettingsSection.ACCOUNT.name },
+                    onOpenAccountSettings = { tabName = WhaleTab.SETTINGS.name; settingsPage = SettingsPage.ACCOUNT },
                     initialIssueId = teamIssueId,
                     onInitialIssueConsumed = { teamIssueId = null },
                     issueSessionIds = issueSessionIds,
+                    onDetailOpenChange = { cover(WhaleTab.TEAM, it) },
                     )
                 }
                 Box(if (tab == WhaleTab.SETTINGS) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
-                    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                    val section = SettingsSection.valueOf(settingsSection)
-                    TabRow(selectedTabIndex = section.ordinal, containerColor = MaterialTheme.colorScheme.background) {
-                        SettingsSection.entries.forEach { item ->
-                            Tab(selected = section == item, onClick = { settingsSection = item.name }, text = { Text(stringResource(when (item) {
-                                SettingsSection.CONNECTION -> R.string.settings_connection
-                                SettingsSection.ACCOUNT -> R.string.settings_account
-                                SettingsSection.HOSTS -> R.string.settings_hosts
-                            })) })
-                        }
-                    }
-                    when (section) {
-                        SettingsSection.CONNECTION -> ConnectionScreen(
+                    BackHandler(enabled = tab == WhaleTab.SETTINGS && settingsPage != SettingsPage.HOME) { settingsPage = SettingsPage.HOME }
+                    when {
+                        settingsPage == SettingsPage.HOME -> SettingsHome(
+                            state = settingsHomeState(services, sessionState),
+                            onOpen = { settingsPage = it },
+                            onSelectHost = { services.selectHost(it.id) },
+                            onOpenPrivacy = { openOAuth(services.serviceAddresses.accountService.trimEnd('/') + "/legal/privacy") },
+                        )
+                        settingsPage == SettingsPage.CONNECTION -> ConnectionScreen(
                             core = services.core,
+                            onBack = { settingsPage = SettingsPage.HOME },
                             onPaired = { outcome, relay -> services.rememberPairing(outcome, relay) },
                             onPreparePairing = { relay -> services.preparePairing(relay) },
                             onSwitchOrigin = services::switchOrigin,
                             onUnpaired = services::unpairCurrentHost,
                         )
-                        SettingsSection.ACCOUNT -> AccountSettingsRoute(
-                            accountStore = services.account,
-                            serviceAddresses = services.serviceAddresses,
-                            billingStore = services.billing,
-                            vaultBridge = null,
-                            pairingVault = services.pairingVault,
-                            hostLedger = services.hosts,
-                            activityProvider = { context as? Activity },
-                            onOpenOAuth = { openOAuth(it) },
-                            oauthCallback = oauthUri,
-                            onOAuthCallbackConsumed = { if (oauthUri == it) oauthUri = null },
-                            onRequestPairing = { settingsSection = SettingsSection.CONNECTION.name },
-                            onHostChanged = { services.selectHost(it.id) },
-                            onActiveHostCleared = services::unpairCurrentHost,
-                        )
-                        SettingsSection.HOSTS -> HostSettings(services)
                     }
+                    (if (settingsPage.isAccount) settingsPage else accountPage)?.let { shownAccountPage ->
+                        val shown = settingsPage.isAccount
+                        Box(if (shown) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
+                            AccountSettingsRoute(
+                                accountStore = services.account,
+                                serviceAddresses = services.serviceAddresses,
+                                billingStore = services.billing,
+                                vaultBridge = null,
+                                page = shownAccountPage,
+                                onPageChange = { settingsPage = it },
+                                onBack = { settingsPage = SettingsPage.HOME },
+                                pairingVault = services.pairingVault,
+                                hostLedger = services.hosts,
+                                activityProvider = { context as? Activity },
+                                onOpenOAuth = { openOAuth(it) },
+                                oauthCallback = oauthUri,
+                                onOAuthCallbackConsumed = { if (oauthUri == it) oauthUri = null },
+                                onRequestPairing = { settingsPage = SettingsPage.CONNECTION },
+                                onHostChanged = { services.selectHost(it.id) },
+                                onActiveHostCleared = services::unpairCurrentHost,
+                            )
+                        }
                     }
                 }
             }
         }
+        val waiting = remember(sessionState) { sessionState.pendingInbox().waitingCount }
+        val entries = WhaleTab.entries.map { NavEntry(stringResource(it.titleRes), it.icon, badge = if (it == WhaleTab.SESSIONS) waiting else 0) }
 
         BoxWithConstraints(Modifier.fillMaxSize()) {
             if (maxWidth >= 840.dp) {
                 Row(Modifier.fillMaxSize()) {
-                    NavigationRail {
-                        WhaleTab.entries.forEach { item ->
-                            NavigationRailItem(selected = tab == item, onClick = { tabName = item.name }, icon = { WhaleTabIcon(item) }, label = { Text(stringResource(item.titleRes)) })
+                    NavigationRail(containerColor = WhaleTheme.colors.canvas) {
+                        entries.forEachIndexed { index, entry ->
+                            NavigationRailItem(
+                                selected = tab.ordinal == index,
+                                onClick = { tabName = WhaleTab.entries[index].name },
+                                icon = { NavIcon(entry, LocalContentColor.current) },
+                                label = { Text(entry.label) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = WhaleTheme.colors.accent, selectedTextColor = WhaleTheme.colors.accent, indicatorColor = WhaleTheme.colors.accentSoft,
+                                    unselectedIconColor = WhaleTheme.colors.textFaint, unselectedTextColor = WhaleTheme.colors.textFaint,
+                                ),
+                            )
                         }
                     }
+                    VerticalDivider(thickness = 0.75.dp, color = WhaleTheme.colors.hairline)
                     Box(Modifier.weight(1f).navigationBarsPadding()) { content() }
                 }
             } else {
                 CompactFrame(
-                    showBottomBar = !(tab == WhaleTab.SESSIONS && conversationOpen),
-                    bottomBar = {
-                        NavigationBar {
-                            WhaleTab.entries.forEach { item ->
-                                NavigationBarItem(selected = tab == item, onClick = { tabName = item.name }, icon = { WhaleTabIcon(item) }, label = { Text(stringResource(item.titleRes)) })
-                            }
-                        }
-                    },
+                    showBottomBar = tab !in covered,
+                    bottomBar = { WhaleBottomBar(entries, tab.ordinal) { tabName = WhaleTab.entries[it].name } },
                     content = content,
                 )
             }
@@ -271,6 +296,7 @@ internal fun CompactFrame(
     content: @Composable () -> Unit,
 ) {
     Scaffold(
+        containerColor = WhaleTheme.colors.canvas,
         bottomBar = { if (showBottomBar) bottomBar() },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { insets ->
@@ -279,30 +305,22 @@ internal fun CompactFrame(
 }
 
 @Composable
-private fun WhaleTabIcon(tab: WhaleTab) {
-    val icon = when (tab) {
-        WhaleTab.SESSIONS -> Icons.Filled.Chat
-        WhaleTab.TASKS -> Icons.Filled.Checklist
-        WhaleTab.SQUADS -> Icons.Filled.Groups
-        WhaleTab.TEAM -> Icons.Filled.People
-        WhaleTab.SETTINGS -> Icons.Filled.Settings
-    }
-    Icon(icon, contentDescription = null)
-}
-
-@Composable
-private fun HostSettings(services: AndroidServices) {
-    var rows by remember { mutableStateOf(services.hosts.hosts) }
-    Column(Modifier.padding(20.dp)) {
-        Text(stringResource(R.string.paired_hosts))
-        rows.forEach { host ->
-            androidx.compose.material3.OutlinedButton(onClick = {
-                services.selectHost(host.id)
-                rows = services.hosts.hosts
-            }) {
-                Text((if (services.hosts.activeId == host.id) "● " else "") + host.alias)
-            }
-        }
-        if (rows.isEmpty()) Text(stringResource(R.string.no_paired_hosts))
-    }
+private fun settingsHomeState(services: AndroidServices, session: SessionState): SettingsHomeState {
+    val account by services.account.state.collectAsState()
+    val entitlement by services.account.entitlement.collectAsState()
+    val user = (account as? AccountState.SignedIn)?.session?.user
+    return SettingsHomeState(
+        signedIn = user != null,
+        name = user?.displayName?.takeIf { it.isNotBlank() },
+        email = user?.email?.takeIf { it.isNotBlank() },
+        tier = if (user == null) null else entitlement?.tier?.let { accountTierDisplayTitle(it) },
+        linkLabel = linkLabel(session),
+        linkColor = linkColor(session),
+        linkBusy = session.link == LinkState.Connecting || session.link is LinkState.Retrying,
+        // The ledger is not observable; switching or pairing bumps hostRevision, which recomposes this page.
+        hosts = services.hosts.hosts,
+        activeHostId = services.hosts.activeId,
+        serverConfigured = account !is AccountState.NotConfigured,
+        version = BuildConfig.VERSION_NAME,
+    )
 }

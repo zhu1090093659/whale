@@ -8,14 +8,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -35,8 +31,8 @@ import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.account.AccountState
 import dev.dsh.whale.account.AccountStore
-import dev.dsh.whale.account.ServiceAddresses
 import dev.dsh.whale.account.ServiceAddressStore
+import dev.dsh.whale.account.ServiceAddresses
 import dev.dsh.whale.account.ServiceOrigin
 import dev.dsh.whale.account.ServiceProbe
 import dev.dsh.whale.account.ServiceProbeRefusal
@@ -44,8 +40,12 @@ import dev.dsh.whale.account.ServiceProbeVerdict
 import dev.dsh.whale.account.ServiceSaveGate
 import dev.dsh.whale.account.ServiceSaveOutcome
 import dev.dsh.whale.account.VaultBridge
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.WhaleTextField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -163,7 +163,7 @@ internal fun AccountServerSection(
                 if (accountState is AccountState.NotConfigured) {
                     StatusPill(stringResource(R.string.account_ui_unconfigured), MaterialTheme.colorScheme.error)
                 }
-                TextButton(onClick = { expanded = !expanded }) { Text(stringResource(if (expanded) R.string.account_ui_hide else R.string.account_ui_edit)) }
+                QuietButton(onClick = { expanded = !expanded }) { Text(stringResource(if (expanded) R.string.account_ui_hide else R.string.account_ui_edit)) }
             }
 
             if (originMismatch || accountState is AccountState.NotConfigured) {
@@ -177,7 +177,7 @@ internal fun AccountServerSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (!expanded) {
-                    OutlinedButton(
+                    SecondaryButton(
                         enabled = !saving && !probing,
                         onClick = {
                             expanded = true
@@ -189,7 +189,7 @@ internal fun AccountServerSection(
             }
 
             if (expanded) {
-                OutlinedTextField(
+                WhaleTextField(
                     value = accountDraft,
                     onValueChange = { accountDraft = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -200,7 +200,7 @@ internal fun AccountServerSection(
                     enabled = !saving,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                 )
-                OutlinedTextField(
+                WhaleTextField(
                     value = hubDraft,
                     onValueChange = { hubDraft = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -253,12 +253,12 @@ internal fun AccountServerSection(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (r.canForce) {
-                            Button(
+                            PrimaryButton(
                                 enabled = !saving && !probing,
                                 onClick = { refusalDialogOpen = true },
                             ) { Text(stringResource(R.string.account_ui_use_it_anyway)) }
                         }
-                        TextButton(
+                        QuietButton(
                             enabled = !saving && !probing,
                             onClick = { refusal = null; serverError = null },
                         ) { Text(stringResource(R.string.account_ui_dismiss_refusal)) }
@@ -270,11 +270,11 @@ internal fun AccountServerSection(
                 serverNotice?.let { InlineNotice(it, error = false, onDismiss = { serverNotice = null }) }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    SecondaryButton(
                         modifier = Modifier.weight(1f),
                         enabled = !saving && !probing,
                         onClick = {
-                            if (probing || saving) return@OutlinedButton
+                            if (probing || saving) return@SecondaryButton
                             probing = true
                             serverError = null
                             scope.launch {
@@ -296,13 +296,13 @@ internal fun AccountServerSection(
                         if (probing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                         else Text(stringResource(R.string.account_ui_test_service))
                     }
-                    Button(
+                    PrimaryButton(
                         modifier = Modifier.weight(1f),
                         enabled = !saving && !probing && (dirty || accountStore.api == null),
                         onClick = { refusal = null; launchSave(force = false) },
                     ) { Text(stringResource(if (saving) R.string.account_ui_saving else R.string.account_ui_save)) }
                 }
-                TextButton(
+                QuietButton(
                     enabled = !saving && !probing,
                     onClick = {
                         accountDraft = ServiceAddresses.DEPLOYMENT.accountService
@@ -330,14 +330,14 @@ internal fun AccountServerSection(
                 )
             },
             confirmButton = {
-                TextButton(
+                QuietButton(
                     onClick = {
                         refusalDialogOpen = false
                         launchSave(force = true)
                     },
                 ) { Text(stringResource(R.string.account_ui_use_it_anyway), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { refusalDialogOpen = false }) { Text(stringResource(R.string.account_ui_cancel)) } },
+            dismissButton = { QuietButton(onClick = { refusalDialogOpen = false }) { Text(stringResource(R.string.account_ui_cancel)) } },
         )
     }
 }

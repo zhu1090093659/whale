@@ -1,8 +1,5 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package dev.dsh.whale.ui.orchestration
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,24 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,25 +30,40 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.orchestration.AgentDirectoryStore
-import dev.dsh.whale.orchestration.BoardRules
-import dev.dsh.whale.orchestration.Squad
 import dev.dsh.whale.orchestration.SquadMember
 import dev.dsh.whale.orchestration.SquadRun
 import dev.dsh.whale.orchestration.SquadRunKind
 import dev.dsh.whale.orchestration.SquadsStore
+import dev.dsh.whale.ui.components.ButtonLabel
+import dev.dsh.whale.ui.components.GroupLabel
+import dev.dsh.whale.ui.components.IconAction
+import dev.dsh.whale.ui.components.IconTile
+import dev.dsh.whale.ui.components.ListGroup
 import dev.dsh.whale.ui.components.MarkdownText
+import dev.dsh.whale.ui.components.MetaTag
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.RowDivider
+import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.SectionCard
-import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSheet
+import dev.dsh.whale.ui.components.WhaleTextField
+import dev.dsh.whale.ui.components.plainPreview
+import dev.dsh.whale.ui.session.relativeTimeText
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+/** Tapping a run opens its session, which is what the reader came for; its ledger entry sits behind the info button. */
 @Composable
 internal fun SquadRunCard(
     run: SquadRun,
@@ -72,106 +72,47 @@ internal fun SquadRunCard(
     onOpenSession: (String) -> Unit,
     modifier: Modifier = Modifier,
     onOpenDetail: (() -> Unit)? = null,
+    container: Color = WhaleTheme.colors.card,
 ) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(enabled = onOpenDetail != null, onClick = { onOpenDetail?.invoke() }),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+    val colors = WhaleTheme.colors
+    val sessionId = run.sessionId?.takeIf { it.isNotBlank() }
+    val open: (() -> Unit)? = if (sessionId != null) ({ onOpenSession(sessionId) }) else onOpenDetail
+    val body: @Composable () -> Unit = {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SquadStatusBadge(run.status)
-                MetaBadge(
-                    text = stringResource(if (run.kind == SquadRunKind.SQUAD) R.string.orch_squad_run_kind else R.string.orch_member_run_kind),
-                    emphasized = run.kind == SquadRunKind.SQUAD,
-                )
-                if (!squadName.isNullOrBlank()) {
-                    Text(
-                        text = squadName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!memberName.isNullOrBlank()) {
-                    Text(
-                        text = memberName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            val stamp = formatBoardStamp(run.createdAt)
-            val relative = relativeBoardTime(run.createdAt)
-            if (stamp != null || relative != null) {
                 Text(
-                    text = listOfNotNull(relative, stamp).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            val sessionId = run.sessionId?.takeIf { it.isNotBlank() }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = sessionId ?: stringResource(R.string.orch_no_session_named),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    listOfNotNull(
+                        stringResource(if (run.kind == SquadRunKind.SQUAD) R.string.orch_squad_run_kind else R.string.orch_member_run_kind),
+                        relativeTimeText(run.createdAt.toDouble()),
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall, color = colors.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (onOpenDetail != null) {
-                    TextButton(onClick = onOpenDetail) { Text(stringResource(R.string.orch_details)) }
-                }
+                if (onOpenDetail != null) IconAction(WhaleIcons.Info, stringResource(R.string.orch_details), onOpenDetail, size = 32.dp, iconSize = 17.dp, tint = colors.textFaint)
             }
-            if (sessionId != null) {
-                OutlinedButton(
-                    onClick = { onOpenSession(sessionId) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(stringResource(R.string.orch_open_session), modifier = Modifier.padding(start = 6.dp))
-                }
+            val names = listOfNotNull(memberName?.takeIf { it.isNotBlank() }, squadName?.takeIf { it.isNotBlank() })
+            if (names.isNotEmpty()) Row(Modifier.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(names.first(), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                names.getOrNull(1)?.let { Text("  $it", style = MaterialTheme.typography.bodySmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
             }
-            run.failure?.takeIf { it.isNotBlank() }?.let { failure ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = failure,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(10.dp),
-                        )
-                    }
-                }
+            run.failure?.takeIf { it.isNotBlank() }?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.danger, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 8.dp))
+            }
+            Row(Modifier.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(WhaleIcons.Session, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(13.dp))
+                Text(
+                    sessionId ?: stringResource(R.string.orch_no_session_named),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = colors.textFaint,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                if (sessionId != null) Icon(WhaleIcons.Forward, contentDescription = stringResource(R.string.orch_open_session), tint = colors.textFaint, modifier = Modifier.size(16.dp))
             }
         }
     }
+    val shape = RoundedCornerShape(16.dp)
+    if (open != null) Surface(onClick = open, modifier = modifier.fillMaxWidth(), shape = shape, color = container, content = body)
+    else Surface(modifier = modifier.fillMaxWidth(), shape = shape, color = container, content = body)
 }
 
 @Composable
@@ -185,10 +126,8 @@ internal fun SquadRunDetailSheet(
     onOpenSquad: ((String) -> Unit)? = null,
     onOpenMember: ((String, String) -> Unit)? = null,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    WhaleSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         modifier = modifier,
     ) {
         Column(
@@ -207,17 +146,16 @@ internal fun SquadRunDetailSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SquadStatusBadge(run.status)
-                StatusPill(run.status.word, squadStatusColor(run.status))
             }
             SectionCard {
-                Column(Modifier.padding(14.dp)) {
+                Column(Modifier.padding(16.dp)) {
                     KeyValueRow(stringResource(R.string.orch_run_id), run.id, monospaceValue = true)
-                    KeyValueRow(stringResource(R.string.orch_kind), run.kind.word)
+                    KeyValueRow(stringResource(R.string.orch_kind), stringResource(if (run.kind == SquadRunKind.SQUAD) R.string.orch_squad_run_kind else R.string.orch_member_run_kind))
                     if (!squadTitle.isNullOrBlank()) KeyValueRow(stringResource(R.string.orch_squad), squadTitle)
                     KeyValueRow(stringResource(R.string.orch_squad_id), run.squadId, monospaceValue = true)
                     memberTitle?.let { KeyValueRow(stringResource(R.string.orch_member), it) }
                     run.memberId?.let { KeyValueRow(stringResource(R.string.orch_member_id), it, monospaceValue = true) }
-                    KeyValueRow(stringResource(R.string.orch_status), run.status.word)
+                    KeyValueRow(stringResource(R.string.orch_status), squadRunStatusLabel(run.status))
                     KeyValueRow(stringResource(R.string.orch_created), formatBoardStamp(run.createdAt) ?: run.createdAt.toString())
                     run.sessionId?.let { KeyValueRow(stringResource(R.string.orch_session_id), it, monospaceValue = true) }
                 }
@@ -226,7 +164,7 @@ internal fun SquadRunDetailSheet(
                 HostErrorBanner(text = failure)
             }
             run.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
-                Button(
+                PrimaryButton(
                     onClick = {
                         onDismiss()
                         onOpenSession(sid)
@@ -238,7 +176,7 @@ internal fun SquadRunDetailSheet(
             }
             val openSquad = onOpenSquad
             if (openSquad != null) {
-                OutlinedButton(
+                SecondaryButton(
                     onClick = {
                         onDismiss()
                         openSquad(run.squadId)
@@ -251,7 +189,7 @@ internal fun SquadRunDetailSheet(
             val openMember = onOpenMember
             val memberIdValue = run.memberId
             if (openMember != null && run.kind == SquadRunKind.MEMBER && !memberIdValue.isNullOrBlank()) {
-                OutlinedButton(
+                SecondaryButton(
                     onClick = {
                         onDismiss()
                         openMember(run.squadId, memberIdValue)
@@ -304,7 +242,7 @@ internal fun MemberRunForm(
                 )
             }
         }
-        OutlinedTextField(
+        WhaleTextField(
             value = firstMessage,
             onValueChange = { firstMessage = it },
             modifier = Modifier.fillMaxWidth(),
@@ -327,9 +265,9 @@ internal fun MemberRunForm(
                 },
             )
         }
-        Button(
+        PrimaryButton(
             onClick = {
-                if (state.hasRunInFlight) return@Button
+                if (state.hasRunInFlight) return@PrimaryButton
                 scope.launch {
                     report = null
                     reportCode = null
@@ -356,7 +294,7 @@ internal fun MemberRunForm(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Icon(
-                imageVector = Icons.Default.PlayArrow,
+                imageVector = WhaleIcons.Run,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
@@ -366,9 +304,10 @@ internal fun MemberRunForm(
             )
         }
         startedRun?.let { run ->
-            NoticeCard(stringResource(R.string.orch_run_started_on_host, run.id.take(8), run.status.word))
+            NoticeCard(stringResource(R.string.orch_run_started_on_host, run.id.take(8), squadRunStatusLabel(run.status)))
             SquadRunCard(
                 run = run,
+                container = WhaleTheme.colors.raised,
                 squadName = state.squad(squadId)?.title,
                 memberName = member.title,
                 onOpenSession = onOpenSession,
@@ -386,10 +325,8 @@ internal fun MemberRunSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    WhaleSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         modifier = modifier,
     ) {
         Column(
@@ -405,7 +342,7 @@ internal fun MemberRunSheet(
             SectionHeaderRow(
                 title = member.title,
                 trailing = {
-                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.orch_close)) }
+                    QuietButton(onClick = onDismiss) { Text(stringResource(R.string.orch_close)) }
                 },
             )
             member.brief?.takeIf { it.isNotBlank() }?.let { brief ->
@@ -510,7 +447,7 @@ internal fun SquadDetailContent(
                             },
                             enabled = !state.loading,
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.orch_refresh_squad))
+                            Icon(WhaleIcons.Refresh, contentDescription = stringResource(R.string.orch_refresh_squad))
                         }
                     },
                 )
@@ -519,7 +456,7 @@ internal fun SquadDetailContent(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
+                    .padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (storeError != null && storeError != runReport) {
@@ -541,7 +478,7 @@ internal fun SquadDetailContent(
 
                 SectionCard {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         SectionHeaderRow(title = stringResource(R.string.orch_about))
@@ -552,27 +489,26 @@ internal fun SquadDetailContent(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            MetaBadge(
+                            MetaTag(
                                 if (squad.memberCount == 1) stringResource(R.string.orch_member_count_one) else stringResource(R.string.orch_member_count_other, squad.memberCount),
                                 emphasized = true,
                             )
                             squad.leadPreset?.let { lead ->
                                 val presetTitle = agentState.preset(lead)?.title
-                                MetaBadge(stringResource(R.string.orch_lead_badge, presetTitle ?: lead))
+                                MetaTag(stringResource(R.string.orch_lead_badge, presetTitle ?: lead))
                             }
                         }
                         squad.workspaceId?.let { KeyValueRow(stringResource(R.string.orch_workspace), it, monospaceValue = true) }
-                        squad.order?.let { KeyValueRow(stringResource(R.string.orch_order), it.toString()) }
                     }
                 }
 
                 SectionCard {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         SectionHeaderRow(title = stringResource(R.string.orch_run_the_squad))
-                        OutlinedTextField(
+                        WhaleTextField(
                             value = goal,
                             onValueChange = { goal = it },
                             modifier = Modifier.fillMaxWidth(),
@@ -581,9 +517,9 @@ internal fun SquadDetailContent(
                             maxLines = 5,
                             label = { Text(stringResource(R.string.orch_goal_for_lead)) },
                         )
-                        Button(
+                        PrimaryButton(
                             onClick = {
-                                if (state.hasRunInFlight) return@Button
+                                if (state.hasRunInFlight) return@PrimaryButton
                                 scope.launch {
                                     runReport = null
                                     runFailureCode = null
@@ -607,11 +543,7 @@ internal fun SquadDetailContent(
                             enabled = !state.hasRunInFlight,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Text(
-                                text = stringResource(if (state.runningSquadId == squad.id) R.string.orch_starting_squad else R.string.orch_run_squad),
-                                modifier = Modifier.padding(start = 8.dp),
-                            )
+                            ButtonLabel(stringResource(if (state.runningSquadId == squad.id) R.string.orch_starting_squad else R.string.orch_run_squad), WhaleIcons.Run, busy = state.runningSquadId == squad.id)
                         }
                         Text(
                             text = stringResource(R.string.orch_squad_goal_hint),
@@ -636,6 +568,7 @@ internal fun SquadDetailContent(
                             )
                             SquadRunCard(
                                 run = lastRun,
+                                container = WhaleTheme.colors.raised,
                                 squadName = null,
                                 memberName = lastRun.memberId?.let { mid -> squad.member(mid)?.title ?: mid },
                                 onOpenSession = onOpenSession,
@@ -645,20 +578,12 @@ internal fun SquadDetailContent(
                     }
                 }
 
-                Text(
-                    text = stringResource(R.string.orch_members_count, squad.memberCount),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-                if (squad.members.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.orch_squad_no_members),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    squad.members.forEach { member ->
+                ListGroup(title = stringResource(R.string.orch_members_count, squad.memberCount)) {
+                    if (squad.members.isEmpty()) {
+                        Text(stringResource(R.string.orch_squad_no_members), style = MaterialTheme.typography.bodySmall, color = WhaleTheme.colors.textFaint, modifier = Modifier.padding(16.dp))
+                    }
+                    squad.members.forEachIndexed { index, member ->
+                        if (index > 0) RowDivider(65.dp)
                         SquadMemberSummaryCard(
                             member = member,
                             presetLabel = member.preset?.let { pid -> agentState.preset(pid)?.title },
@@ -669,7 +594,7 @@ internal fun SquadDetailContent(
                     }
                 }
 
-                SectionHeaderRow(title = stringResource(R.string.orch_run_history_count, runs.size))
+                GroupLabel(stringResource(R.string.orch_run_history_count, runs.size), Modifier.padding(horizontal = 4.dp))
                 if (runs.isEmpty()) {
                     Text(
                         text = stringResource(R.string.orch_no_squad_runs),
@@ -688,7 +613,7 @@ internal fun SquadDetailContent(
                         )
                     }
                     if (runs.size > visibleRunCount) {
-                        OutlinedButton(
+                        SecondaryButton(
                             onClick = { visibleRunCount += 50 },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -731,55 +656,26 @@ private fun SquadMemberSummaryCard(
     onOpenMember: () -> Unit,
     onQuickRun: () -> Unit,
 ) {
-    var briefExpanded by remember(member.id) { mutableStateOf(false) }
-    SectionCard {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = member.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                member.preset?.let { pid -> KeyValueRow(stringResource(R.string.orch_preset), presetLabel?.let { "$it ($pid)" } ?: pid) }
-                member.permission?.let { KeyValueRow(stringResource(R.string.orch_permission), boardPermissionLabel(it)) }
-                member.model?.let { KeyValueRow(stringResource(R.string.orch_model), it, monospaceValue = true) }
-                member.reasoningEffort?.let { KeyValueRow(stringResource(R.string.orch_thinking), it) }
-            }
-            member.brief?.takeIf { it.isNotBlank() }?.let { brief ->
-                Text(
-                    text = if (briefExpanded || brief.length <= 160) brief else brief.take(157) + "…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (brief.length > 160) {
-                    TextButton(onClick = { briefExpanded = !briefExpanded }) {
-                        Text(stringResource(if (briefExpanded) R.string.orch_show_less else R.string.orch_read_full_brief))
-                    }
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = onOpenMember,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.orch_member_details))
-                }
-                Button(
-                    onClick = onQuickRun,
-                    enabled = !runInFlight,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.orch_run_member))
-                }
-            }
+    val colors = WhaleTheme.colors
+    Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = stringResource(R.string.orch_member_details), role = Role.Button, onClick = onOpenMember).padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
+    ) {
+        IconTile(WhaleIcons.Agent)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(member.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val setup = listOfNotNull(
+                member.preset?.let { presetLabel ?: it },
+                member.permission?.let { boardPermissionLabel(it) },
+                member.model?.substringAfterLast('/'),
+                member.reasoningEffort,
+            ).joinToString(" · ")
+            if (setup.isNotEmpty()) Text(setup, style = MaterialTheme.typography.labelSmall, color = colors.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            member.brief?.takeIf { it.isNotBlank() }?.let { Text(plainPreview(it), style = MaterialTheme.typography.bodySmall, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        }
+        SecondaryButton(onClick = onQuickRun, enabled = !runInFlight, compact = true) {
+            Icon(WhaleIcons.Run, contentDescription = stringResource(R.string.orch_run_member), tint = if (runInFlight) colors.textFaint else colors.accent, modifier = Modifier.size(15.dp))
         }
     }
 }
@@ -869,7 +765,7 @@ internal fun MemberDetailContent(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
+                    .padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 state.errorMessage?.let { error ->
@@ -881,13 +777,13 @@ internal fun MemberDetailContent(
                 }
                 SectionCard {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         SectionHeaderRow(
                             title = stringResource(R.string.orch_member_profile),
                             trailing = {
-                                TextButton(onClick = { onOpenSquad(squad.id) }) {
+                                QuietButton(onClick = { onOpenSquad(squad.id) }) {
                                     Text(stringResource(R.string.orch_open_squad))
                                 }
                             },
@@ -933,7 +829,7 @@ internal fun MemberDetailContent(
 
                 SectionCard {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         SectionHeaderRow(title = stringResource(R.string.orch_run_member))
@@ -946,7 +842,7 @@ internal fun MemberDetailContent(
                     }
                 }
 
-                SectionHeaderRow(title = stringResource(R.string.orch_member_runs_count, memberRuns.size))
+                GroupLabel(stringResource(R.string.orch_member_runs_count, memberRuns.size), Modifier.padding(horizontal = 4.dp))
                 if (memberRuns.isEmpty()) {
                     Text(
                         text = stringResource(R.string.orch_no_member_runs, member.title),
@@ -964,7 +860,7 @@ internal fun MemberDetailContent(
                         )
                     }
                     if (memberRuns.size > visibleRunCount) {
-                        OutlinedButton(
+                        SecondaryButton(
                             onClick = { visibleRunCount += 50 },
                             modifier = Modifier.fillMaxWidth(),
                         ) {

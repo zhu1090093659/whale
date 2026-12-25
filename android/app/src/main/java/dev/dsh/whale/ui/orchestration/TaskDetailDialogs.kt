@@ -11,15 +11,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -43,7 +37,16 @@ import dev.dsh.whale.orchestration.BoardStore
 import dev.dsh.whale.orchestration.BoardTag
 import dev.dsh.whale.orchestration.BoardTask
 import dev.dsh.whale.orchestration.BoardWriteOutcome
-import dev.dsh.whale.ui.components.SectionCard
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.GroupLabel
+import dev.dsh.whale.ui.components.ListGroup
+import dev.dsh.whale.ui.components.ListRow
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.RowDivider
+import dev.dsh.whale.ui.components.SwitchRow
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSheet
+import dev.dsh.whale.ui.components.WhaleTextField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -61,7 +64,6 @@ internal fun NewTaskSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf("") }
     var prompt by remember { mutableStateOf("") }
@@ -97,9 +99,8 @@ internal fun NewTaskSheet(
         title.trim().isNotEmpty() && prompt.trim().isNotEmpty()
     val catalogSelectionError = stringResource(R.string.orch_catalog_selection_error)
 
-    ModalBottomSheet(
+    WhaleSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         modifier = modifier,
     ) {
         Column(
@@ -110,7 +111,7 @@ internal fun NewTaskSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
                 text = stringResource(if (parentId == null) R.string.orch_new_task else R.string.orch_new_subtask),
@@ -136,7 +137,7 @@ internal fun NewTaskSheet(
                     },
                 )
             }
-            OutlinedTextField(
+            WhaleTextField(
                 value = title,
                 onValueChange = { title = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -145,7 +146,7 @@ internal fun NewTaskSheet(
                 label = { Text(stringResource(R.string.orch_title)) },
                 placeholder = { Text(stringResource(R.string.orch_task_title_hint)) },
             )
-            OutlinedTextField(
+            WhaleTextField(
                 value = prompt,
                 onValueChange = { prompt = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -155,7 +156,7 @@ internal fun NewTaskSheet(
                 label = { Text(stringResource(R.string.orch_prompt)) },
                 placeholder = { Text(stringResource(R.string.orch_prompt_hint)) },
             )
-            OutlinedTextField(
+            WhaleTextField(
                 value = description,
                 onValueChange = { description = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -166,122 +167,110 @@ internal fun NewTaskSheet(
                 placeholder = { Text(stringResource(R.string.orch_description_hint)) },
             )
 
-            SectionCard {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SectionHeaderRow(
-                        title = stringResource(R.string.orch_execution_targets_labels),
-                        trailing = {
-                            TextButton(
-                                onClick = { showTargets = !showTargets },
-                            ) {
-                                Text(stringResource(if (showTargets) R.string.orch_hide else R.string.orch_show))
+            Column {
+                GroupLabel(stringResource(R.string.orch_labels))
+                TagPickerField(
+                    candidates = BoardRules.tagCandidates(boardState.snapshot),
+                    selectedNames = selectedTags,
+                    enabled = !submitting,
+                    onChange = { selectedTags = it },
+                )
+            }
+
+            ListGroup(footer = stringResource(R.string.orch_unset_targets_hint)) {
+                ListRow(
+                    title = stringResource(R.string.orch_run_settings),
+                    icon = WhaleIcons.Options,
+                    value = stringResource(if (showTargets) R.string.orch_hide else R.string.orch_show),
+                    onClick = { showTargets = !showTargets },
+                )
+                if (showTargets) {
+                    RowDivider()
+                    PermissionSelectField(
+                        current = permission,
+                        choices = boardState.permissionChoices,
+                        sessionDefault = boardState.sessionDefaultPermission,
+                        enabled = !submitting,
+                        onPick = { permission = it },
+                    )
+                    RowDivider(49.dp)
+                    ModelSelectField(
+                        qualifiedModel = model,
+                        catalog = boardState.catalog,
+                        modelOptions = boardState.modelOptions,
+                        loadingOptions = boardState.loadingOptions,
+                        enabled = !submitting,
+                        onReloadCatalog = {
+                            scope.launch {
+                                try {
+                                    boardStore.loadOptions()
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    // Surfaced through boardState.errorMessage.
+                                }
                             }
                         },
+                        onPick = { option ->
+                            model = option?.id
+                            effort = null
+                        },
                     )
-                    Text(
-                        text = stringResource(R.string.orch_unset_targets_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (showTargets) {
-                        PermissionSelectField(
-                            current = permission,
-                            choices = boardState.permissionChoices,
-                            sessionDefault = boardState.sessionDefaultPermission,
-                            enabled = !submitting,
-                            onPick = { permission = it },
-                        )
-                        ModelSelectField(
-                            qualifiedModel = model,
-                            catalog = boardState.catalog,
-                            modelOptions = boardState.modelOptions,
-                            loadingOptions = boardState.loadingOptions,
-                            enabled = !submitting,
-                            onReloadCatalog = {
-                                scope.launch {
-                                    try {
-                                        boardStore.loadOptions()
-                                    } catch (cancel: CancellationException) {
-                                        throw cancel
-                                    } catch (_: Exception) {
-                                        // Surfaced through boardState.errorMessage.
-                                    }
-                                }
-                            },
-                            onPick = { option ->
-                                model = option?.id
-                                effort = null
-                            },
-                        )
-                        EffortSelectField(
-                            qualifiedModel = model,
-                            currentEffort = effort,
-                            boardState = boardState,
-                            enabled = !submitting,
-                            onPick = { effort = it },
-                        )
-                        OutlinedTextField(
-                            value = workspaceId,
-                            onValueChange = { workspaceId = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !submitting,
-                            singleLine = true,
-                            label = { Text(stringResource(R.string.orch_workspace_id_optional)) },
-                        )
-                        ExecutionTogglesBlock(
-                            reuseSession = reuseSession,
-                            teamRun = teamRun,
-                            goalRun = goalRun,
-                            skipVerification = skipVerification,
-                            teamRunAvailable = boardState.teamRunAvailable,
-                            goalRunEnabled = boardState.goalRunEnabled,
-                            enabled = !submitting,
-                            onReuseChange = { reuseSession = it },
-                            onTeamRunChange = { teamRun = it },
-                            onGoalRunChange = { goalRun = it },
-                            onSkipVerificationChange = { skipVerification = it },
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.orch_labels),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    TagPickerField(
-                        candidates = BoardRules.tagCandidates(boardState.snapshot),
-                        selectedNames = selectedTags,
+                    RowDivider(49.dp)
+                    EffortSelectField(
+                        qualifiedModel = model,
+                        currentEffort = effort,
+                        boardState = boardState,
                         enabled = !submitting,
-                        onChange = { selectedTags = it },
+                        onPick = { effort = it },
+                    )
+                    RowDivider()
+                    ExecutionTogglesBlock(
+                        reuseSession = reuseSession,
+                        teamRun = teamRun,
+                        goalRun = goalRun,
+                        skipVerification = skipVerification,
+                        teamRunAvailable = boardState.teamRunAvailable,
+                        goalRunEnabled = boardState.goalRunEnabled,
+                        enabled = !submitting,
+                        onReuseChange = { reuseSession = it },
+                        onTeamRunChange = { teamRun = it },
+                        onGoalRunChange = { goalRun = it },
+                        onSkipVerificationChange = { skipVerification = it },
+                    )
+                    WhaleTextField(
+                        value = workspaceId,
+                        onValueChange = { workspaceId = it },
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        enabled = !submitting,
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.orch_workspace_id_optional)) },
                     )
                 }
             }
 
-            SectionCard {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AppSwitchRow(
-                        title = stringResource(R.string.orch_add_schedule_to_card),
-                        checked = withSchedule,
-                        onCheckedChange = { withSchedule = it },
+            ListGroup {
+                SwitchRow(
+                    title = stringResource(R.string.orch_add_schedule_to_card),
+                    checked = withSchedule,
+                    onCheckedChange = { withSchedule = it },
+                    enabled = !submitting,
+                    icon = WhaleIcons.Schedule,
+                )
+                if (withSchedule) {
+                    RowDivider()
+                    ScheduleDraftFields(
+                        draft = scheduleDraft,
+                        hostTimeZone = boardState.scheduler?.timeZone,
                         enabled = !submitting,
+                        modifier = Modifier.padding(16.dp),
                     )
-                    if (withSchedule) {
-                        ScheduleDraftFields(
-                            draft = scheduleDraft,
-                            hostTimeZone = boardState.scheduler?.timeZone,
-                            enabled = !submitting,
-                        )
-                    }
                 }
             }
 
-            Button(
+            PrimaryButton(
                 onClick = {
-                    if (!canSubmit) return@Button
+                    if (!canSubmit) return@PrimaryButton
                     scope.launch {
                         submitting = true
                         submitError = null
@@ -374,7 +363,6 @@ internal fun ScheduleEditorSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val boardState by boardStore.state.collectAsState()
     val draft = remember(task.id) { ScheduleDraftState(task.schedule) }
@@ -389,9 +377,8 @@ internal fun ScheduleEditorSheet(
         ScheduleDraftKind.CRON -> stringResource(R.string.orch_save_cron_schedule)
     }
 
-    ModalBottomSheet(
+    WhaleSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         modifier = modifier,
     ) {
         Column(
@@ -402,7 +389,7 @@ internal fun ScheduleEditorSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
                 text = stringResource(R.string.orch_schedule),
@@ -429,9 +416,9 @@ internal fun ScheduleEditorSheet(
                 hostTimeZone = boardState.scheduler?.timeZone,
                 enabled = !submitting && !boardState.applying,
             )
-            Button(
+            PrimaryButton(
                 onClick = {
-                    if (submitting || boardState.applying) return@Button
+                    if (submitting || boardState.applying) return@PrimaryButton
                     scope.launch {
                         submitError = null
                         submitFailureCode = null
@@ -483,7 +470,6 @@ internal fun RecordOutcomeSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val boardState by boardStore.state.collectAsState()
     var result by remember { mutableStateOf(BoardExternalResult.SUCCEEDED) }
@@ -493,9 +479,8 @@ internal fun RecordOutcomeSheet(
     var submitError by remember { mutableStateOf<String?>(null) }
     var submitFailureCode by remember { mutableStateOf<String?>(null) }
 
-    ModalBottomSheet(
+    WhaleSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         modifier = modifier,
     ) {
         Column(
@@ -506,7 +491,7 @@ internal fun RecordOutcomeSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
                 text = stringResource(R.string.orch_record_external_outcome),
@@ -529,20 +514,20 @@ internal fun RecordOutcomeSheet(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
+                FilterPill(
                     selected = result == BoardExternalResult.SUCCEEDED,
                     onClick = { result = BoardExternalResult.SUCCEEDED },
                     enabled = !submitting,
                     label = { Text(stringResource(R.string.orch_succeeded)) },
                 )
-                FilterChip(
+                FilterPill(
                     selected = result == BoardExternalResult.FAILED,
                     onClick = { result = BoardExternalResult.FAILED },
                     enabled = !submitting,
                     label = { Text(stringResource(R.string.orch_failed)) },
                 )
             }
-            OutlinedTextField(
+            WhaleTextField(
                 value = initiatedBy,
                 onValueChange = { initiatedBy = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -551,7 +536,7 @@ internal fun RecordOutcomeSheet(
                 label = { Text(stringResource(R.string.orch_initiated_by_required)) },
                 placeholder = { Text(stringResource(R.string.orch_initiated_by_hint)) },
             )
-            OutlinedTextField(
+            WhaleTextField(
                 value = summary,
                 onValueChange = { summary = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -561,9 +546,9 @@ internal fun RecordOutcomeSheet(
                 label = { Text(stringResource(R.string.orch_summary_optional)) },
                 placeholder = { Text(stringResource(R.string.orch_summary_hint)) },
             )
-            Button(
+            PrimaryButton(
                 onClick = {
-                    if (submitting || boardState.applying || initiatedBy.trim().isEmpty()) return@Button
+                    if (submitting || boardState.applying || initiatedBy.trim().isEmpty()) return@PrimaryButton
                     scope.launch {
                         submitting = true
                         submitError = null

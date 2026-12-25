@@ -16,11 +16,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -93,21 +92,21 @@ internal fun codePalette(): CodePalette {
     val scheme = MaterialTheme.colorScheme
     // Follow the actual Material scheme so an explicitly selected theme and previews agree with system dark mode.
     return if (scheme.background.luminance() < 0.5f) CodePalette(
-        well = Color(0xFF1B2028), header = Color(0xFF252B36), text = Color(0xFFDEE5F0),
+        well = Color(0xFF15171C), header = Color(0xFF1E2128), text = Color(0xFFDEE5F0),
         muted = Color(0xFF8792A3), inlineCode = Color(0xFF9FB9E8).copy(alpha = 0.16f),
         link = Color(0xFF8BB8FF), comment = Color(0xFF8B98AA), string = Color(0xFF8CD6A8),
         number = Color(0xFFF0AD72), keyword = Color(0xFFC8A7FF), functionName = Color(0xFF8DBBFA),
         typeName = Color(0xFF79D3CC), addedBackground = Color(0xFF1D3B2B), addedText = Color(0xFFA8E4B9),
         removedBackground = Color(0xFF442326), removedText = Color(0xFFFFB4AD),
-        hunkBackground = Color(0xFF282F3B), outline = Color(0xFF303845),
+        hunkBackground = Color(0xFF282C35), outline = Color(0xFF2B2F38),
     ) else CodePalette(
-        well = Color(0xFFF4F6FA), header = Color(0xFFE9EEF6), text = Color(0xFF20252D),
+        well = Color(0xFFFFFFFF), header = Color(0xFFEFF1F5), text = Color(0xFF20252D),
         muted = Color(0xFF788391), inlineCode = Color(0xFF3567B5).copy(alpha = 0.10f),
         link = Color(0xFF2463C4), comment = Color(0xFF748195), string = Color(0xFF21794A),
         number = Color(0xFFA6531A), keyword = Color(0xFF6B46B8), functionName = Color(0xFF235FAE),
         typeName = Color(0xFF0F7771), addedBackground = Color(0xFFDDF4E5), addedText = Color(0xFF125A35),
         removedBackground = Color(0xFFFCE3E1), removedText = Color(0xFF982C28),
-        hunkBackground = Color(0xFFE8EDF5), outline = Color(0xFFE0E6EE),
+        hunkBackground = Color(0xFFE8EDF5), outline = Color(0xFFE4E7ED),
     )
 }
 
@@ -182,7 +181,7 @@ private fun MarkdownBlockView(block: MarkdownBlock, compact: Boolean = false) {
                             .background(if (block.checked) MaterialTheme.colorScheme.primary else Color.Transparent)
                             .border(1.25.dp, if (block.checked) MaterialTheme.colorScheme.primary else palette.muted, RoundedCornerShape(5.dp)),
                         contentAlignment = Alignment.Center,
-                    ) { if (block.checked) Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(13.dp)) }
+                    ) { if (block.checked) Icon(WhaleIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(13.dp)) }
                     Text(
                         remember(block.text, palette) { inlineMarkdown(block.text, palette) },
                         style = prose.copy(color = if (block.checked) palette.muted else prose.color),
@@ -191,7 +190,7 @@ private fun MarkdownBlockView(block: MarkdownBlock, compact: Boolean = false) {
                 }
             } else {
                 Row(rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                    Text(block.marker, style = prose.copy(fontWeight = FontWeight.SemiBold), color = palette.muted, modifier = Modifier.width(22.dp))
+                    Text(block.marker, style = prose.copy(fontWeight = FontWeight.SemiBold), color = palette.muted, modifier = Modifier.widthIn(min = 10.dp))
                     Text(remember(block.text, palette) { inlineMarkdown(block.text, palette) }, style = prose, modifier = Modifier.weight(1f))
                 }
             }

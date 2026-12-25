@@ -3,83 +3,85 @@ package dev.dsh.whale.ui.session
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.session.SessionStore
 import dev.dsh.whale.session.model.JobScope
-import dev.dsh.whale.session.model.SlashCommandItem
+import dev.dsh.whale.session.model.JobStatus
+import dev.dsh.whale.session.model.Roster
 import dev.dsh.whale.session.model.SessionForkEntry
 import dev.dsh.whale.session.model.SessionForkOutcome
 import dev.dsh.whale.session.model.SessionHeader
+import dev.dsh.whale.session.model.SlashCommandItem
+import dev.dsh.whale.session.model.SubagentThread
 import dev.dsh.whale.session.model.TopicThread
 import dev.dsh.whale.session.model.WireSize
 import dev.dsh.whale.session.store.SessionState
+import dev.dsh.whale.ui.components.IconAction
+import dev.dsh.whale.ui.components.MenuDivider
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.StatusDot
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleMenu
+import dev.dsh.whale.ui.components.WhaleMenuItem
+import dev.dsh.whale.ui.components.WhaleTopBar
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -212,56 +214,51 @@ internal fun SessionDetailPane(
     val runWord = state.sessionRun().word(sessionId)
     val isPinned = state.workspaces?.pinnedSessionIDs?.contains(sessionId) == true
 
-    Column(modifier = modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
-        TopAppBar(
-            navigationIcon = {
-                if (onBack != null) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.session_back_to_sessions))
-                    }
+    Column(modifier = modifier.fillMaxSize().background(WhaleTheme.colors.canvas).navigationBarsPadding().imePadding()) {
+        val threads = state.threads.threads
+        val jobs = state.jobs.jobs
+        WhaleTopBar(
+            title = title,
+            onBack = onBack,
+            backDescription = stringResource(R.string.session_back_to_sessions),
+            subtitle = {
+                val workspace = sessionRow?.workspacePath?.let { Roster.workspaceShortName(it) }
+                val word = when {
+                    !state.isLive -> linkLabel(state)
+                    runWord == "running a subagent" -> stringResource(R.string.session_running_a_subagent)
+                    runWord != null -> stringResource(R.string.session_running)
+                    else -> null
                 }
-            },
-            title = {
-                Column {
-                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (runWord != null) Text(if (runWord == "running a subagent") stringResource(R.string.session_running_a_subagent) else stringResource(R.string.session_running), style = MaterialTheme.typography.labelSmall, color = sessionRunningColor())
+                val hue = if (!state.isLive) linkColor(state) else WhaleTheme.colors.running
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (word != null) {
+                        StatusDot(hue, size = 6.dp, live = runWord != null && state.isLive)
+                        Text(word, style = MaterialTheme.typography.labelSmall, color = hue)
+                    }
+                    if (workspace != null) RowMetaText(workspace)
                 }
             },
             actions = {
-                IconButton(onClick = { activeSheet = DetailSheet.THREADS }) {
-                    Icon(Icons.Default.Person, contentDescription = stringResource(R.string.session_subagent_runs))
-                }
-                IconButton(onClick = { activeSheet = DetailSheet.JOBS }) {
-                    Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.session_background_jobs))
-                }
+                // Shown only when there is something behind them; both also live in the menu.
+                if (threads.isNotEmpty()) IconAction(WhaleIcons.Agent, stringResource(R.string.session_subagent_runs), { activeSheet = DetailSheet.THREADS }, flagged = threads.any { it.state == SubagentThread.State.RUNNING })
+                if (jobs.isNotEmpty()) IconAction(WhaleIcons.Jobs, stringResource(R.string.session_background_jobs), { activeSheet = DetailSheet.JOBS }, flagged = jobs.any { it.status == JobStatus.Running })
                 Box {
-                    IconButton(onClick = { overflowMenu = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.session_menu_cd))
-                    }
-                    DropdownMenu(expanded = overflowMenu, onDismissRequest = { overflowMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.session_topic_threads)) },
-                            onClick = { overflowMenu = false; activeSheet = DetailSheet.TOPIC_THREADS },
+                    IconAction(WhaleIcons.More, stringResource(R.string.session_menu_cd), { overflowMenu = true })
+                    WhaleMenu(expanded = overflowMenu, onDismissRequest = { overflowMenu = false }) {
+                        WhaleMenuItem(stringResource(R.string.session_jump_to_turn), { overflowMenu = false; activeSheet = DetailSheet.TURNS }, icon = WhaleIcons.Turn)
+                        WhaleMenuItem(stringResource(R.string.session_subagent_runs), { overflowMenu = false; activeSheet = DetailSheet.THREADS }, icon = WhaleIcons.Agent)
+                        WhaleMenuItem(stringResource(R.string.session_background_jobs), { overflowMenu = false; activeSheet = DetailSheet.JOBS }, icon = WhaleIcons.Jobs)
+                        WhaleMenuItem(stringResource(R.string.session_topic_threads), { overflowMenu = false; activeSheet = DetailSheet.TOPIC_THREADS }, icon = WhaleIcons.Thread)
+                        WhaleMenuItem(
+                            label = stringResource(R.string.session_context_blocks_label, contextBlockModeDisplayName(contextMode)),
+                            icon = WhaleIcons.Context,
+                            onClick = { onContextModeChange(ContextBlockMode.entries[(contextMode.ordinal + 1) % ContextBlockMode.entries.size]) },
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.session_jump_to_turn)) },
-                            onClick = { overflowMenu = false; activeSheet = DetailSheet.TURNS },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.session_context_blocks_label, contextBlockModeDisplayName(contextMode))) },
-                            onClick = {
-                                overflowMenu = false
-                                val next = ContextBlockMode.entries[(contextMode.ordinal + 1) % ContextBlockMode.entries.size]
-                                onContextModeChange(next)
-                            },
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.session_rename)) },
-                            onClick = { overflowMenu = false; showRename = true },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (isPinned) stringResource(R.string.session_unpin) else stringResource(R.string.session_pin)) },
+                        MenuDivider()
+                        WhaleMenuItem(stringResource(R.string.session_rename), { overflowMenu = false; showRename = true }, icon = WhaleIcons.Edit)
+                        WhaleMenuItem(
+                            label = stringResource(if (isPinned) R.string.session_unpin else R.string.session_pin),
+                            icon = if (isPinned) WhaleIcons.Unpin else WhaleIcons.Pin,
                             onClick = {
                                 overflowMenu = false
                                 scope.launch {
@@ -270,8 +267,9 @@ internal fun SessionDetailPane(
                                 }
                             },
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.session_fork_session)) },
+                        WhaleMenuItem(
+                            label = stringResource(R.string.session_fork_session),
+                            icon = WhaleIcons.Fork,
                             onClick = {
                                 overflowMenu = false
                                 scope.launch {
@@ -292,25 +290,20 @@ internal fun SessionDetailPane(
                                 }
                             },
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.session_archive_action), color = MaterialTheme.colorScheme.error) },
-                            onClick = { overflowMenu = false; showArchive = true },
-                        )
+                        MenuDivider()
+                        WhaleMenuItem(stringResource(R.string.session_archive_action), { overflowMenu = false; showArchive = true }, icon = WhaleIcons.Archive, danger = true)
                     }
                 }
             },
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
         )
 
         Column(modifier = Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!state.isLive || state.rosterIsCached || state.authBroken || (state.link is dev.dsh.whale.core.LinkState.Live && !state.link.paired)) {
                 LinkStatusBanner(
                     state = state,
                     sessionStore = sessionStore,
                     onOpenPairing = onOpenPairing,
                     onOpenConnection = onOpenConnection,
                 )
-            }
             state.errorMessage?.let { error ->
                 SessionBanner(
                     text = error,
@@ -366,8 +359,8 @@ internal fun SessionDetailPane(
             val waitingStripVisible = openQuestions.isNotEmpty() || hiddenQuestionsCount > 0
             if (waitingStripVisible) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = WhaleTheme.colors.soft(WhaleTheme.colors.warning),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -385,9 +378,9 @@ internal fun SessionDetailPane(
                                 append(hiddenPart)
                             }
                         }
-                        Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                        Text(message, style = MaterialTheme.typography.labelLarge, color = WhaleTheme.colors.text, modifier = Modifier.weight(1f))
                         if (hiddenQuestionsCount > 0) {
-                            TextButton(
+                            QuietButton(
                                 onClick = {
                                     sessionStore.reopenHiddenQuestions(sessionId)
                                     questionSheetKey = sessionStore.state.value.questionsForSession(sessionId).firstOrNull()?.key
@@ -395,7 +388,7 @@ internal fun SessionDetailPane(
                             ) { Text(stringResource(R.string.session_show)) }
                         }
                         if (openQuestions.isNotEmpty()) {
-                            TextButton(
+                            QuietButton(
                                 onClick = {
                                     activeSheet = null
                                     questionSheetKey = sessionStore.state.value.questionsForSession(sessionId).firstOrNull()?.key
@@ -427,8 +420,7 @@ internal fun SessionDetailPane(
                 }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 2.dp,
+                    color = WhaleTheme.colors.raised,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     val groups = remember(state.commands, activeSlashQuery) { slashGroups(state.commands, activeSlashQuery) }
@@ -449,8 +441,7 @@ internal fun SessionDetailPane(
                             }
                             items(items = group.items, key = { "${group.heading}|${it.id}" }) { item ->
                                 Column(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(8.dp))
-                                        .clickable { sessionStore.completeCommand(item) },
+                                    modifier = Modifier.fillMaxWidth().clickable { sessionStore.completeCommand(item) }.padding(horizontal = 14.dp, vertical = 9.dp),
                                 ) {
                                     Text(item.name, style = MaterialTheme.typography.bodyMedium)
                                     if (item.description.isNotBlank()) {
@@ -464,7 +455,7 @@ internal fun SessionDetailPane(
                                 when {
                                     state.commandFailure != null -> Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(state.commandFailure!!, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                                        TextButton(onClick = { scope.launch { sessionStore.loadCommands() } }) { Text(stringResource(R.string.session_retry)) }
+                                        QuietButton(onClick = { scope.launch { sessionStore.loadCommands() } }) { Text(stringResource(R.string.session_retry)) }
                                     }
                                     state.commands == null -> Text(stringResource(R.string.session_slash_catalog_loading), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     groups.isEmpty() -> Text(stringResource(R.string.session_slash_catalog_no_match, activeSlashQuery), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -508,7 +499,7 @@ internal fun SessionDetailPane(
                                     enabled = !sending,
                                     modifier = Modifier.size(28.dp),
                                 ) {
-                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.session_remove_attachment), modifier = Modifier.size(16.dp))
+                                    Icon(WhaleIcons.Close, contentDescription = stringResource(R.string.session_remove_attachment), modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -518,9 +509,9 @@ internal fun SessionDetailPane(
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(22.dp),
+                color = WhaleTheme.colors.card,
+                border = BorderStroke(1.dp, WhaleTheme.colors.pressed),
             ) {
                 Column(modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 6.dp)) {
                     BasicTextField(
@@ -528,18 +519,19 @@ internal fun SessionDetailPane(
                         onValueChange = onDraftChange,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         enabled = !sending,
-                        maxLines = 5,
+                        maxLines = 7,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         decorationBox = { field ->
                             if (draft.isEmpty()) {
-                                Text(stringResource(R.string.session_message_placeholder), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(stringResource(if (state.turnRunning) R.string.session_queue_placeholder else R.string.session_message_placeholder), style = MaterialTheme.typography.bodyLarge, color = WhaleTheme.colors.textFaint)
                             }
                             field()
                         },
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        IconButton(
+                        IconAction(
+                            WhaleIcons.Attach, stringResource(R.string.session_attach_images), size = 38.dp, iconSize = 21.dp, tint = WhaleTheme.colors.textMuted,
                             onClick = {
                                 if (!ComposerControlRules.attachmentsEnabled(state, sending)) {
                                     sessionStore.reportComposerFailure(context.getString(R.string.session_attachments_wait_turn_end))
@@ -547,20 +539,19 @@ internal fun SessionDetailPane(
                                     pickImagesLauncher.launch("image/*")
                                 }
                             },
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.session_attach_images), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        )
                         Row(
                             modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             ComposerChip(
+                                icon = WhaleIcons.Permission,
                                 label = ComposerControlRules.permissionChipLabel(state) ?: stringResource(R.string.session_permission_chip),
                                 onClick = { activeSheet = DetailSheet.PERMISSION },
                             )
                             ComposerChip(
+                                icon = WhaleIcons.Model,
                                 label = ComposerControlRules.modelChipLabel(state) ?: stringResource(R.string.session_model_title),
                                 onClick = { activeSheet = DetailSheet.MODEL },
                             )
@@ -577,24 +568,28 @@ internal fun SessionDetailPane(
                                     }
                                 },
                                 enabled = !interrupting,
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(38.dp),
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.error,
+                                    containerColor = WhaleTheme.colors.soft(WhaleTheme.colors.danger),
+                                    contentColor = WhaleTheme.colors.danger,
                                 ),
-                            ) { Icon(Icons.Default.Stop, contentDescription = stringResource(R.string.session_stop), modifier = Modifier.size(20.dp)) }
+                            ) { Icon(WhaleIcons.Stop, contentDescription = stringResource(R.string.session_stop), modifier = Modifier.size(16.dp)) }
                         }
                         val hasAttachments = state.pendingAttachments.isNotEmpty()
                         val sendLabel = if (sending) stringResource(R.string.session_sending) else if (state.turnRunning) stringResource(R.string.session_queue) else stringResource(R.string.session_send)
                         FilledIconButton(
                             onClick = { sendCurrentDraft() },
                             enabled = ComposerControlRules.canSend(state, sessionId, draft, hasAttachments, sending),
-                            modifier = Modifier.size(40.dp).semantics { contentDescription = sendLabel },
+                            modifier = Modifier.size(38.dp).semantics { contentDescription = sendLabel },
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = WhaleTheme.colors.accentFill, contentColor = WhaleTheme.colors.onAccentFill,
+                                disabledContainerColor = WhaleTheme.colors.raised, disabledContentColor = WhaleTheme.colors.textFaint,
+                            ),
                         ) {
                             if (sending) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             } else {
-                                Icon(if (state.turnRunning) Icons.Default.Schedule else Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Icon(if (state.turnRunning) WhaleIcons.Queued else WhaleIcons.Send, contentDescription = null, modifier = Modifier.size(20.dp))
                             }
                         }
                     }
@@ -602,7 +597,7 @@ internal fun SessionDetailPane(
             }
 
             val totals = state.transcriptUsage.takeIf { !it.isEmpty } ?: state.usage
-            Surface(
+            if (totals.isEmpty) Spacer(Modifier.height(10.dp)) else Surface(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
                 onClick = { activeSheet = DetailSheet.USAGE },
                 shape = RoundedCornerShape(8.dp),
@@ -612,8 +607,8 @@ internal fun SessionDetailPane(
                     text = usageLineText(totals, usageWords()),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                    color = WhaleTheme.colors.textFaint,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
@@ -687,12 +682,15 @@ internal fun SessionDetailPane(
 }
 
 @Composable
-private fun ComposerChip(label: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
-        Row(modifier = Modifier.heightIn(min = 32.dp).padding(start = 12.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
-            Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
-        }
+private fun ComposerChip(icon: ImageVector, label: String, onClick: () -> Unit) {
+    val colors = WhaleTheme.colors
+    Row(
+        Modifier.clip(CircleShape).background(colors.raised).clickable(role = Role.Button, onClick = onClick).heightIn(min = 34.dp).padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(14.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
     }
 }
 
