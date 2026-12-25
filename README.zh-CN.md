@@ -112,6 +112,8 @@ make android-build  # 构建 Debug APK
 
 `android/app/google-services.json` 明确不入库。存在该文件时才启用可选 Google Services 插件并生成 FCM 资源；没有它仍可编译，远程推送显示未配置。Play 购买校验与 Pub/Sub 通知所需服务端配置见 [`docs/account-and-subscription.md`](docs/account-and-subscription.md)。
 
+推送到 `main` 且改动了 `android/` 时，CI 会把签名后的 APK 以预发布版本发到 [Releases](https://github.com/zhu1090093659/whale/releases)；签名与版本规则见 [android/README.md](android/README.md#releases)。
+
 ### 后端服务（`Server/`）
 
 需要 Go 1.23+，不依赖 CGO 或外部 Web 框架（`CGO_ENABLED=0` 可出静态二进制）。

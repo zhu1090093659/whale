@@ -56,6 +56,24 @@ The application ID is `dev.dsh.whale`; default subscription product IDs are `dev
 
 Server configuration, Pub/Sub OIDC notifications and trial-offer allowlists are specified in `../docs/account-and-subscription.md` §11.
 
+## Releases
+
+`.github/workflows/android.yml` runs unit tests and lint on every pull request and push that touches `android/`. A push to `main` then builds a signed release APK and publishes it, with its SHA-256, as a GitHub pre-release tagged `android-v<versionName>-build.<run number>`. It can also be started by hand from the Actions tab.
+
+The run number becomes the `versionCode`, so renaming the workflow file would restart it and block updates. Bump `versionName` in `app/build.gradle.kts`.
+
+Signing reads three repository secrets; the release job stops with an error when they are missing:
+
+| Secret | Value |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | the PKCS12 keystore, base64 encoded |
+| `ANDROID_KEYSTORE_PASSWORD` | its password |
+| `ANDROID_KEY_ALIAS` | the key alias |
+
+Keep a backup of the keystore outside the repository. Android accepts an update only from the same key, so losing it forces every user to uninstall first. A phone that already runs a debug build has to uninstall it once, which also removes its pairing.
+
+To sign locally, set `WHALE_KEYSTORE_FILE`, `WHALE_KEYSTORE_PASSWORD` and `WHALE_KEY_ALIAS` and run `./gradlew assembleRelease`. Without them the release APK stays unsigned.
+
 ## Verification boundary
 
 This source snapshot does not include Android build or physical-device acceptance evidence. Run the Gradle gates and test compact/wide UI, pairing, reconnect, notifications, FCM and Play with your own SDK/devices before release. Never commit pairing tokens, service-account private keys or Firebase configuration.

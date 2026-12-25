@@ -2,6 +2,10 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 val fcmConfigured = file("google-services.json").exists()
 
+// CI passes the release key and build number through the environment; a local build has neither and stays unsigned.
+fun env(name: String): String? = providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+val releaseKeystore = env("WHALE_KEYSTORE_FILE")
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -20,11 +24,18 @@ android {
         applicationId = "dev.dsh.whale"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
+        versionCode = env("WHALE_VERSION_CODE")?.toInt() ?: 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "FCM_CONFIGURED", fcmConfigured.toString())
         vectorDrawables.useSupportLibrary = true
+    }
+
+    if (releaseKeystore != null) signingConfigs.create("release") {
+        storeFile = file(releaseKeystore)
+        storePassword = env("WHALE_KEYSTORE_PASSWORD")
+        keyAlias = env("WHALE_KEY_ALIAS")
+        keyPassword = env("WHALE_KEY_PASSWORD") ?: storePassword
     }
 
     buildTypes {
@@ -32,6 +43,7 @@ android {
             versionNameSuffix = "-debug"
         }
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

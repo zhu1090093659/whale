@@ -112,6 +112,8 @@ make android-build  # assemble the Debug APK
 
 `android/app/google-services.json` is intentionally ignored. When it is present, the optional Google Services plugin enables FCM resource generation; without it the app still compiles and remote push is reported as unconfigured. Play purchase verification and Pub/Sub notifications require the server settings in [`docs/account-and-subscription.md`](docs/account-and-subscription.md).
 
+Pushes to `main` that touch `android/` publish a signed APK under [Releases](https://github.com/zhu1090093659/whale/releases) as a pre-release; see [android/README.md](android/README.md#releases) for signing and versioning.
+
 ### Backend services (`Server/`)
 
 Go 1.23+ is required. No CGO or external web framework is used (`CGO_ENABLED=0` static builds).
