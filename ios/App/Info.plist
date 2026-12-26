@@ -75,6 +75,13 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Scan a pairing QR code on your computer, or take a photo to attach to a prompt.</string>
 
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_whale-remote._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Find and connect directly to your paired host on the local network.</string>
+
 	<!--
 	  Evidence collection: the protocol log must be reachable without a debugger,
 	  so the Documents directory is exposed to Files.

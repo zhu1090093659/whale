@@ -1,6 +1,7 @@
 package dev.dsh.whale.session
 
 import dev.dsh.whale.core.BridgeRequestFailure
+import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.core.array
 import dev.dsh.whale.core.bool
@@ -258,27 +259,136 @@ class SessionStoreActionsTest {
                 restarted.close()
             }
 
-            h.bridge.enqueueError(ProtocolV1.Method.SESSION_PROMPT, BridgeRequestFailure.Timeout("session.prompt"))
+            h.bridge.enqueueError(ProtocolV1.Method.SESSION_PROMPT, BridgeRequestFailure.NotConnected)
             h.goLive(true, emptySet())
             h.settle()
             assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
             assertEquals(2, h.store.state.value.outbox.size)
             assertNull(h.store.state.value.outbox[0].failure)
 
-            // Automatic pump kick on the same socket inside cooldown must not immediately retry the head.
+            // Automatic pump kick inside not_sent cooldown must not immediately retry the head.
             h.store.launchOutboxPump()
             h.settle()
             assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
             assertEquals(2, h.store.state.value.outbox.size)
 
-            // Explicit flushOutbox bypasses cooldown and reuses the original requestIds.
-            h.store.flushOutbox()
+            // Once not_sent backoff expires, queued prompts pump with the original requestIds.
+            h.clockMs += 2_001L
+            h.store.launchOutboxPump()
             h.settle()
             assertTrue(h.store.state.value.outbox.isEmpty())
             assertTrue(h.cache.loadPendingOutbox().isEmpty())
             val rids = h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).map { it.payload.string("requestId") }
             assertEquals(listOf(first.requestId, first.requestId, second.requestId), rids)
             assertFalse(h.store.state.value.transcript.any { it.delivery != null })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test fun outboxNotSentGateRejectionStaysQueuedAndSurvivesReconnect() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.store.open("s1")
+            h.settle()
+            assertTrue(h.store.send("retry me once transport accepts"))
+            h.bridge.enqueueError(ProtocolV1.Method.SESSION_PROMPT, BridgeRequestFailure.NotSent("session.prompt", "writer gate closed"))
+            h.goLive(true, emptySet())
+            h.settle()
+            assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+            assertEquals(1, h.store.state.value.outbox.size)
+            assertNull(h.store.state.value.outbox[0].failure)
+            assertTrue(h.store.state.value.transcript.any { it.text == "retry me once transport accepts" && it.delivery == TranscriptItem.Delivery.QUEUED })
+
+            h.bridge.linkFlow.value = LinkState.Retrying(1, 10L, "drop")
+            h.settle()
+            h.clockMs += 2_001L
+            h.goLive(true, emptySet())
+            h.store.launchOutboxPump()
+            h.settle()
+            assertTrue(h.store.state.value.outbox.isEmpty())
+            val calls = h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT)
+            assertEquals(2, calls.size)
+            assertEquals(1, calls.map { it.payload.string("requestId") }.distinct().size)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test fun outboxPostSendTimeoutDisconnectedAndIoFailureSettleUnknownAndNeverAutoResend() = runTest {
+        val failures = listOf(
+            BridgeRequestFailure.Timeout("session.prompt"),
+            BridgeRequestFailure.Disconnected("session.prompt"),
+            java.io.IOException("connection reset while writing"),
+        )
+        for (failure in failures) {
+            val h = StoreHarness(this)
+            try {
+                h.store.open("s1")
+                h.settle()
+                val text = "unknown outcome " + failure.javaClass.simpleName
+                assertTrue(h.store.send(text))
+                val entryId = h.store.state.value.outbox.single().id
+                h.bridge.enqueueError(ProtocolV1.Method.SESSION_PROMPT, failure)
+                h.goLive(true, emptySet())
+                h.settle()
+
+                assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+                val settled = h.store.state.value.outbox.single()
+                assertNotNull(settled.failure)
+                assertEquals(SessionStrings.QUEUED_MESSAGE_UNKNOWN, h.store.state.value.composerError)
+                assertEquals(entryId, settled.id)
+                assertEquals(1, h.cache.loadPendingOutbox().size)
+                assertNotNull(h.cache.loadPendingOutbox().single().failure)
+                assertTrue(h.store.state.value.transcript.any { it.text == text && it.delivery == TranscriptItem.Delivery.FAILED })
+
+                h.bridge.linkFlow.value = LinkState.Retrying(1, 10L, "dropped")
+                h.settle()
+                h.goLive(true, emptySet())
+                h.store.launchOutboxPump(bypassCooldown = true)
+                h.store.flushOutbox()
+                h.settle()
+                assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+                assertEquals(1, h.store.state.value.outbox.size)
+
+                // Only an explicit per-entry user retry may resend after an unknown outcome.
+                h.store.retryOutboxEntry(entryId)
+                h.settle()
+                assertTrue(h.store.state.value.outbox.isEmpty())
+                assertEquals(2, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+            } finally {
+                h.close()
+            }
+        }
+    }
+
+    @Test fun outboxPromptCancelledAfterDispatchSettlesUnknownAndNeverAutoResends() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.store.open("s1")
+            h.settle()
+            assertTrue(h.store.send("cancel during prompt"))
+            val entryId = h.store.state.value.outbox.single().id
+            h.bridge.beforeRespond = { method, _ ->
+                if (method == ProtocolV1.Method.SESSION_PROMPT) {
+                    h.bridge.linkFlow.value = LinkState.Closed
+                    throw kotlinx.coroutines.CancellationException("link closed")
+                }
+            }
+            h.goLive(true, emptySet())
+            h.settle()
+
+            assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+            assertNotNull(h.store.state.value.outbox.singleOrNull()?.failure)
+            assertNotNull(h.cache.loadPendingOutbox().singleOrNull()?.failure)
+
+            h.bridge.beforeRespond = null
+            h.goLive(true, emptySet())
+            h.store.flushOutbox()
+            h.settle()
+            assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+            assertEquals(1, h.store.state.value.outbox.size)
+            assertEquals(entryId, h.store.state.value.outbox.single().id)
         } finally {
             h.close()
         }

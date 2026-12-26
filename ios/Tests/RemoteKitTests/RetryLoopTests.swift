@@ -34,7 +34,7 @@ import Testing
     return await condition()
   }
   private func closedPort(_ port: Int) -> URL { URL(string: "ws://127.0.0.1:\(port)")! }
-  @Test("both addresses failing sends the third dial back to the relay") func theLoopAlternatesAddresses() async {
+  @Test("both addresses failing tries direct LAN first and the relay last") func theLoopAlternatesAddresses() async {
     let client = BridgeClient(configuration: BridgeConfiguration(origin: closedPort(1), lanOrigin: closedPort(2), dialTimeout: .milliseconds(400)), log: EventLog(), policy: ReconnectPolicy(baseDelay: .milliseconds(1), maximumDelay: .milliseconds(1), jitterFraction: 0, maximumAttempts: 4))
     let tape = LoopTape()
     await tape.record(await client.signals())
@@ -43,7 +43,7 @@ import Testing
     let reachedFifthDial = await waitUntil { await tape.dialCount() >= 5 }
     #expect(reachedFifthDial)
     let roles = await tape.roles()
-    #expect(Array(roles.prefix(5)) == [.relay, .lan, .relay, .lan, .relay])
+    #expect(Array(roles.prefix(5)) == [.lan, .relay, .lan, .relay, .lan])
     await tape.stop()
   }
   @Test("a retry after the loop gave up dials again") func retryAfterGiveUpDials() async {

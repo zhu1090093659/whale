@@ -6,8 +6,11 @@ public struct PairingSnapshot: Sendable, Equatable {
   public let origin: URL
   public let deviceToken, deviceID: String
   public let savedAt: Date
-  public init(origin: URL, deviceToken: String, deviceID: String, savedAt: Date) {
+  public let hostPublicKey: String?
+  public let hostIdentity: String?
+  public init(origin: URL, deviceToken: String, deviceID: String, savedAt: Date, hostPublicKey: String? = nil, hostIdentity: String? = nil) {
     self.origin = origin; self.deviceToken = deviceToken; self.deviceID = deviceID; self.savedAt = savedAt
+    self.hostPublicKey = hostPublicKey; self.hostIdentity = hostIdentity
   }
 }
 
@@ -17,9 +20,17 @@ public struct PairingEntry: Sendable, Equatable {
   public let relayOrigin: URL?
   public let alias: String?
   public let savedAt: Date
-  public init(hostID: String, origin: URL, relayOrigin: URL? = nil, token: String, deviceID: String, alias: String? = nil, savedAt: Date) {
+  public let hostPublicKey: String?
+  public let hostIdentity: String?
+  public let securePinned: Bool
+  public init(
+    hostID: String, origin: URL, relayOrigin: URL? = nil, token: String, deviceID: String,
+    alias: String? = nil, savedAt: Date, hostPublicKey: String? = nil, hostIdentity: String? = nil,
+    securePinned: Bool = false
+  ) {
     self.hostID = hostID; self.origin = origin; self.relayOrigin = relayOrigin; self.token = token
     self.deviceID = deviceID; self.alias = alias; self.savedAt = savedAt
+    self.hostPublicKey = hostPublicKey; self.hostIdentity = hostIdentity; self.securePinned = securePinned
   }
 }
 
@@ -169,10 +180,10 @@ public actor PairingVault {
     try VaultCipher.seal(try JSONEncoder().encode(payload), key: try keyForSaving())
   }
 
-  public func save(origin: URL, token: String, deviceID: String) async throws {
+  public func save(origin: URL, token: String, deviceID: String, hostPublicKey: String? = nil, hostIdentity: String? = nil, securePinned: Bool = false) async throws {
     let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { throw PairingVaultError.malformedRecord("empty device token") }
-    let sealed = try sealPayload(VaultPayload(hostId: "", origin: origin.absoluteString, relayOrigin: nil, alias: nil, deviceToken: trimmed, deviceId: deviceID, savedAt: Int64(now().timeIntervalSince1970)))
+    let sealed = try sealPayload(VaultPayload(hostId: "", origin: origin.absoluteString, relayOrigin: nil, alias: nil, deviceToken: trimmed, deviceId: deviceID, savedAt: Int64(now().timeIntervalSince1970), hostPublicKey: hostPublicKey, hostIdentity: hostIdentity, securePinned: securePinned))
     try await transport.uploadVault(ciphertext: sealed.ciphertext.base64EncodedString(), nonce: sealed.nonce.base64EncodedString(), keyID: sealed.keyID)
   }
 
@@ -182,14 +193,14 @@ public actor PairingVault {
     guard let origin = URL(string: payload.origin) else { throw PairingVaultError.malformedRecord("origin is not a URL") }
     try credentials.saveDeviceToken(payload.deviceToken, deviceID: payload.deviceId)
     origins.storeOrigin(payload.origin)
-    return PairingSnapshot(origin: origin, deviceToken: payload.deviceToken, deviceID: payload.deviceId, savedAt: Date(timeIntervalSince1970: TimeInterval(payload.savedAt)))
+    return PairingSnapshot(origin: origin, deviceToken: payload.deviceToken, deviceID: payload.deviceId, savedAt: Date(timeIntervalSince1970: TimeInterval(payload.savedAt)), hostPublicKey: payload.hostPublicKey, hostIdentity: payload.hostIdentity)
   }
 
   public func save(_ entry: PairingEntry) async throws {
     let trimmed = entry.token.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { throw PairingVaultError.malformedRecord("empty device token") }
     guard Self.isServableHostID(entry.hostID) else { throw PairingVaultError.invalidHostID(entry.hostID) }
-    let sealed = try sealPayload(VaultPayload(hostId: entry.hostID, origin: entry.origin.absoluteString, relayOrigin: entry.relayOrigin?.absoluteString, alias: entry.alias, deviceToken: trimmed, deviceId: entry.deviceID, savedAt: Int64(entry.savedAt.timeIntervalSince1970)))
+    let sealed = try sealPayload(VaultPayload(hostId: entry.hostID, origin: entry.origin.absoluteString, relayOrigin: entry.relayOrigin?.absoluteString, alias: entry.alias, deviceToken: trimmed, deviceId: entry.deviceID, savedAt: Int64(entry.savedAt.timeIntervalSince1970), hostPublicKey: entry.hostPublicKey, hostIdentity: entry.hostIdentity, securePinned: entry.securePinned))
     try await transport.uploadVault(hostID: entry.hostID, ciphertext: sealed.ciphertext.base64EncodedString(), nonce: sealed.nonce.base64EncodedString(), keyID: sealed.keyID)
   }
 
@@ -254,7 +265,8 @@ public actor PairingVault {
     return PairingEntry(
       hostID: record.hostID, origin: origin, relayOrigin: p.relayOrigin.flatMap(URL.init(string:)),
       token: p.deviceToken, deviceID: p.deviceId, alias: p.alias.flatMap { $0.isEmpty ? nil : $0 },
-      savedAt: Date(timeIntervalSince1970: TimeInterval(p.savedAt)))
+      savedAt: Date(timeIntervalSince1970: TimeInterval(p.savedAt)),
+      hostPublicKey: p.hostPublicKey, hostIdentity: p.hostIdentity, securePinned: p.securePinned)
   }
 
   static func isServableHostID(_ hostID: String) -> Bool {
@@ -282,10 +294,16 @@ private struct VaultPayload: Codable {
   let hostId, origin, deviceToken, deviceId: String
   let relayOrigin, alias: String?
   let savedAt: Int64
-  private enum CodingKeys: String, CodingKey { case hostId, origin, relayOrigin, alias, deviceToken, deviceId, savedAt }
-  init(hostId: String, origin: String, relayOrigin: String?, alias: String?, deviceToken: String, deviceId: String, savedAt: Int64) {
+  let hostPublicKey, hostIdentity: String?
+  let securePinned: Bool
+  private enum CodingKeys: String, CodingKey { case hostId, origin, relayOrigin, alias, deviceToken, deviceId, savedAt, hostPublicKey, hostIdentity, securePinned }
+  init(
+    hostId: String, origin: String, relayOrigin: String?, alias: String?, deviceToken: String, deviceId: String, savedAt: Int64,
+    hostPublicKey: String? = nil, hostIdentity: String? = nil, securePinned: Bool = false
+  ) {
     self.hostId = hostId; self.origin = origin; self.relayOrigin = relayOrigin; self.alias = alias
     self.deviceToken = deviceToken; self.deviceId = deviceId; self.savedAt = savedAt
+    self.hostPublicKey = hostPublicKey; self.hostIdentity = hostIdentity; self.securePinned = securePinned
   }
   init(from decoder: any Decoder) throws {
     let box = try decoder.container(keyedBy: CodingKeys.self)
@@ -296,6 +314,22 @@ private struct VaultPayload: Codable {
     deviceToken = try box.decode(String.self, forKey: .deviceToken)
     deviceId = try box.decode(String.self, forKey: .deviceId)
     savedAt = try box.decode(Int64.self, forKey: .savedAt)
+    hostPublicKey = try box.decodeIfPresent(String.self, forKey: .hostPublicKey)
+    hostIdentity = try box.decodeIfPresent(String.self, forKey: .hostIdentity)
+    securePinned = try box.decodeIfPresent(Bool.self, forKey: .securePinned) ?? false
+  }
+  func encode(to encoder: any Encoder) throws {
+    var box = encoder.container(keyedBy: CodingKeys.self)
+    try box.encode(hostId, forKey: .hostId)
+    try box.encode(origin, forKey: .origin)
+    try box.encodeIfPresent(relayOrigin, forKey: .relayOrigin)
+    try box.encodeIfPresent(alias, forKey: .alias)
+    try box.encode(deviceToken, forKey: .deviceToken)
+    try box.encode(deviceId, forKey: .deviceId)
+    try box.encode(savedAt, forKey: .savedAt)
+    try box.encodeIfPresent(hostPublicKey, forKey: .hostPublicKey)
+    try box.encodeIfPresent(hostIdentity, forKey: .hostIdentity)
+    if securePinned { try box.encode(true, forKey: .securePinned) }
   }
 }
 
