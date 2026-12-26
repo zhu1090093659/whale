@@ -276,14 +276,16 @@ struct RouteRacerTests {
   @Test("priority, healthScore and candidateId order launch preference and first ready LAN wins")
   func preferenceOrderAndSameTierWinner() {
     let lowHealth = RouteRaceTarget(
-      candidate: makeCandidate("lan-b", "ws://192.168.31.12:51000", tier: .lan), healthScore: 600
+      candidate: makeCandidate("lan-b", "ws://192.168.31.12:51000", tier: .lan),
+      priority: 1, healthScore: 600
     )
     let highHealth = RouteRaceTarget(
-      candidate: makeCandidate("lan-c", "ws://192.168.31.13:51000", tier: .lan), healthScore: 800
+      candidate: makeCandidate("lan-c", "ws://192.168.31.13:51000", tier: .lan),
+      priority: 1, healthScore: 800
     )
     let explicitPriority = RouteRaceTarget(
       candidate: makeCandidate("lan-a", "ws://192.168.31.11:51000", tier: .lan),
-      priority: 1, healthScore: 100
+      priority: 0, healthScore: 100
     )
     var racer = RouteRacer()
     let actions = racer.start(

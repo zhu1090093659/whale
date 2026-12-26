@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import RemoteKit
@@ -15,6 +16,7 @@ private final class FakeBridgeSocket: BridgeSocket, @unchecked Sendable {
   private var failure: Error?
   private var waiters: [CheckedContinuation<WSTask.Message, any Error>] = []
   private var sent: [String] = []
+  private var innerSent: [String] = []
   private var didCancel = false
   var onSend: ((FakeBridgeSocket, WSTask.Message) -> Void)?
   var onResume: ((FakeBridgeSocket) -> Void)?
@@ -34,7 +36,9 @@ private final class FakeBridgeSocket: BridgeSocket, @unchecked Sendable {
   }
   var wasCancelled: Bool { lock.lock(); defer { lock.unlock() }; return didCancel }
   var sentTexts: [String] { lock.lock(); defer { lock.unlock() }; return sent }
-  var sentMethods: [String] { sentTexts.compactMap { decodeJSON($0)["m"]?.stringValue } }
+  var plainSentTexts: [String] { lock.lock(); defer { lock.unlock() }; return innerSent.isEmpty ? sent : innerSent }
+  var sentMethods: [String] { plainSentTexts.compactMap { decodeJSON($0)["m"]?.stringValue } }
+  func recordInnerSent(_ text: String) { lock.lock(); innerSent.append(text); lock.unlock() }
 
   func resume() {
     lock.lock(); let hook = onResume; lock.unlock()
@@ -109,7 +113,19 @@ private final class FakeSocketHub: @unchecked Sendable {
   private var lanMode: FakeLANMode = .ok
   private var manualHellos: [ManualHello] = []
   private var heldMethods: Set<String> = []
+  private struct RelayAeadState {
+    let c2sKey: Data
+    let s2cKey: Data
+    let transcript: Data
+    var sendCounter: UInt64 = 0
+  }
   private var heldList: [Held] = []
+  private var aeadStates: [Int: RelayAeadState] = [:]
+  var relaySecrets: [String] = [
+    BridgeAeadSession.tokenHash("tok"),
+    BridgeAeadSession.tokenHash("device-token-123"),
+    "boot-tok",
+  ]
   var relayAuth = "paired"
   var relayExtraCapabilities: [String] = []
   var relayAnnouncementOrigin: URL?
@@ -154,6 +170,97 @@ private final class FakeSocketHub: @unchecked Sendable {
 
   private func handleSend(socket: FakeBridgeSocket, tag: String, text: String) {
     let body = decodeJSON(text)
+    if tag == "relay", let kind = body["t"]?.stringValue {
+      if kind == "aead.hi" {
+        handleAeadHi(socket: socket, body: body)
+        return
+      }
+      if kind == "aead.confirm" {
+        return
+      }
+      if kind == "aead", let d = body["d"]?.stringValue, let inner = openC2SAead(socket: socket, encoded: d) {
+        socket.recordInnerSent(inner)
+        handleInnerSend(socket: socket, tag: tag, text: inner)
+        return
+      }
+    }
+    handleInnerSend(socket: socket, tag: tag, text: text)
+  }
+
+  private func handleAeadHi(socket: FakeBridgeSocket, body: JSONValue) {
+    guard let rid = body["rid"]?.stringValue,
+          let epkText = body["epk"]?.stringValue, let epkI = Base64URL.decode(epkText),
+          let nText = body["n"]?.stringValue, let nonceI = Base64URL.decode(nText)
+    else { return }
+    let secrets = lock.withLock { relaySecrets }
+    guard let secret = secrets.first(where: { BridgeAeadSession.routingId(secret: $0) == rid }) else {
+      socket.push(.string(try! Envelope.encode(.object(["t": .string("aead.refused"), "code": .string("pairing-required")]))))
+      return
+    }
+    let privR = P256.KeyAgreement.PrivateKey()
+    let pubR = privR.publicKey.x963Representation
+    let nonceR = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+    guard let shared = try? BridgeAeadSession.sharedSecret(privateKey: privR, peerPublicKeyX963: epkI) else { return }
+    let keys = BridgeAeadSession.deriveKeys(
+      sharedSecret: shared, secret: secret, initiatorPublicKey: epkI,
+      responderPublicKey: pubR, initiatorNonce: nonceI, responderNonce: nonceR)
+    lock.withLock {
+      aeadStates[socket.taskIdentifier] = RelayAeadState(
+        c2sKey: keys.c2sKey, s2cKey: keys.s2cKey, transcript: keys.transcript)
+    }
+    let accept = try! Envelope.encode(.object([
+      "t": .string("aead.accept"),
+      "v": .int(1),
+      "epk": .string(Base64URL.encode(pubR)),
+      "n": .string(Base64URL.encode(nonceR)),
+      "cr": .string(Base64URL.encode(keys.confirmResponder)),
+    ]))
+    socket.push(.string(accept))
+  }
+
+  private func openC2SAead(socket: FakeBridgeSocket, encoded: String) -> String? {
+    guard let state = lock.withLock({ aeadStates[socket.taskIdentifier] }),
+          let decoded = Base64URL.decode(encoded) else { return nil }
+    let raw = [UInt8](decoded)
+    guard raw.count >= 25, raw[0] == 1 else { return nil }
+    let counterBytes = Data(raw[1..<9])
+    let ciphertext = Data(raw[9..<(raw.count - 16)])
+    let tag = Data(raw[(raw.count - 16)..<raw.count])
+    var aad = Data("dsh-remote-bridge/aead/v1".utf8)
+    aad.append(state.transcript)
+    aad.append(1)
+    aad.append(counterBytes)
+    guard let nonce = try? AES.GCM.Nonce(data: Data([0, 0, 0, 0]) + counterBytes),
+          let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag),
+          let plain = try? AES.GCM.open(box, using: SymmetricKey(data: state.c2sKey), authenticating: aad)
+    else { return nil }
+    return String(data: plain, encoding: .utf8)
+  }
+
+  func pushToSocket(_ socket: FakeBridgeSocket, text: String) {
+    let sealed: String? = lock.withLock {
+      guard var state = aeadStates[socket.taskIdentifier] else { return nil }
+      let counter = state.sendCounter
+      state.sendCounter &+= 1
+      aeadStates[socket.taskIdentifier] = state
+      let counterBytes = withUnsafeBytes(of: counter.bigEndian) { Data($0) }
+      var aad = Data("dsh-remote-bridge/aead/v1".utf8)
+      aad.append(state.transcript)
+      aad.append(2)
+      aad.append(counterBytes)
+      let nonce = try! AES.GCM.Nonce(data: Data([0, 0, 0, 0]) + counterBytes)
+      let box = try! AES.GCM.seal(Data(text.utf8), using: SymmetricKey(data: state.s2cKey), nonce: nonce, authenticating: aad)
+      var framed = Data([1])
+      framed.append(counterBytes)
+      framed.append(box.ciphertext)
+      framed.append(box.tag)
+      return try! Envelope.encode(.object(["t": .string("aead"), "d": .string(Base64URL.encode(framed))]))
+    }
+    socket.push(.string(sealed ?? text))
+  }
+
+  private func handleInnerSend(socket: FakeBridgeSocket, tag: String, text: String) {
+    let body = decodeJSON(text)
     guard let id = body["id"]?.intValue, let method = body["m"]?.stringValue else { return }
     record("send:\(tag):\(method)")
     if method == ProtocolV1.Method.hello {
@@ -164,21 +271,21 @@ private final class FakeSocketHub: @unchecked Sendable {
           lock.lock(); manualHellos.append(ManualHello(socket: socket, id: id)); lock.unlock()
         case .unpaired:
           record("hello-unpaired:lan")
-          socket.push(.string(Self.responseText(id: id, result: .object(["proto": .int(1), "auth": .string("unpaired")]))))
+          pushToSocket(socket, text: Self.responseText(id: id, result: .object(["proto": .int(1), "auth": .string("unpaired")])))
         case .ok:
           record("hello-ok:lan")
-          socket.push(.string(Self.lanHelloReply(id: id, proto: currentLANProto(), hostIdentity: lanHostIdentity)))
+          pushToSocket(socket, text: Self.lanHelloReply(id: id, proto: currentLANProto(), hostIdentity: lanHostIdentity))
         }
       } else {
         record("hello-ok:relay")
-        socket.push(.string(Self.relayHelloReply(id: id, auth: relayAuth, extraCapabilities: relayExtraCapabilities, relayOrigin: relayAnnouncementOrigin, hostIdentity: relayHostIdentity)))
+        pushToSocket(socket, text: Self.relayHelloReply(id: id, auth: relayAuth, extraCapabilities: relayExtraCapabilities, relayOrigin: relayAnnouncementOrigin, hostIdentity: relayHostIdentity))
       }
       return
     }
     if heldMethodsContains(method) {
       lock.lock(); heldList.append(Held(socket: socket, id: id, method: method)); lock.unlock()
     } else {
-      socket.push(.string(Self.responseText(id: id, result: .object(["ok": .bool(true)]))))
+      pushToSocket(socket, text: Self.responseText(id: id, result: .object(["ok": .bool(true)])))
     }
   }
 
@@ -189,14 +296,14 @@ private final class FakeSocketHub: @unchecked Sendable {
     lock.lock(); let batch = manualHellos; manualHellos.removeAll(); lock.unlock()
     for item in batch {
       record(paired ? "hello-ok:lan" : "hello-unpaired:lan")
-      item.socket.push(.string(Self.lanHelloReply(id: item.id, auth: paired ? "paired" : "unpaired", hostIdentity: lanHostIdentity)))
+      pushToSocket(item.socket, text: Self.lanHelloReply(id: item.id, auth: paired ? "paired" : "unpaired", hostIdentity: lanHostIdentity))
     }
   }
 
   func releaseHeld() {
     lock.lock(); let batch = heldList; heldList.removeAll(); lock.unlock()
     for item in batch {
-      item.socket.push(.string(Self.responseText(id: item.id, result: .object(["ok": .bool(true)]))))
+      pushToSocket(item.socket, text: Self.responseText(id: item.id, result: .object(["ok": .bool(true)])))
     }
   }
 
@@ -314,9 +421,11 @@ struct RouteUpgradePolicyTests {
     var policy = RouteUpgradePolicy()
     let now = Date(timeIntervalSince1970: 1000)
     #expect(policy.decision(for: context(), at: now) == .upgrade(target))
+    let notReadyContext = context(targetReady: false)
+    #expect(policy.decision(for: notReadyContext, at: now) == .hold(.targetNotReady))
+    #expect(policy.decision(for: notReadyContext, at: now, holdingProbeSlot: true) == .hold(.targetNotReady))
     let wanTarget = RouteCandidate(candidateId: "w", origin: URL(string: "wss://direct.example.com")!, tier: .wanTcp, role: .lan)
     let holds: [(RouteUpgradeContext, RouteUpgradeHoldReason)] = [
-      (context(targetReady: false), .targetNotReady),
       (context(target: RouteCandidate(candidateId: "r", origin: relayURL, tier: .relay, role: .relay)), .targetNotDirect),
       (context(target: RouteCandidate(candidateId: "q", origin: lanURL, tier: .wanUdp, role: .lan)), .targetNotDirect),
       (context(activeTier: .lan), .targetNotPreferred),
@@ -408,7 +517,7 @@ struct DirectUpgradeTests {
     let hubB = FakeSocketHub()
     hubB.setLANMode(.connectFail)
     let tape = SignalBox()
-    let clientB = makeClient(configuration: BridgeConfiguration(origin: relayURL, lanOrigin: lanURL), hub: hubB)
+    let clientB = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok", lanOrigin: lanURL), hub: hubB)
     await tape.start(clientB)
     await clientB.start()
     let liveB = await waitForCondition {
@@ -454,6 +563,7 @@ struct DirectUpgradeTests {
     hub.relayAnnouncementOrigin = secondRelayURL
     let relayTier = RelayTierPolicy(follows: { true }, grant: { "grant-value" })
     let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, dialTimeout: .seconds(2)), hub: hub, relayTier: relayTier)
+    await client.setPairingBootstrapToken("boot-tok")
     let tape = SignalBox()
     await tape.start(client)
     await client.start()
@@ -721,6 +831,7 @@ struct DirectUpgradeTests {
     do {
       let hub = FakeSocketHub()
       let client = makeClient(configuration: BridgeConfiguration(origin: relayURL), hub: hub)
+      await client.setPairingBootstrapToken("boot-tok")
       await client.start()
       let live = await waitForCondition { await client.state().isLive }
       #expect(live)
@@ -872,8 +983,8 @@ struct DirectUpgradeTests {
     #expect(await waitForCondition { await client.state().isLive })
 
     let relaySocket = try #require(hub.sockets(tag: "relay").first)
-    relaySocket.push(.string(#"{"t":"ev","seq":1,"m":"test.tick","p":{}}"#))
-    relaySocket.push(.string(#"{"t":"ev","seq":2,"m":"test.tick","p":{}}"#))
+    hub.pushToSocket(relaySocket, text: #"{"t":"ev","seq":1,"m":"test.tick","p":{}}"#)
+    hub.pushToSocket(relaySocket, text: #"{"t":"ev","seq":2,"m":"test.tick","p":{}}"#)
     #expect(await waitForCondition { tape.eventSeqs().count >= 2 })
 
     await client.setLANAddress(lanURL)
@@ -891,7 +1002,7 @@ struct DirectUpgradeTests {
         return body["t"]?.stringValue == "pong" && body["ts"]?.doubleValue == 4242
       }
     })
-    #expect(relaySocket.sentTexts.allSatisfy { decodeJSON($0)["t"]?.stringValue != "pong" })
+    #expect(relaySocket.plainSentTexts.allSatisfy { decodeJSON($0)["t"]?.stringValue != "pong" })
     #expect(relaySocket.wasCancelled)
 
     _ = try await client.request(ProtocolV1.Method.sessionList)

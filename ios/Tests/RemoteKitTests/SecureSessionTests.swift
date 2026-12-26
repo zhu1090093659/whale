@@ -335,8 +335,13 @@ struct SecureSessionVectorTests {
       #expect(sealed == hexData(vector.frameHex), "sealed frame mismatch for \(vector.name)")
       #expect(sender.nextSendCounter == counter + 1)
       #expect(try receiver.openText(sealed) == vector.jsonUtf8)
-      #expect(try receiver.open(sealed) == JSONValue.parse(vector.jsonUtf8))
       #expect(receiver.expectedRecvCounter == counter + 1)
+      let receiverJSON = try SecureRecordCodec(
+        role: receiverRole, sessionId: v.transcript.sessionId, keys: derivedKeys(v),
+        initialSendCounter: 1, initialRecvCounter: counter
+      )
+      #expect(try receiverJSON.open(sealed) == JSONValue.parse(vector.jsonUtf8))
+      #expect(receiverJSON.expectedRecvCounter == counter + 1)
       #expect(SecureSessionPrimitives.inspectActiveInbound(data: sealed).allowed)
       #expect(SecureSessionPrimitives.inspectActiveInbound(data: sealed).kind == .encryptedRecord)
     }
@@ -522,7 +527,7 @@ struct SecureSessionHandshakeTests {
     expectSecureError(.invalidDeviceId) { _ = try SecureSessionPrimitives.buildFlight1(deviceId: "", nonceC: Data(count: 32), clientEphPoint: hexData(v.publicKeys.clientEphPointHex)) }
     expectSecureError(.invalidDeviceId) { _ = try SecureSessionPrimitives.buildFlight1(deviceId: "bad device id", nonceC: Data(count: 32), clientEphPoint: hexData(v.publicKeys.clientEphPointHex)) }
     expectSecureError(.invalidDeviceId) { _ = try SecureSessionPrimitives.buildFlight1(deviceId: "bad\u{0}id", nonceC: Data(count: 32), clientEphPoint: hexData(v.publicKeys.clientEphPointHex)) }
-    expectSecureError(.invalidLength) { _ = try SecureSessionPrimitives.buildFlight3(clientSig: Data(count: 63), clientConfirm: Data(count: 32)) }
+    expectSecureError(.invalidSignature) { _ = try SecureSessionPrimitives.buildFlight3(clientSig: Data(count: 63), clientConfirm: Data(count: 32)) }
     expectSecureError(.invalidLength) { _ = try SecureSessionPrimitives.buildFlight3(clientSig: Data(repeating: 1, count: 64), clientConfirm: Data(count: 31)) }
     expectSecureError(.invalidSignature) { _ = try SecureSessionPrimitives.validateRawES256Signature(Data(count: 64)) }
     expectSecureError(.invalidSignature) { _ = try SecureSessionPrimitives.validateRawES256Signature(Data(repeating: 0xFF, count: 64)) }
