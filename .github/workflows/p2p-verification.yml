@@ -104,12 +104,50 @@ jobs:
   ios:
     needs: changes
     if: ${{ needs.changes.outputs.ios == 'true' }}
-    runs-on: macos-latest
+    # macos-latest resolves to macos-26-arm64, which frequently hits hosted arm64 capacity limits
+    # and gets cancelled after ~15m with zero steps run. Prefer Intel (same macOS 26 / Xcode 26.6
+    # toolchain) and keep macos-26 arm64 only as a fallback when no runner is acquired.
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    outputs:
+      started: ${{ steps.runner.outputs.started }}
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - id: runner
+        name: Record runner environment
+        working-directory: .
+        run: |
+          echo "started=true" >> "$GITHUB_OUTPUT"
+          uname -m
+          sw_vers
+          xcodebuild -version
+          xcrun swift --version
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Swift package tests on macOS host
+        run: xcrun swift test
+      - name: Build Whale.xcodeproj for generic iOS device without signing
+        run: xcodebuild -project Whale.xcodeproj -scheme Whale -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO build
+
+  ios-fallback:
+    needs: [changes, ios]
+    # Only retry on the arm64 pool when the primary job never acquired a runner and was cancelled
+    # by the platform (not when the workflow run was manually/concurrency cancelled or a step failed).
+    if: ${{ always() && !cancelled() && needs.changes.outputs.ios == 'true' && needs.ios.result == 'cancelled' && needs.ios.outputs.started != 'true' }}
+    runs-on: macos-26
     timeout-minutes: 20
     defaults:
       run:
         working-directory: ios
     steps:
+      - name: Record runner environment
+        working-directory: .
+        run: |
+          uname -m
+          sw_vers
+          xcodebuild -version
+          xcrun swift --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Swift package tests on macOS host
         run: xcrun swift test
@@ -216,7 +254,7 @@ jobs:
 
   verify:
     name: Verification gate
-    needs: [changes, structure, go, ios, formal, android, network-integration]
+    needs: [changes, structure, go, ios, ios-fallback, formal, android, network-integration]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -229,6 +267,8 @@ jobs:
           GO_RESULT: ${{ needs.go.result }}
           IOS_SELECTED: ${{ needs.changes.outputs.ios }}
           IOS_RESULT: ${{ needs.ios.result }}
+          IOS_STARTED: ${{ needs.ios.outputs.started }}
+          IOS_FALLBACK_RESULT: ${{ needs.ios-fallback.result }}
           FORMAL_SELECTED: ${{ needs.changes.outputs.formal }}
           FORMAL_RESULT: ${{ needs.formal.result }}
           ANDROID_SELECTED: ${{ needs.changes.outputs.android }}
@@ -259,7 +299,21 @@ jobs:
             fi
           }
           check_job go "$GO_SELECTED" "$GO_RESULT"
-          check_job ios "$IOS_SELECTED" "$IOS_RESULT"
+          if [ "$IOS_SELECTED" = "true" ]; then
+            if [ "$IOS_RESULT" = "success" ] && [ "$IOS_FALLBACK_RESULT" = "skipped" ]; then
+              :
+            elif [ "$IOS_RESULT" = "cancelled" ] && [ "$IOS_STARTED" != "true" ] && [ "$IOS_FALLBACK_RESULT" = "success" ]; then
+              :
+            else
+              echo "ios expected primary=success/fallback=skipped or primary=cancelled(not-started)/fallback=success (selected=true) but got primary=$IOS_RESULT started=${IOS_STARTED:-false} fallback=$IOS_FALLBACK_RESULT"
+              failed=1
+            fi
+          else
+            if [ "$IOS_RESULT" != "skipped" ] || [ "$IOS_FALLBACK_RESULT" != "skipped" ]; then
+              echo "ios expected primary=skipped/fallback=skipped (selected=false) but got primary=$IOS_RESULT fallback=$IOS_FALLBACK_RESULT"
+              failed=1
+            fi
+          fi
           check_job formal "$FORMAL_SELECTED" "$FORMAL_RESULT"
           check_job android "$ANDROID_SELECTED" "$ANDROID_RESULT"
           check_job network-integration "$NETWORK_SELECTED" "$NETWORK_RESULT"
