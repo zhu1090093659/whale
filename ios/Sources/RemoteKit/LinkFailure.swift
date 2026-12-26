@@ -88,6 +88,13 @@ extension LinkFailure {
     origin: URL?,
     socketError: (any Error)?
   ) -> LinkFailure {
+    if let aead = error as? BridgeAeadError {
+      return LinkFailure(
+        kind: .refused,
+        detail: "\(aead.refusalCode): \(aead.errorDescription ?? "AEAD failure")",
+        origin: origin,
+        httpStatus: httpStatus)
+    }
     if let request = error as? BridgeRequestFailure {
       if let refusal = request.bridgeFailure {
         let kind: Kind = isAuthorizationCode(refusal.code) ? .unauthorized : .refused
@@ -107,6 +114,13 @@ extension LinkFailure {
           httpStatus: httpStatus,
           origin: origin)
       case .disconnected(let method):
+        if let httpStatus, httpStatus != 101 {
+          return LinkFailure(
+            kind: kind(forHTTPStatus: httpStatus),
+            detail: "WebSocket upgrade failed with HTTP \(httpStatus) during \(method)",
+            origin: origin,
+            httpStatus: httpStatus)
+        }
         return naming(
           .unreachable,
           detail: "\(method) was cut off by a dropped connection",
@@ -137,12 +151,15 @@ extension LinkFailure {
           socketError: socketError,
           httpStatus: httpStatus,
           origin: origin)
+      case .aeadFailed(let detail):
+        return LinkFailure(kind: .refused, detail: detail, origin: origin, httpStatus: httpStatus)
       }
     }
     if let urlError = error as? URLError {
+      let statusPrefix = httpStatus.flatMap { $0 != 101 ? "HTTP \($0): " : nil } ?? ""
       return LinkFailure(
         kind: kind(forURLError: urlError, httpStatus: httpStatus),
-        detail: urlError.localizedDescription,
+        detail: statusPrefix + urlError.localizedDescription,
         origin: origin,
         httpStatus: httpStatus,
         cause: cause(forURLError: urlError))
@@ -167,6 +184,7 @@ extension LinkFailure {
       kind: fallback, detail: detail, origin: origin, httpStatus: httpStatus)
     guard let socketError else { return summary }
     let named = make(from: socketError, httpStatus: httpStatus, origin: origin, socketError: nil)
+    if socketError is BridgeAeadError || socketError is BridgeRequestFailure { return named }
     guard named.kind != .unknown else { return summary }
     return LinkFailure(
       kind: named.kind,

@@ -149,6 +149,7 @@
 		374FDB4867EF220C2BE96FD4 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		3AA4BBF23FA1B299F69720D9 /* Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = Localizable.strings; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		3C998494EDC41E462C7263CE /* WorkCardRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkCardRow.swift; sourceTree = "<group>"; };
+		3CEA32367CA5DAF84E04AC56 /* ios */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ios; path = .; sourceTree = SOURCE_ROOT; };
 		3D1CC706DB3B3785C412A79A /* TeamSignInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamSignInView.swift; sourceTree = "<group>"; };
 		3FB1222970EC3AD2C95B5430 /* WhaleWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WhaleWidgets.entitlements; sourceTree = "<group>"; };
 		400ABE5709149819F7A6C4C7 /* Whale.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Whale.entitlements; sourceTree = "<group>"; };
@@ -174,7 +175,6 @@
 		645BC2E2E4C27B53E736276B /* SessionEntity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionEntity.swift; sourceTree = "<group>"; };
 		646F5EDD60D46E8E0551E8A8 /* UsageCardSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageCardSheet.swift; sourceTree = "<group>"; };
 		6F116BE3AFCD38793C8A8033 /* DebugLaunchHooks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugLaunchHooks.swift; sourceTree = "<group>"; };
-		700D6DC2E15237D33FA7FF55 /* Remote */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Remote; path = .; sourceTree = SOURCE_ROOT; };
 		7010829B69612D1914398051 /* TeamRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamRows.swift; sourceTree = "<group>"; };
 		713A055EF8C2CBBB2E4C4AE9 /* WhaleOpenControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhaleOpenControl.swift; sourceTree = "<group>"; };
 		750D2CB66E54EFAA32AFBC8B /* TeamHubModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamHubModel.swift; sourceTree = "<group>"; };
@@ -362,7 +362,7 @@
 		76F340BE1AF59903F82C7A92 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
-				700D6DC2E15237D33FA7FF55 /* Remote */,
+				3CEA32367CA5DAF84E04AC56 /* ios */,
 			);
 			name = Packages;
 			sourceTree = "<group>";
@@ -719,7 +719,7 @@ SystemCapabilities = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Widgets/WhaleWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Widgets/Info.plist;
@@ -744,7 +744,7 @@ SystemCapabilities = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/WhaleShare.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -832,7 +832,7 @@ SystemCapabilities = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/WhaleShare.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -914,7 +914,7 @@ SystemCapabilities = {
 				CODE_SIGN_ENTITLEMENTS = App/Whale.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
@@ -938,7 +938,7 @@ SystemCapabilities = {
 				CODE_SIGN_ENTITLEMENTS = App/Whale.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
@@ -961,7 +961,7 @@ SystemCapabilities = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = Widgets/WhaleWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Widgets/Info.plist;

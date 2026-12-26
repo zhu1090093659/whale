@@ -104,6 +104,8 @@
 
 ## 4. 鉴权
 
+> **公网入口修订（2026-12-26）**：本节 `Bearer` 首选与 `?token=` 退路仅适用于回环与局域网直连；不可信公网入口的强制帧级 AEAD、`#token=` 配对码与错误透传见 [公网 AEAD 客户端决策记录](../.agents/notes/implemented/architecture/2026-12-26-public-relay-aead-client.md)（历史正文不改写）。
+
 - 设备令牌通过升级请求头 `Authorization: Bearer <deviceToken>` 携带，这是**首选**载体。
 - `?token=<deviceToken>` 是给无法设置握手头的客户端的退路。注意它会把设备令牌暴露给中继、Cloudflare 边缘和 origin 访问日志。
 - **不复刻浏览器 cookie。** 浏览器凭据绑定归一化 authority，经中继不可用；native 客户端有自己的令牌。

@@ -529,11 +529,15 @@ final class AppModel {
     let probe = SessionStore(
       client: client, log: log, secrets: secrets, credentialVault: handshake,
       cache: nil, launchCache: nil)
+    await client.setPairingBootstrapToken(BootstrapToken.parse(token)?.token)
     log.write("HOST", "pairing with \(address.absoluteString)"
       + (relay.map { ", relay \($0.absoluteString)" } ?? ", no relay named")
       + "; the handshake runs on a link of its own")
     probe.start()
-    defer { probe.stop() }
+    defer {
+      probe.stop()
+      Task { await client.setPairingBootstrapToken(nil) }
+    }
     guard await linkIsLive(probe, within: 25) else { throw HostPairingError.noLink(origin: address.absoluteString) }
     guard await probe.pair(bootstrapToken: token) else {
       throw HostPairingError.refused(probe.errorMessage ?? String(localized: "The host did not take this code."))

@@ -96,6 +96,11 @@ public actor BridgeClient {
   private var dialHTTPStatus: Int?
   private var dialRelayFailure: RelayFailure?
   private var socketFailure: (any Error)?
+  private var connectionFailure: BridgeRequestFailure?
+  private var pairingBootstrapToken: String?
+  private var aeadSession: BridgeAeadSession?
+  private var aeadFailure: (any Error)?
+  private var aeadConfirmSent = false
   private var declaredCapabilities: Set<String> = []
   private var basePair: OriginFailover
   private var adoptedAnnouncement: RelayAnnouncement?
@@ -156,6 +161,53 @@ public actor BridgeClient {
     watchdog?.cancel(); watchdog = nil; teardownSocket(); setState(.closed)
   }
   public func setToken(_ value: String?) { token = value }
+  public func setPairingBootstrapToken(_ value: String?) { pairingBootstrapToken = value }
+
+  // MARK: - Endpoint & AEAD secret policy (pure)
+  nonisolated static func isLocalOrLanHost(_ host: String) -> Bool {
+    var value = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if value.hasPrefix("[") && value.hasSuffix("]") { value = String(value.dropFirst().dropLast()) }
+    if value == "localhost" || value == "0.0.0.0" || value == "::1" || value.hasSuffix(".local") { return true }
+    for prefix in ["127.", "10.", "192.168.", "169.254."] where value.hasPrefix(prefix) { return true }
+    for octet in 16...31 where value.hasPrefix("172.\(octet).") { return true }
+    if value.contains(":") {
+      if value.hasPrefix("fc") || value.hasPrefix("fd") { return true }
+      for prefix in ["fe8", "fe9", "fea", "feb"] where value.hasPrefix(prefix) { return true }
+    }
+    return false
+  }
+  nonisolated static func isPublicAEADOrigin(_ origin: URL) -> Bool {
+    guard let host = origin.host(percentEncoded: false), !host.isEmpty else { return false }
+    return !isLocalOrLanHost(host)
+  }
+  nonisolated static func cleanSocketURL(origin: URL) -> URL {
+    var components = URLComponents(url: origin, resolvingAgainstBaseURL: false) ?? URLComponents()
+    components.percentEncodedPath = ProtocolV1.wsPath
+    components.query = nil; components.fragment = nil
+    components.user = nil; components.password = nil
+    return components.url ?? origin.appending(path: ProtocolV1.wsPath)
+  }
+  nonisolated static func makeDialRequest(origin: URL, token: String?, useAead: Bool, dialTimeout: Duration) throws -> URLRequest {
+    if useAead, origin.scheme?.lowercased() == "ws" {
+      throw BridgeClientError.aeadFailed("cleartext ws is only allowed for loopback, LAN or .local hosts")
+    }
+    var request = URLRequest(url: cleanSocketURL(origin: origin))
+    request.timeoutInterval = dialTimeout.seconds
+    if !useAead, let token, !token.isEmpty {
+      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    }
+    return request
+  }
+  nonisolated static func aeadSecret(pairingBootstrapToken: String?, deviceToken: String?) throws -> String {
+    if let raw = pairingBootstrapToken {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty { return trimmed }
+    }
+    if let token = deviceToken, !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return BridgeAeadSession.tokenHash(token)
+    }
+    throw BridgeAeadError.pairingRequired
+  }
   public func setLANAddress(_ url: URL?) {
     basePair = OriginFailover(relay: configuration.origin, lan: url)
     // RK-05: defer walk rebuild to rearmWalkIfNeeded() at epoch start.
@@ -215,7 +267,14 @@ public actor BridgeClient {
     }
     switch outcome {
     case .success(let answer): return answer
-    case .failure(let failure): throw failure
+    case .failure(let failure):
+      if let specific = connectionFailure {
+        switch failure {
+        case .disconnected, .notConnected, .timeout: throw specific
+        case .refused: break
+        }
+      }
+      throw failure
     }
   }
   public func sessionList(since: String?) async throws -> WireAnswer { try await requestMeasured(ProtocolV1.Method.sessionList, payload: SincePayload.make(since)) }
@@ -251,7 +310,7 @@ public actor BridgeClient {
   private func transmit(_ text: String, id: Int, method: String) async {
     guard let socket else { fail(id: id, with: .notConnected); return }
     do {
-      try await socket.send(.string(text))
+      try await sendInnerText(text, on: socket)
       // CE-18 (RK-04): abort if settled/failed while socket.send was suspended.
       guard pending[id] != nil else { return }
       sentFrames[id] = SentFrame(bytes: text.utf8.count, writtenAtNanos: MonotonicClock.now())
@@ -265,7 +324,7 @@ public actor BridgeClient {
     } catch {
       noteSocketFailure(error)
       log.write("WARN", "send failed for \(method): \(error.localizedDescription)")
-      fail(id: id, with: .disconnected(method: method))
+      fail(id: id, with: connectionFailure ?? .disconnected(method: method))
     }
   }
   private func fail(id: Int, with failure: BridgeRequestFailure) { settle(id: id, with: .failure(failure)) }
@@ -329,19 +388,37 @@ public actor BridgeClient {
   }
   private func runOneConnection(origin: URL, role: BridgeAddressRole) async throws {
     sequence.reset(); declaredCapabilities = []; settledWriteNanos = nil; socketFailure = nil
+    connectionFailure = nil; aeadFailure = nil; aeadSession = nil; aeadConfirmSent = false
+    let useAead = Self.isPublicAEADOrigin(origin)
+    let urlRequest = try Self.makeDialRequest(
+      origin: origin, token: token, useAead: useAead, dialTimeout: configuration.dialTimeout)
+    let secret = useAead
+      ? try Self.aeadSecret(pairingBootstrapToken: pairingBootstrapToken, deviceToken: token)
+      : nil
     setState(.connecting); emit(.dialling(origin: origin, role: role))
-    var urlRequest = URLRequest(url: origin.appending(path: ProtocolV1.wsPath))
-    urlRequest.timeoutInterval = configuration.dialTimeout.seconds
-    if let token, !token.isEmpty { urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
     let socket = session.webSocketTask(with: urlRequest)
     socket.maximumMessageSize = Self.transportMessageBytes
     self.socket = socket; lastReceivedAtNanos = MonotonicClock.now()
     let dialStartedAt = lastReceivedAtNanos
     transport?.noteDialStart(task: socket.taskIdentifier)
-    log.write("LINK", "dial \(origin.appending(path: ProtocolV1.wsPath).absoluteString) auth=\(token?.isEmpty == false ? "bearer" : "none") task=\(socket.taskIdentifier) role=\(role.rawValue)")
+    log.write("LINK", "dial \(urlRequest.url?.absoluteString ?? "") auth=\(useAead ? "aead" : (token?.isEmpty == false ? "bearer" : "none")) task=\(socket.taskIdentifier) role=\(role.rawValue)")
+    var aead: BridgeAeadSession?
+    var hiFrame: String?
+    if let secret {
+      let session = BridgeAeadSession(secret: secret)
+      aeadSession = session; aead = session
+      hiFrame = try session.start()
+    }
     socket.resume()
     let reader = Task { try await self.receiveLoop() }
     do {
+      if let aead, let hiFrame {
+        do { try await socket.send(.string(hiFrame)) }
+        catch { noteSocketFailure(error); throw error }
+        log.write("LINK", "aead hi sent role=\(role.rawValue) task=\(socket.taskIdentifier)")
+        try await waitForAeadReady(session: aead, socket: socket)
+        log.write("LINK", "aead ready role=\(role.rawValue) task=\(socket.taskIdentifier)")
+      }
       let reply = try await request(ProtocolV1.Method.hello, payload: ProtocolV1.helloPayload)
       let helloWrittenAt = settledWriteNanos ?? dialStartedAt
       let paired = reply.string("auth") == "paired"
@@ -421,17 +498,52 @@ public actor BridgeClient {
       catch {
         if !Task.isCancelled, !stopped {
           noteSocketFailure(error)
+          if aeadSession != nil, aeadFailure == nil { aeadFailure = error }
+          if connectionFailure == nil,
+             let specific = policyCloseFailure(code: socket.closeCode == .invalid ? nil : socket.closeCode.rawValue, reason: socket.closeReason.flatMap { String(data: $0, encoding: .utf8) }) {
+            connectionFailure = specific; socketFailure = specific; aeadFailure = aeadFailure ?? specific
+          }
           log.write("LINK", "socket died: \(Self.describe(error)) (since=\(String(format: "%.1f", MonotonicClock.seconds(since: lastReceivedAtNanos)))s)")
-          noteRelayClose(of: socket); failAllPending(reason: .disconnected(method: "connection"))
+          noteRelayClose(of: socket)
+          failAllPending(reason: connectionFailure ?? .disconnected(method: "connection"))
         }
-        throw error
+        throw aeadFailure ?? error
       }
+      guard self.socket === socket else { return }
       lastReceivedAtNanos = MonotonicClock.now()
       switch message {
       case .string(let text):
-        do { let frame = try Envelope.decode(text); dispatchFrame(frame, byteCount: text.utf8.count) { log.writeReceived(text, detail: $0) } }
-        catch { log.write("WARN", "undecodable frame: \(error.localizedDescription)") }
+        if let session = aeadSession {
+          let outcome: BridgeAeadWireOutcome
+          do { outcome = try session.handleWireText(text) }
+          catch {
+            let aeadError = (error as? BridgeAeadError) ?? BridgeAeadError.handshakeFailed(error.localizedDescription)
+            failAead(aeadError, on: socket)
+            throw aeadError
+          }
+          do {
+            for outbound in outcome.outboundControl { try await socket.send(.string(outbound)) }
+          } catch {
+            noteSocketFailure(error)
+            aeadFailure = aeadFailure ?? error
+            failAllPending(reason: connectionFailure ?? .disconnected(method: "connection"))
+            throw error
+          }
+          if outcome.becameReady, self.socket === socket { aeadConfirmSent = true }
+          for inner in outcome.innerTexts {
+            do { let frame = try Envelope.decode(inner); dispatchFrame(frame, byteCount: inner.utf8.count) { log.writeReceived(inner, detail: $0) } }
+            catch { log.write("WARN", "undecodable inner frame: \(error.localizedDescription)") }
+          }
+        } else {
+          do { let frame = try Envelope.decode(text); dispatchFrame(frame, byteCount: text.utf8.count) { log.writeReceived(text, detail: $0) } }
+          catch { log.write("WARN", "undecodable frame: \(error.localizedDescription)") }
+        }
       case .data(let compressed):
+        if aeadSession != nil {
+          let error = BridgeAeadError.frameInvalid("AEAD frame binary message is not allowed on a sealed connection")
+          failAead(error, on: socket)
+          throw error
+        }
         do { let d = try Envelope.decodeDeflated(compressed); dispatchFrame(d.frame, byteCount: d.utf8Data.count) { log.writeReceived(utf8Data: d.utf8Data, detail: $0) } }
         catch { log.write("WARN", "undecodable frame: \(error.localizedDescription)") }
       @unknown default: log.write("WARN", "undecodable frame: unsupported WebSocket message kind")
@@ -439,9 +551,57 @@ public actor BridgeClient {
     }
   }
   private func noteSocketFailure(_ error: any Error) { if socketFailure == nil { socketFailure = error } }
+  private func waitForAeadReady(session: BridgeAeadSession, socket: URLSessionWebSocketTask) async throws {
+    let startedAt = MonotonicClock.now()
+    while true {
+      if let aeadFailure { throw aeadFailure }
+      if session.ready, aeadConfirmSent, self.socket === socket { return }
+      if MonotonicClock.seconds(since: startedAt) >= 10 {
+        let error = BridgeAeadError.timedOut
+        aeadFailure = error
+        connectionFailure = error.requestFailure
+        socketFailure = error
+        socket.cancel(with: .policyViolation, reason: nil)
+        throw error
+      }
+      if stopped || Task.isCancelled || self.socket !== socket {
+        throw BridgeRequestFailure.disconnected(method: "aead handshake")
+      }
+      try? await Task.sleep(for: .milliseconds(25))
+    }
+  }
+  private func sendInnerText(_ text: String, on target: URLSessionWebSocketTask) async throws {
+    guard self.socket === target else { throw BridgeRequestFailure.disconnected(method: "send") }
+    if let aeadSession {
+      guard aeadSession.ready else { throw BridgeAeadError.handshakeFailed("inner send before AEAD ready") }
+      let sealed = try aeadSession.sealInner(text)
+      try await target.send(.string(sealed))
+      return
+    }
+    try await target.send(.string(text))
+  }
+  private func failAead(_ error: BridgeAeadError, on socket: URLSessionWebSocketTask) {
+    aeadFailure = error
+    connectionFailure = error.requestFailure
+    socketFailure = error
+    log.write("WARN", "AEAD failed: \(error.errorDescription ?? "error")")
+    failAllPending(reason: error.requestFailure)
+    socket.cancel(with: .policyViolation, reason: nil)
+  }
+  private func policyCloseFailure(code: Int?, reason: String?) -> BridgeRequestFailure? {
+    guard aeadSession != nil, let reason, !reason.isEmpty else { return nil }
+    let codeValue = code ?? (socket?.closeCode == .invalid ? nil : socket?.closeCode.rawValue)
+    guard codeValue == 1008 else { return nil }
+    let codeName = reason == "aead-required" || reason == "handshake-failed" ? reason : "handshake-failed"
+    return .refused(BridgeFailure(code: codeName, message: "WebSocket closed (code 1008): \(reason)"))
+  }
   func peerClosed(task: Int, close: WebSocketClose) {
     guard let socket, socket.taskIdentifier == task, !stopped else { return }
-    noteRelayClose(of: socket, close: close); failAllPending(reason: .disconnected(method: "connection"))
+    if connectionFailure == nil, let specific = policyCloseFailure(code: close.code, reason: close.reason) {
+      connectionFailure = specific; socketFailure = specific; aeadFailure = aeadFailure ?? specific
+    }
+    noteRelayClose(of: socket, close: close)
+    failAllPending(reason: connectionFailure ?? .disconnected(method: "connection"))
   }
   private func noteRelayClose(of socket: URLSessionWebSocketTask, close: WebSocketClose? = nil) {
     guard dialRelayFailure == nil else { return }
@@ -473,7 +633,7 @@ public actor BridgeClient {
   }
   private func answerPing(ts: Double) async {
     guard let socket, let text = try? Envelope.pong(ts: ts) else { return }
-    do { try await socket.send(.string(text)); log.writeSent(text, detail: "pong") }
+    do { try await sendInnerText(text, on: socket); log.writeSent(text, detail: "pong") }
     catch { log.write("WARN", "pong failed: \(error.localizedDescription)") }
   }
 
@@ -501,7 +661,8 @@ public actor BridgeClient {
     case .probe:
       guard let text = try? Envelope.ping(ts: Date().timeIntervalSince1970 * 1000) else { return }
       Task { [weak self] in
-        if (try? await socket.send(.string(text))) != nil { self?.log.writeSent(text, detail: "ping idle=\(Int(idle))s") }
+        guard let self else { return }
+        if (try? await self.sendInnerText(text, on: socket)) != nil { self.log.writeSent(text, detail: "ping idle=\(Int(idle))s") }
       }
     }
   }
@@ -510,7 +671,7 @@ public actor BridgeClient {
     stopForegroundProbe()
     let sentAt = Self.monotonicSeconds(MonotonicClock.now())
     guard let text = try? Envelope.ping(ts: Date().timeIntervalSince1970 * 1000) else { return }
-    guard (try? await socket.send(.string(text))) != nil else { return }
+    guard (try? await sendInnerText(text, on: socket)) != nil else { return }
     // CE-18 (RK-06): re-check socket identity and cancel any concurrent probe started during await.
     guard currentState.isLive, let currentSocket = self.socket, currentSocket === socket else { return }
     stopForegroundProbe(); log.writeSent(text, detail: "ping foreground")
@@ -532,8 +693,10 @@ public actor BridgeClient {
 
   // MARK: - Plumbing
   private func teardownSocket() {
-    stopForegroundProbe(); failAllPending(reason: .disconnected(method: "connection"))
+    stopForegroundProbe()
+    failAllPending(reason: connectionFailure ?? .disconnected(method: "connection"))
     if let socket { socket.cancel(with: .goingAway, reason: nil); self.socket = nil }
+    aeadSession = nil; aeadConfirmSent = false
   }
   private func setState(_ next: LinkState) {
     guard next != currentState else { return }
@@ -565,11 +728,12 @@ public actor BridgeClient {
 }
 
 public enum BridgeClientError: Error, Sendable, LocalizedError {
-  case disconnected, upgradeRejected(status: Int)
+  case disconnected, upgradeRejected(status: Int), aeadFailed(String)
   public var errorDescription: String? {
     switch self {
     case .disconnected: "the connection ended"
     case .upgradeRejected(let status): "the origin answered HTTP \(status) instead of a WebSocket upgrade"
+    case .aeadFailed(let detail): detail
     }
   }
 }
