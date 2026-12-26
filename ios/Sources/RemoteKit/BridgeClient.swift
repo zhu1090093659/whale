@@ -1215,7 +1215,10 @@ public actor BridgeClient {
   }
 
   private func startConnectivityServices() {
-    if networkMonitor == nil {
+    // Tests injecting a fake socketFactory must not subscribe to the host runner's live
+    // NWPathMonitor or Bonjour traffic, which otherwise cancels in-flight cold races and filters
+    // synthetic LAN fixtures out whenever the runner is on a different subnet.
+    if socketFactory == nil, networkMonitor == nil {
       let monitor = NetworkGenerationMonitor { [weak self] snapshot in
         Task { [weak self] in
           guard let self else { return }
@@ -1225,7 +1228,7 @@ public actor BridgeClient {
       networkMonitor = monitor
       monitor.start()
     }
-    if bonjourDiscovery == nil {
+    if socketFactory == nil, bonjourDiscovery == nil {
       let pinned = pinnedHostIdentityForRouting()
       let discovery = BonjourDiscovery(
         pinnedHostIdentity: pinned,

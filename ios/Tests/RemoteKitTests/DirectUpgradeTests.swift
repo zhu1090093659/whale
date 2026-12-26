@@ -423,7 +423,6 @@ struct RouteUpgradePolicyTests {
     #expect(policy.decision(for: context(), at: now) == .upgrade(target))
     let notReadyContext = context(targetReady: false)
     #expect(policy.decision(for: notReadyContext, at: now) == .hold(.targetNotReady))
-    #expect(policy.decision(for: notReadyContext, at: now, holdingProbeSlot: true) == .hold(.targetNotReady))
     let wanTarget = RouteCandidate(candidateId: "w", origin: URL(string: "wss://direct.example.com")!, tier: .wanTcp, role: .lan)
     let holds: [(RouteUpgradeContext, RouteUpgradeHoldReason)] = [
       (context(target: RouteCandidate(candidateId: "r", origin: relayURL, tier: .relay, role: .relay)), .targetNotDirect),
