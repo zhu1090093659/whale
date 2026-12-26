@@ -93,10 +93,19 @@ public struct BootstrapToken: Sendable, Equatable {
     if let url = URL(string: text), let scheme = url.scheme?.lowercased(),
        ["ws", "wss", "http", "https"].contains(scheme) {
       let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-      guard let token = components?.queryItems?.first(where: { $0.name == "token" })?.value, !token.isEmpty else {
-        return nil
+      if let token = components?.queryItems?.first(where: { $0.name == "token" && !($0.value ?? "").isEmpty })?.value {
+        return BootstrapToken(token: token, origin: origin(of: text))
       }
-      return BootstrapToken(token: token, origin: origin(of: text))
+      if let fragment = components?.percentEncodedFragment, !fragment.isEmpty {
+        for field in fragment.split(separator: "&", omittingEmptySubsequences: true) {
+          let pair = field.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+          guard pair.count == 2, pair[0] == "token" else { continue }
+          let rawValue = String(pair[1])
+          let value = rawValue.removingPercentEncoding ?? rawValue
+          if !value.isEmpty { return BootstrapToken(token: value, origin: origin(of: text)) }
+        }
+      }
+      return nil
     }
     guard !text.contains(where: \.isWhitespace) else { return nil }
     return BootstrapToken(token: text)
