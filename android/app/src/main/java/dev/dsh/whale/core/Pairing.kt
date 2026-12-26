@@ -52,14 +52,18 @@ fun BootstrapToken.Companion.parse(raw: String): BootstrapToken? {
     val uri = runCatching { URI.create(text) }.getOrNull()
     val scheme = uri?.scheme?.lowercase()
     if (scheme != null && scheme in setOf("ws", "wss", "http", "https")) {
-        val query = uri.rawQuery.orEmpty().split("&").mapNotNull {
+        fun parseParams(raw: String?): Map<String, String> = raw.orEmpty().split("&").mapNotNull {
             val pieces = it.split("=", limit = 2)
             if (pieces.size != 2) return@mapNotNull null
             val key = runCatching { URLDecoder.decode(pieces[0], "UTF-8") }.getOrNull()
             val value = runCatching { URLDecoder.decode(pieces[1], "UTF-8") }.getOrNull()
             if (key != null && value != null) key to value else null
         }.toMap()
-        val token = query["token"]?.takeIf { it.isNotEmpty() } ?: return null
+        val query = parseParams(uri.rawQuery)
+        val fragment = parseParams(uri.rawFragment)
+        val token = query["token"]?.takeIf { it.isNotEmpty() }
+            ?: fragment["token"]?.takeIf { it.isNotEmpty() }
+            ?: return null
         val origin = originOf(text)?.takeUnless { isLoopbackOrigin(it) }
         return BootstrapToken(token, origin)
     }

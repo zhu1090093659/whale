@@ -50,6 +50,7 @@ interface SessionBridge {
     fun start()
     fun stop()
     fun reconnectNow(reason: String)
+    fun setPairingBootstrapToken(token: String?) {}
 }
 
 class BridgeClientSessionBridge(private val client: BridgeClient) : SessionBridge {
@@ -62,6 +63,7 @@ class BridgeClientSessionBridge(private val client: BridgeClient) : SessionBridg
     override fun start() = client.start()
     override fun stop() = client.stop()
     override fun reconnectNow(reason: String) = client.reconnectNow(reason)
+    override fun setPairingBootstrapToken(token: String?) = client.setPairingBootstrapToken(token)
 }
 
 object SessionWireCapabilities {
@@ -77,7 +79,7 @@ fun isUnknownMethodFailure(error: Throwable): Boolean =
 fun isTransientOutboxFailure(error: Throwable): Boolean = when (error) {
     is CancellationException -> false
     is BridgeRequestFailure.Refused -> false
-    is BridgeRequestFailure.Timeout, is BridgeRequestFailure.Disconnected -> true
+    is BridgeRequestFailure.Timeout, is BridgeRequestFailure.Disconnected, is BridgeRequestFailure.Transport -> true
     BridgeRequestFailure.NotConnected -> true
     is IOException -> true
     else -> false

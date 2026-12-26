@@ -109,6 +109,7 @@ fun ConnectionScreen(
         scope.launch {
             try {
                 val parsed = BootstrapToken.parse(token) ?: throw IllegalArgumentException(invalidTokenMsg)
+                core.bridge.setPairingBootstrapToken(parsed.token)
                 parsed.origin?.let {
                     onSwitchOrigin(it)
                     origin = it
@@ -125,6 +126,7 @@ fun ConnectionScreen(
                     credential = core.credentials.load(core.origin)
                     onPaired(outcome, parsed.relayOrigin)
                     token = ""
+                    core.bridge.setPairingBootstrapToken(null)
                     core.bridge.reconnectNow("pairing completed")
                 } catch (cancel: CancellationException) {
                     if (previousCredential == null) core.credentials.clear() else core.credentials.save(previousCredential)
@@ -133,6 +135,7 @@ fun ConnectionScreen(
                 } catch (failure: Exception) {
                     if (previousCredential == null) core.credentials.clear() else core.credentials.save(previousCredential)
                     credential = previousCredential
+                    core.bridge.setPairingBootstrapToken(null)
                     core.bridge.reconnectNow("pairing follow-up rolled back")
                     core.log.write("VAULT", "pairing follow-up failed: ${failure.javaClass.simpleName}")
                     throw failure
@@ -141,6 +144,7 @@ fun ConnectionScreen(
                 if (failure is CancellationException) throw failure
                 error = failure.message ?: pairingFailedMsg
             } finally {
+                core.bridge.setPairingBootstrapToken(null)
                 busy = false
             }
         }
@@ -258,6 +262,7 @@ fun ConnectionScreen(
         Box(Modifier.fillMaxWidth().height(360.dp)) {
             QrScanner(onToken = { parsed ->
                 token = parsed.token
+                core.bridge.setPairingBootstrapToken(parsed.token)
                 parsed.origin?.let {
                     origin = it
                     runCatching { onSwitchOrigin(it) }.onSuccess {
