@@ -13,6 +13,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -37,7 +38,7 @@ class BridgeClientErrorTransparencyTest {
     }
 
     private fun lanOrigin(server: MockWebServer): String =
-        server.url("/ios/v1").toString().replace("http://", "ws://")
+        "ws://127.0.0.1:${server.port}/ios/v1"
 
     private fun httpClient(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
@@ -263,10 +264,11 @@ class BridgeClientErrorTransparencyTest {
             }),
         )
 
+        val log = EventLog()
         val client = BridgeClient(
-            originProvider = { server.url("/ios/v1").toString() },
+            originProvider = { lanOrigin(server) },
             tokenProvider = { "device-token-must-not-be-header" },
-            log = EventLog(),
+            log = log,
             scope = scope,
             httpClient = httpClient(),
             policy = ReconnectPolicy(baseDelayMillis = 200, maximumDelayMillis = 2_000),
@@ -274,11 +276,13 @@ class BridgeClientErrorTransparencyTest {
         client.isPublicAeadHostOverride = { true }
         client.setPairingBootstrapToken(secret)
         try {
-            withTimeout(8_000) {
+            val live = withTimeoutOrNull(8_000) {
                 client.start()
-                val live = client.link.first { it is LinkState.Live } as LinkState.Live
-                assertTrue("expected paired Live over deviceToken-hash-free bootstrap secret, serverError=${serverError.get()}", live.paired)
+                client.link.first { it is LinkState.Live } as? LinkState.Live
             }
+            val logs = log.records.value.takeLast(24).joinToString(" | ") { "${it.tag} ${it.message}" }
+            assertNotNull("AEAD handshake did not reach Live; link=${client.link.value} serverError=${serverError.get()} logs=$logs", live)
+            assertTrue("expected paired Live over deviceToken-hash-free bootstrap secret, serverError=${serverError.get()}", live!!.paired)
             assertTrue("client must answer inner ping with sealed pong", pongLatch.await(4, TimeUnit.SECONDS))
             assertNull("server side error: ${serverError.get()}", serverError.get())
             val req = server.takeRequest(2, TimeUnit.SECONDS)

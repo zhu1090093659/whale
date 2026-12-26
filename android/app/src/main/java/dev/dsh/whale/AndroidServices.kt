@@ -158,10 +158,9 @@ class AndroidServices(
         val current = hostStores
         current.session.adoptStoredCredential(CredentialStoreVault(core.credentials) { core.origin })
         current.session.start()
+        current.agents.start(core.scope, core.bridge.link)
         hostJobs += core.scope.launch {
             current.board.hydrateFromCache()
-            current.board.load()
-            current.board.loadOptions()
         }
         hostJobs += core.scope.launch { current.squads.refresh() }
         hostJobs += core.scope.launch {
@@ -177,6 +176,7 @@ class AndroidServices(
         hostJobs.clear()
         hostStores.session.stop()
         hostStores.board.stop()
+        hostStores.agents.stop()
         hostStores.squads.stop()
         core.origin = origin
         hostStores = createHostStores()

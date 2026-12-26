@@ -83,6 +83,8 @@ class BridgeClient(
     @Volatile private var active: SocketConnection? = null
     private var startJob: Job? = null
     @Volatile private var pairingBootstrapToken: String? = null
+    @Volatile private var appForeground: Boolean = true
+    @Volatile private var foregroundSinceNanos: Long = System.nanoTime()
     @Volatile internal var isPublicAeadHostOverride: ((String) -> Boolean)? = null
 
     private val _link = MutableStateFlow<LinkState>(LinkState.Idle)
@@ -96,6 +98,21 @@ class BridgeClient(
 
     fun setPairingBootstrapToken(token: String?) {
         pairingBootstrapToken = token
+    }
+
+    @Synchronized
+    fun appForegrounded() {
+        if (appForeground) return
+        appForeground = true
+        foregroundSinceNanos = System.nanoTime()
+        log.write("LINK", "app became visible; keeping the socket and checking liveness")
+    }
+
+    @Synchronized
+    fun appBackgrounded() {
+        if (!appForeground) return
+        appForeground = false
+        log.write("LINK", "app is no longer visible; keeping the socket without local idle expiry")
     }
 
     @Synchronized
@@ -413,8 +430,14 @@ class BridgeClient(
         connection.watchdog = scope.launch {
             while (active === connection && !connection.closed.isCompleted) {
                 delay(2.seconds)
-                val idle = (System.nanoTime() - lastReceivedAt.get()).nanoseconds
-                if (idle > 20.seconds) {
+                // Switching away from the app can freeze this coroutine and network delivery. Do not
+                // let that freeze look like a dead socket: stop local expiry while hidden, then give
+                // a fresh liveness probe a grace period after returning to the foreground.
+                if (!appForeground) continue
+                val now = System.nanoTime()
+                val idle = (now - lastReceivedAt.get()).nanoseconds
+                val sinceForeground = (now - foregroundSinceNanos).nanoseconds
+                if (idle > 20.seconds && sinceForeground >= 10.seconds) {
                     connection.socket.close(1001, "liveness timeout")
                     terminate(connection, IOException("liveness timeout"))
                     break

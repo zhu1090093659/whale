@@ -419,6 +419,48 @@ class BridgeAeadTest {
         }
     }
 
+    @Test fun sealedEnvelopeIsNotRejectedAtTheFormerWireLimit() {
+        val s = scenarios().first()
+        val secret = s.string("secret")!!
+        val pubI = AeadCrypto.base64UrlDecode(s.string("initiatorPublicKeyB64")!!)!!
+        val pubR = AeadCrypto.base64UrlDecode(s.string("responderPublicKeyB64")!!)!!
+        val shared = AeadCrypto.sharedSecret(
+            AeadCrypto.privateKeyFromBytes(hexBytes(s.string("initiatorPrivateKeyHex")!!.padStart(64, '0'))),
+            pubR,
+        )
+        val keys = AeadCrypto.deriveAeadKeys(
+            shared, secret, pubI, pubR,
+            hexBytes(s.string("initiatorNonceHex")!!), hexBytes(s.string("responderNonceHex")!!),
+        )
+        val inner = ArrayList<String>()
+        val fatal = ArrayList<BridgeAeadException>()
+        val session = BridgeAeadSession(
+            secret = secret,
+            sendText = { true },
+            onInnerText = { inner.add(it) },
+            onFatal = { fatal.add(it) },
+            keyPair = fixedKeyPair(s),
+            initiatorNonce = hexBytes(s.string("initiatorNonceHex")!!),
+        )
+        session.start()
+        session.handleWireText(s.obj("frames")!!.string("accept")!!)
+
+        // Match iOS: the AEAD transport itself does not reject a valid sealed frame merely
+        // because AES-GCM and base64url make it larger than the inner protocol-frame threshold.
+        val body = "x".repeat(8 * 1024 * 1024)
+        val sender = AeadSender(keys.s2cKey, AeadCrypto.DIRECTION_S2C, keys.transcript)
+        val d = AeadCrypto.base64UrlEncode(sender.sealText(body))
+        val wire = "{\"t\":\"aead\",\"d\":\"" + d + "\"}"
+        assertTrue(wire.toByteArray(Charsets.UTF_8).size > ProtocolV1.MAX_FRAME_BYTES)
+
+        session.handleWireText(wire)
+        assertEquals(1, inner.size)
+        assertEquals(body.length, inner[0].length)
+        assertTrue(fatal.isEmpty())
+        assertTrue(session.ready)
+        assertFalse(session.failed)
+    }
+
     @Test fun localAndPublicHostClassificationMatchesContract() {
         for (host in listOf("localhost", "0.0.0.0", "127.0.0.1", "127.8.9.10", "[::1]", "::1", "myhost.local", "10.1.2.3", "192.168.1.9", "172.16.0.1", "172.31.255.254", "169.254.1.2", "fd12::1", "fc00::2", "fe80::1")) {
             assertTrue("$host should be local/LAN", BridgeClient.isLocalHost(host))
