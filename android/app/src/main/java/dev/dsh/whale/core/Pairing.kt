@@ -86,7 +86,7 @@ fun BootstrapToken.Companion.parse(raw: String): BootstrapToken? {
                 candidates = structured + legacyMapped,
             ).orderedEligible
             val fallbackPreferred = usableDial ?: relay
-            val preferred = relay ?: ordered.firstOrNull()?.origin ?: fallbackPreferred
+            val preferred = ordered.firstOrNull { it.tier == 0 }?.origin ?: relay ?: fallbackPreferred
             val rawHostPublicKey = obj.string("hostPublicKey")
             val rawHostIdentity = obj.string("hostIdentity")
             val keyPair = try {
