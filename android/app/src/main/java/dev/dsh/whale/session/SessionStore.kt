@@ -637,9 +637,11 @@ class SessionStore(
                     toolImages = ToolImageBook.reset(s.toolImages),
                 )
             }
-            transcript.paintCachedTranscript(sessionId)
+            val paintedFromCache = transcript.paintCachedTranscript(sessionId)
             transcript.repaintOutboxRows(_state.value.outbox)
-            transcript.loadSnapshot(sessionId, "open")
+            // Cached rows are already readable: reconcile quietly in the background instead of
+            // replacing them with the full-screen history loading state.
+            transcript.loadSnapshot(sessionId, "open", quiet = paintedFromCache)
             launchOutboxPump()
             loadComposerControls()
             askTitle(sessionId)

@@ -7,8 +7,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.time.Duration.Companion.nanoseconds
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -54,6 +52,11 @@ class BridgeClient(
     private val httpClient: OkHttpClient = defaultHttpClient(),
     private val policy: ReconnectPolicy = ReconnectPolicy(),
     private val requestTimeoutMillis: Long = 15_000,
+    private val livenessTickMillis: Long = 2_000,
+    private val livenessProbeMillis: Long = 8_000,
+    private val livenessDropMillis: Long = 20_000,
+    private val foregroundProbeDeadlineMillis: Long = 3_000,
+    private val foregroundReconnectAwayMillis: Long = 10_000,
 ) {
     private inner class SocketConnection(val generation: Long, val useAead: Boolean) {
         lateinit var socket: WebSocket
@@ -84,7 +87,7 @@ class BridgeClient(
     private var startJob: Job? = null
     @Volatile private var pairingBootstrapToken: String? = null
     @Volatile private var appForeground: Boolean = true
-    @Volatile private var foregroundSinceNanos: Long = System.nanoTime()
+    @Volatile private var backgroundedAtNanos: Long? = null
     @Volatile internal var isPublicAeadHostOverride: ((String) -> Boolean)? = null
 
     private val _link = MutableStateFlow<LinkState>(LinkState.Idle)
@@ -100,19 +103,38 @@ class BridgeClient(
         pairingBootstrapToken = token
     }
 
-    @Synchronized
     fun appForegrounded() {
-        if (appForeground) return
-        appForeground = true
-        foregroundSinceNanos = System.nanoTime()
-        log.write("LINK", "app became visible; keeping the socket and checking liveness")
+        var awayMillis = 0L
+        var live = false
+        synchronized(this) {
+            if (appForeground) return
+            appForeground = true
+            val since = backgroundedAtNanos
+            backgroundedAtNanos = null
+            awayMillis = since?.let { ((System.nanoTime() - it).coerceAtLeast(0L)) / 1_000_000L } ?: Long.MAX_VALUE
+            live = _link.value is LinkState.Live
+        }
+        if (!live) {
+            log.write("LINK", "app became visible after ${awayMillis}ms away; connection is not live")
+            return
+        }
+        if (awayMillis >= foregroundReconnectAwayMillis) {
+            log.write("LINK", "app became visible after ${awayMillis}ms away; forcing a fresh socket")
+            reconnectNow("foreground")
+            return
+        }
+        val connection = active ?: return
+        log.write("LINK", "app became visible after ${awayMillis}ms away; probing the existing socket")
+        scope.launch { probeForeground(connection) }
     }
 
-    @Synchronized
     fun appBackgrounded() {
-        if (!appForeground) return
-        appForeground = false
-        log.write("LINK", "app is no longer visible; keeping the socket without local idle expiry")
+        synchronized(this) {
+            if (!appForeground) return
+            appForeground = false
+            backgroundedAtNanos = System.nanoTime()
+        }
+        log.write("LINK", "app is no longer visible; keeping the socket and its liveness probes")
     }
 
     @Synchronized
@@ -429,21 +451,38 @@ class BridgeClient(
         connection.watchdog?.cancel()
         connection.watchdog = scope.launch {
             while (active === connection && !connection.closed.isCompleted) {
-                delay(2.seconds)
-                // Switching away from the app can freeze this coroutine and network delivery. Do not
-                // let that freeze look like a dead socket: stop local expiry while hidden, then give
-                // a fresh liveness probe a grace period after returning to the foreground.
-                if (!appForeground) continue
-                val now = System.nanoTime()
-                val idle = (now - lastReceivedAt.get()).nanoseconds
-                val sinceForeground = (now - foregroundSinceNanos).nanoseconds
-                if (idle > 20.seconds && sinceForeground >= 10.seconds) {
+                delay(livenessTickMillis)
+                // The host expires idle sockets independently. Keep probing while this process is
+                // still running in the background; if Android freezes the process there is nothing
+                // to send, and the foreground path below detects that stale socket immediately.
+                val idleMillis = (System.nanoTime() - lastReceivedAt.get()).coerceAtLeast(0L) / 1_000_000L
+                if (idleMillis > livenessDropMillis) {
                     connection.socket.close(1001, "liveness timeout")
                     terminate(connection, IOException("liveness timeout"))
                     break
                 }
-                if (idle > 8.seconds) sendInnerFrame(connection, Envelope.ping(System.currentTimeMillis().toDouble()))
+                if (idleMillis > livenessProbeMillis) {
+                    sendInnerFrame(connection, Envelope.ping(System.currentTimeMillis().toDouble()))
+                }
             }
+        }
+    }
+
+    private suspend fun probeForeground(connection: SocketConnection) {
+        if (active !== connection || connection.closed.isCompleted) return
+        // Anchor before writing: a frame that arrives while ping is being sent also proves that this
+        // socket is alive, matching the watchdog's definition of liveness (not merely this pong).
+        val sentAt = System.nanoTime()
+        if (!sendInnerFrame(connection, Envelope.ping(System.currentTimeMillis().toDouble()))) {
+            log.write("LINK", "foreground probe could not be sent")
+            return
+        }
+        log.write("LINK", "foreground probe sent; waiting ${foregroundProbeDeadlineMillis}ms for any frame")
+        delay(foregroundProbeDeadlineMillis)
+        if (active !== connection || connection.closed.isCompleted) return
+        if (lastReceivedAt.get() <= sentAt) {
+            log.write("LINK", "foreground probe expired without any frame; dropping the stale socket")
+            terminate(connection, IOException("foreground liveness probe timed out"))
         }
     }
 

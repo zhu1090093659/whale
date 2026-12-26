@@ -1,0 +1,166 @@
+package dev.dsh.whale.core
+
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BridgeClientForegroundTest {
+    private fun httpClient(): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(0, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+
+    private fun startHost(server: MockWebServer, onHeartbeat: (WebSocket, JsonObject) -> Unit): AtomicReference<String?> {
+        val serverError = AtomicReference<String?>(null)
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                try {
+                    val frame = WireJson.parseToJsonElement(text) as JsonObject
+                    when (frame.string("t")) {
+                        "req" -> {
+                            if (frame.string("m") != "hello") throw AssertionError("unexpected request $text")
+                            val id = frame.long("id")
+                            webSocket.send("{\"t\":\"res\",\"id\":$id,\"ok\":true,\"r\":{\"auth\":\"paired\",\"proto\":1,\"minor\":22,\"capabilities\":[]}}")
+                        }
+                        "ping" -> onHeartbeat(webSocket, frame)
+                        "pong" -> Unit
+                        else -> throw AssertionError("unexpected frame $text")
+                    }
+                } catch (error: Throwable) {
+                    serverError.compareAndSet(null, error.message ?: error.javaClass.simpleName)
+                    webSocket.close(1011, "test-host-failure")
+                }
+            }
+        }))
+        return serverError
+    }
+
+    private fun client(
+        server: MockWebServer,
+        scope: CoroutineScope,
+        tickMillis: Long = 60_000,
+        probeMillis: Long = 60_000,
+        dropMillis: Long = 60_000,
+        foregroundDeadlineMillis: Long = 60_000,
+        foregroundAwayMillis: Long = 60_000,
+    ): BridgeClient = BridgeClient(
+        originProvider = { "ws://127.0.0.1:${server.port}/ios/v1" },
+        tokenProvider = { null },
+        log = EventLog(),
+        scope = scope,
+        httpClient = httpClient(),
+        policy = ReconnectPolicy(baseDelayMillis = 30_000, maximumDelayMillis = 30_000),
+        livenessTickMillis = tickMillis,
+        livenessProbeMillis = probeMillis,
+        livenessDropMillis = dropMillis,
+        foregroundProbeDeadlineMillis = foregroundDeadlineMillis,
+        foregroundReconnectAwayMillis = foregroundAwayMillis,
+    )
+
+    @Test fun backgroundKeepsSendingPingsSoTheHostDoesNotExpireAHealthySocket() = runBlocking {
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        val pings = AtomicInteger()
+        val serverError = startHost(server) { webSocket, frame ->
+            pings.incrementAndGet()
+            webSocket.send("{\"t\":\"pong\",\"ts\":${frame.long("ts")}}")
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val bridge = client(
+            server, scope,
+            tickMillis = 20,
+            probeMillis = 40,
+            dropMillis = 200,
+        )
+        try {
+            withTimeout(3_000) {
+                bridge.start()
+                bridge.link.first { it is LinkState.Live }
+            }
+            bridge.appBackgrounded()
+            pings.set(0)
+            withTimeout(1_000) {
+                while (pings.get() == 0) delay(10)
+            }
+            delay(120)
+            assertTrue("backgrounded client stopped probing", pings.get() > 0)
+            assertTrue("healthy background socket was dropped: ${bridge.link.value}", bridge.link.value is LinkState.Live)
+            assertNull("test host failed: ${serverError.get()}", serverError.get())
+        } finally {
+            bridge.stop()
+            scope.cancel()
+            runCatching { server.shutdown() }
+        }
+    }
+
+    @Test fun returningFromBriefBackgroundDropsASocketThatNeverAnswersTheProbe() = runBlocking {
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        startHost(server) { _, _ -> Unit }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val bridge = client(
+            server, scope,
+            foregroundDeadlineMillis = 80,
+        )
+        try {
+            withTimeout(3_000) {
+                bridge.start()
+                bridge.link.first { it is LinkState.Live }
+            }
+            bridge.appBackgrounded()
+            bridge.appForegrounded()
+            val afterProbe = withTimeoutOrNull(1_200) { bridge.link.first { it !is LinkState.Live } }
+            assertNotNull("stale Live socket survived the foreground probe", afterProbe)
+        } finally {
+            bridge.stop()
+            scope.cancel()
+            runCatching { server.shutdown() }
+        }
+    }
+
+    @Test fun returningAfterASuspensionForcesAFreshSocket() = runBlocking {
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        startHost(server) { _, _ -> Unit }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val bridge = client(server, scope, foregroundAwayMillis = 30)
+        try {
+            withTimeout(3_000) {
+                bridge.start()
+                bridge.link.first { it is LinkState.Live }
+            }
+            bridge.appBackgrounded()
+            delay(80)
+            bridge.appForegrounded()
+            val afterResume = withTimeoutOrNull(1_200) { bridge.link.first { it !is LinkState.Live } }
+            assertNotNull("long-backgrounded socket was reused instead of rebuilt", afterResume)
+        } finally {
+            bridge.stop()
+            scope.cancel()
+            runCatching { server.shutdown() }
+        }
+    }
+}

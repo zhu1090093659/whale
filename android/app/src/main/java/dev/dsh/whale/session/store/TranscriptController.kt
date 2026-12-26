@@ -88,6 +88,11 @@ internal class TranscriptController(
     private val threadJobs = HashMap<String, Job>()
     private val cacheChainLock = Any()
     private var lastCacheWrite: Job? = null
+    private val recentTranscriptLimit = 4
+    private val recentTranscripts = object : LinkedHashMap<String, CachedTranscript>(recentTranscriptLimit, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedTranscript>?): Boolean =
+            size > recentTranscriptLimit
+    }
 
     private val continuableBaselineLocked: HeldBaseline?
         get() {
@@ -156,6 +161,7 @@ internal class TranscriptController(
                     queuedBehindTurn = emptyList(),
                     turnRunning = false,
                     busy = false,
+                    aligning = false,
                     historyStatus = HistoryStatus.LOADING,
                     historyExplanation = null,
                     snapshotErrorCode = null,
@@ -189,6 +195,10 @@ internal class TranscriptController(
     fun closeSession(sessionId: String) {
         synchronized(lock) {
             if (readState().selectedSessionId != sessionId) return
+            // Keep the newest in-memory rows across a back-to-roster navigation, and make sure the
+            // disk copy includes tokens that were still waiting in the stream cadence buffer.
+            landStreamBufferLocked("close")
+            persistCacheLocked(sessionId, readState().lastAlignedSeq, heldBaseline?.marker, force = true)
             for ((_, job) in threadJobs) job.cancel()
             threadJobs.clear()
             streamJob?.cancel()
@@ -210,6 +220,7 @@ internal class TranscriptController(
                     queuedBehindTurn = emptyList(),
                     turnRunning = false,
                     busy = false,
+                    aligning = false,
                     historyStatus = HistoryStatus.LOADING,
                     historyExplanation = null,
                     snapshotErrorCode = null,
@@ -245,24 +256,34 @@ internal class TranscriptController(
 
     fun resetTitleReasked() { synchronized(lock) { titleReaskedAtTurnEnd = null } }
 
-    suspend fun paintCachedTranscript(sessionId: String) {
-        val store = cache ?: return
-        val cached = try { store.loadTranscript(sessionId) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-        if (cached == null || cached.items.isEmpty()) return
+    suspend fun paintCachedTranscript(sessionId: String): Boolean {
+        val cached = synchronized(lock) { recentTranscripts[sessionId] } ?: run {
+            val store = cache ?: return false
+            try { store.loadTranscript(sessionId) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        }
+        if (cached == null || cached.items.isEmpty()) return false
+        var painted = false
         synchronized(lock) {
-            if (readState().selectedSessionId != sessionId) return
-            paintedPrefix = cached.items
-            heldBaseline = HeldBaseline(cached.lastSeq, cached.marker)
-            turnCursor.rebase(cached.items.mapNotNull { it.turn }.maxOrNull())
+            if (readState().selectedSessionId != sessionId) return false
+            // A disk read may have raced with a newer snapshot write; never paint the stale copy
+            // over the already retained one.
+            val newest = recentTranscripts[sessionId] ?: cached
+            recentTranscripts[sessionId] = newest
+            paintedPrefix = newest.items
+            heldBaseline = HeldBaseline(newest.lastSeq, newest.marker)
+            turnCursor.rebase(newest.items.mapNotNull { it.turn }.maxOrNull())
             updateState { s ->
                 s.copy(
-                    transcript = cached.items,
-                    transcriptUsage = UsageTotals.foldedFrom(cached.items),
-                    lastAlignedSeq = cached.lastSeq,
+                    transcript = newest.items,
+                    transcriptUsage = UsageTotals.foldedFrom(newest.items),
+                    lastAlignedSeq = newest.lastSeq,
+                    historyStatus = HistoryStatus.READY,
                 )
             }
-            log.write("CACHE", "painted " + cached.items.size + " rows seq=" + cached.lastSeq)
+            painted = true
+            log.write("CACHE", "painted " + newest.items.size + " rows seq=" + newest.lastSeq)
         }
+        return painted
     }
 
     fun foldSessionDelta(seq: Long, payload: JsonObject) {
@@ -504,7 +525,7 @@ internal class TranscriptController(
         loadSnapshot(sessionId, reason)
     }
 
-    suspend fun loadSnapshot(sessionId: String, reason: String) {
+    suspend fun loadSnapshot(sessionId: String, reason: String, quiet: Boolean = false) {
         if (!isLinkLive()) return
         val startSocketEpoch = synchronized(lock) { socketEpoch }
         val myGen: Long
@@ -515,7 +536,7 @@ internal class TranscriptController(
             snapshotGenCounter += 1L
             myGen = snapshotGenCounter
             latestSnapshotGen = myGen
-            updateState { it.copy(aligning = true) }
+            if (!quiet) updateState { it.copy(aligning = true) }
         }
         var landed = false
         try {
@@ -1147,19 +1168,22 @@ internal class TranscriptController(
 
     // ---------- Serialized transcript cache persistence ----------
 
-    private fun persistCacheLocked(sessionId: String?, lastSeq: Long, marker: String?) {
-        val store = cache ?: return
+    private fun persistCacheLocked(sessionId: String?, lastSeq: Long, marker: String?, force: Boolean = false) {
         if (sessionId == null || sessionId != readState().selectedSessionId) return
         val rows = readState().transcript.filter { it.delivery == null }
         if (rows.isEmpty()) return
-        if (rows.size == lastCachedRowCount && lastSeq == lastCachedSeq) return
-        lastCachedRowCount = rows.size
-        lastCachedSeq = lastSeq
         val hostUpdated = readState().sessions.firstOrNull { it.id == sessionId }?.updatedAt ?: 0.0
         val cached = CachedTranscript(
             sessionID = sessionId, lastSeq = lastSeq, marker = marker,
             hostUpdatedAt = hostUpdated, savedAt = nowMillis().toDouble(), items = rows,
         )
+        // Reopening from the roster is an in-process navigation. Keep the parsed rows so it does
+        // not pay a Room read plus JSON decode before showing what the user just left.
+        recentTranscripts[sessionId] = cached
+        if (!force && rows.size == lastCachedRowCount && lastSeq == lastCachedSeq) return
+        lastCachedRowCount = rows.size
+        lastCachedSeq = lastSeq
+        val store = cache ?: return
         enqueueCacheWrite { store.saveTranscript(cached) }
     }
 
