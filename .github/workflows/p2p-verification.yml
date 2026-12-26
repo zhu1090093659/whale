@@ -108,7 +108,7 @@ jobs:
     # and gets cancelled after ~15m with zero steps run. Prefer Intel (same macOS 26 / Xcode 26.6
     # toolchain) and keep macos-26 arm64 only as a fallback when no runner is acquired.
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    timeout-minutes: 35
     outputs:
       started: ${{ steps.runner.outputs.started }}
     defaults:
@@ -136,7 +136,7 @@ jobs:
     # by the platform (not when the workflow run was manually/concurrency cancelled or a step failed).
     if: ${{ always() && !cancelled() && needs.changes.outputs.ios == 'true' && needs.ios.result == 'cancelled' && needs.ios.outputs.started != 'true' }}
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: ios
