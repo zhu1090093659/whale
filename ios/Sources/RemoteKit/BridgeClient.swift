@@ -1323,6 +1323,12 @@ public actor BridgeClient {
     return snapshot.supportsLANContext(host: host, allowLoopback: true)
   }
 
+  private func isConfiguredLAN(_ candidate: RouteCandidate) -> Bool {
+    guard let lan = pair.lan ?? configuration.lanOrigin,
+          let direct = RouteCandidate.legacyDirect(origin: lan) else { return false }
+    return candidate.canonicalOriginString == direct.canonicalOriginString
+  }
+
   private func makeRouteCandidatePool() -> [RouteCandidate] {
     let nowMs = currentTimeMs()
     let pinned = pinnedHostIdentityForRouting()
@@ -1384,6 +1390,9 @@ public actor BridgeClient {
       let rs = routeBook.healthScore(candidateId: rhs.candidateId, nowMonotonicMs: monotonicNowMs(), activeCandidateId: activeID, activeHeartbeatHealthy: currentState.isLive)
       if ls != rs { return ls > rs }
       if lhs.isLegacyHint != rhs.isLegacyHint { return lhs.isLegacyHint }
+      let lhsConfiguredLAN = isConfiguredLAN(lhs)
+      let rhsConfiguredLAN = isConfiguredLAN(rhs)
+      if lhsConfiguredLAN != rhsConfiguredLAN { return lhsConfiguredLAN }
       return lhs.candidateId < rhs.candidateId
     }
   }
@@ -1415,12 +1424,13 @@ public actor BridgeClient {
   private func makeRaceTargets(from pool: [RouteCandidate], activeCandidate: RouteCandidate?) -> [RouteRaceTarget] {
     let nowMono = monotonicNowMs(), nowWall = currentTimeMs()
     let activeID = activeCandidate?.candidateId
+    let configuredLANExists = pool.contains(where: { isConfiguredLAN($0) })
     return pool.map { candidate in
       let expiryMono: Int64? = candidate.expiresAt.map { max(0, nowMono + ($0 - nowWall)) }
       return RouteRaceTarget(
         candidate: candidate,
         priority: 0,
-        isPreferred: candidate.isLegacyHint,
+        isPreferred: candidate.isLegacyHint && (!configuredLANExists || isConfiguredLAN(candidate)),
         healthScore: routeBook.healthScore(
           candidateId: candidate.candidateId, nowMonotonicMs: nowMono,
           activeCandidateId: activeID, activeHeartbeatHealthy: currentState.isLive),
@@ -2367,6 +2377,7 @@ public actor BridgeClient {
     connectionGeneration &+= 1
     let generation = connectionGeneration
     clearSecureSessionState()
+    connectionFailure = nil; aeadFailure = nil; aeadSession = nil; aeadConfirmSent = false
     sequence.reset(); declaredCapabilities = probed.capabilities; settledWriteNanos = nil; socketFailure = nil
     dialHTTPStatus = nil; dialRelayFailure = nil; lastReceivedAtNanos = MonotonicClock.now()
     activeOrigin = target.origin; activeRole = target.role; activeWriterGeneration = newWriter
@@ -2398,7 +2409,9 @@ public actor BridgeClient {
     recordRouteSuccess(
       candidate: target, rttMs: rttMs,
       secureRequired: probed.secureCodec != nil, secureActive: probed.secureCodec != nil)
-    Task { await adoptRelayAnnouncement(from: probed.helloReply, paired: true) }
+    if target.role == .relay || Self.relayAnnouncement(in: probed.helloReply) != nil {
+      Task { await adoptRelayAnnouncement(from: probed.helloReply, paired: true) }
+    }
     offerRelayGrant(paired: true, hostServes: probed.capabilities)
     log.write("LINK", "\(isCold ? "route race cold" : "direct upgrade") committed \(target.origin.absoluteString) writer=\(oldWriter)->\(newWriter) secure=\(probed.secureCodec != nil) task=\(probed.socket.taskIdentifier)")
     return SupervisedSocket(reader: reader, generation: generation, role: target.role, origin: target.origin)

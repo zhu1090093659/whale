@@ -590,7 +590,7 @@ public struct RouteRacer: Sendable, Equatable {
       )))
     }
 
-    if activeCandidate == nil, inFlight.isEmpty, readyPool.isEmpty, !hasAnyUnattemptedTarget() {
+    if inFlight.isEmpty, readyPool.isEmpty, !hasAnyUnattemptedTarget() {
       roundActive = false
       actions.append(.raceHalted(.allCandidatesExhausted))
     }

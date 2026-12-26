@@ -763,7 +763,7 @@ struct DirectUpgradeTests {
   func writeGateEnforcesPreAuthWhitelist() async throws {
     let hubA = FakeSocketHub()
     hubA.setLANMode(.manual)
-    let clientA = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok", lanOrigin: lanURL), hub: hubA)
+    let clientA = makeClient(configuration: BridgeConfiguration(origin: relayURL, lanOrigin: lanURL), hub: hubA)
     await clientA.start()
     defer { Task { await clientA.stop() } }
     #expect(await waitForCondition { hubA.sockets(tag: "lan").first?.sentMethods.contains(ProtocolV1.Method.hello) == true })
