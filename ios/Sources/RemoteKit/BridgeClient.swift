@@ -864,7 +864,10 @@ public actor BridgeClient {
 
   private func currentSecureMaterial(hostIdentityHint: String?) -> SecureContextSummary {
     let hostRecord = matchingHostRecord()
-    let recordDeviceID = hostRecord?.deviceID.flatMap { $0.isEmpty ? nil : $0 }
+    var recordDeviceID: String?
+    if let storedDeviceID = hostRecord?.deviceID, !storedDeviceID.isEmpty {
+      recordDeviceID = storedDeviceID
+    }
     var discoveredDeviceID: String?
     if secureOptions.autoDiscoverPairing {
       let vault = HostCredentialVault(hostID: hostRecord?.id, secrets: SecretStore(service: SecretStore.appService))
@@ -876,8 +879,13 @@ public actor BridgeClient {
     let lookupIdentity = explicitIdentity ?? hostRecord?.hostIdentity
     let storePin = defaultTrustStore.load(deviceID: deviceID, hostIdentity: lookupIdentity)
       ?? defaultTrustStore.load(deviceID: deviceID, hostIdentity: nil)
-    let recordPin = hostRecord?.hostPublicKey.flatMap {
-      HostTrustPin(hostPublicKey: $0, hostIdentity: hostRecord?.hostIdentity, deviceID: deviceID, securePinned: hostRecord?.securePinned ?? false)
+    let recordPin: HostTrustPin?
+    if let hostRecord, let publicKey = hostRecord.hostPublicKey {
+      recordPin = HostTrustPin(
+        hostPublicKey: publicKey, hostIdentity: hostRecord.hostIdentity,
+        deviceID: deviceID, securePinned: hostRecord.securePinned ?? false)
+    } else {
+      recordPin = nil
     }
     let pin: HostTrustPin?
     if let explicitKey {
@@ -886,9 +894,14 @@ public actor BridgeClient {
       pin = recordPin ?? storePin
     }
     let pinnedIdentity = pin?.hostIdentity ?? lookupIdentity
-    let securePinned = secureOptions.securePinned || pin?.securePinned == true || storePin?.securePinned == true
-      || hostRecord?.securePinned == true
-      || (pinnedIdentity.flatMap { defaultTrustStore.load(deviceID: deviceID, hostIdentity: $0)?.securePinned } ?? false)
+    var securePinned = secureOptions.securePinned
+    if pin?.securePinned == true || storePin?.securePinned == true || hostRecord?.securePinned == true {
+      securePinned = true
+    }
+    if let pinnedIdentity,
+       defaultTrustStore.load(deviceID: deviceID, hostIdentity: pinnedIdentity)?.securePinned == true {
+      securePinned = true
+    }
     let signer: (any DeviceSigner)?
     if let injected = secureOptions.deviceSigner {
       signer = injected
