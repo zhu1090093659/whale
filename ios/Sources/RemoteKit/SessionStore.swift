@@ -2605,6 +2605,7 @@ public final class SessionStore {
       return false
     }
     do {
+      await client.setPairingBootstrapToken(parsed.token)
       let signer = try DeviceIdentity.loadOrCreate(store: secrets, log: log)
       signerKind = signer.kind
       let outcome = try await PairingService.pair(
@@ -2618,11 +2619,14 @@ public final class SessionStore {
       }
       deviceID = outcome.deviceID
       await client.setToken(outcome.deviceToken)
+      await client.setPairingBootstrapToken(nil)
       await client.notePaired()
       paired = true; credential = .present; errorMessage = nil
+      await client.reconnectNow(reason: "paired")
       log.write("PAIR", "paired with \(signer.kind.rawValue)")
       return true
     } catch {
+      await client.setPairingBootstrapToken(nil)
       report(error, action: ProtocolV1.Method.pairFinish)
       return false
     }
