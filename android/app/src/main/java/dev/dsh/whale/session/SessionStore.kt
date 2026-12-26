@@ -1862,6 +1862,7 @@ class SessionStore(
             return false
         }
         return try {
+            bridge.setPairingBootstrapToken(parsed.token)
             val begin = wire.pairBegin(parsed.token)
             val nonce = begin.string("nonce")?.takeIf { it.isNotEmpty() }
                 ?: throw EnvelopeException.Malformed("pair.begin answered without a nonce")
@@ -1895,6 +1896,7 @@ class SessionStore(
             }
             log.write("PAIR", "pair.finish ok deviceId=" + deviceId + " signer=" + signer.kindName)
             // BridgeClient reads tokenProvider on next socket upgrade.
+            bridge.setPairingBootstrapToken(null)
             bridge.reconnectNow("paired")
             true
         } catch (ce: CancellationException) {
@@ -1902,6 +1904,8 @@ class SessionStore(
         } catch (e: Throwable) {
             reportFailure(e, ProtocolV1.Method.PAIR_FINISH)
             false
+        } finally {
+            bridge.setPairingBootstrapToken(null)
         }
     }
 

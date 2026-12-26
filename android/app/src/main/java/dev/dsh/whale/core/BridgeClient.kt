@@ -36,6 +36,7 @@ sealed class BridgeRequestFailure(message: String, cause: Throwable? = null) : E
     data class Refused(val failure: BridgeFailure) : BridgeRequestFailure(failure.message, failure)
     data class Timeout(val method: String) : BridgeRequestFailure("$method timed out")
     data class Disconnected(val method: String) : BridgeRequestFailure("$method was cut off by a dropped connection")
+    data class Transport(val detail: String, val transportCause: Throwable? = null) : BridgeRequestFailure(detail, transportCause)
     data object NotConnected : BridgeRequestFailure("the bridge is not connected")
 }
 
@@ -54,12 +55,16 @@ class BridgeClient(
     private val policy: ReconnectPolicy = ReconnectPolicy(),
     private val requestTimeoutMillis: Long = 15_000,
 ) {
-    private inner class SocketConnection(val generation: Long) {
+    private inner class SocketConnection(val generation: Long, val useAead: Boolean) {
         lateinit var socket: WebSocket
         @Volatile var open: Boolean = false
+        val opened = CompletableDeferred<Unit>()
         val closed = CompletableDeferred<Throwable?>()
+        val aeadReady = CompletableDeferred<Unit>()
         val sequence = SeqTracker()
         var watchdog: Job? = null
+        @Volatile var aeadSession: BridgeAeadSession? = null
+        @Volatile var terminalError: Throwable? = null
     }
     private inner class PendingRequest(
         val connection: SocketConnection,
@@ -77,6 +82,8 @@ class BridgeClient(
     private val skipBackoff = AtomicBoolean(false)
     @Volatile private var active: SocketConnection? = null
     private var startJob: Job? = null
+    @Volatile private var pairingBootstrapToken: String? = null
+    @Volatile internal var isPublicAeadHostOverride: ((String) -> Boolean)? = null
 
     private val _link = MutableStateFlow<LinkState>(LinkState.Idle)
     val link: StateFlow<LinkState> = _link
@@ -86,6 +93,10 @@ class BridgeClient(
     val hello: StateFlow<JsonObject?> = _hello
     val signals = mutableSignals.asSharedFlow()
     val isConnected: Boolean get() = active?.let { it.open && !it.closed.isCompleted } == true
+
+    fun setPairingBootstrapToken(token: String?) {
+        pairingBootstrapToken = token
+    }
 
     @Synchronized
     fun start() {
@@ -131,7 +142,7 @@ class BridgeClient(
         if (_link.value is LinkState.Retrying) reconnectRequests.trySend(Unit)
         else reconnectRequests.tryReceive().getOrNull()
         active?.let {
-            terminate(it, IOException("reconnect requested: $reason"))
+            terminate(it, BridgeRequestFailure.Transport("reconnect requested: $reason"))
             it.socket.cancel()
         }
     }
@@ -143,7 +154,8 @@ class BridgeClient(
     }
 
     suspend fun requestElement(method: String, payload: JsonObject = emptyPayload()): JsonElement {
-        val connection = active?.takeIf { !it.closed.isCompleted } ?: throw BridgeRequestFailure.NotConnected
+        val connection = active ?: throw BridgeRequestFailure.NotConnected
+        if (connection.closed.isCompleted) throw failureForPending(connection, method)
         val id = nextRequestId.getAndIncrement()
         if (id > 9_007_199_254_740_991) throw IllegalStateException("request id space exhausted")
         val answer = CompletableDeferred<JsonElement>()
@@ -151,7 +163,9 @@ class BridgeClient(
         pending[id] = waiter
         val frame = Envelope.request(id, method, payload)
         try {
-            if (connection.closed.isCompleted || !connection.socket.send(frame)) throw BridgeRequestFailure.Disconnected(method)
+            if (connection.closed.isCompleted || !sendInnerFrame(connection, frame)) {
+                throw failureForPending(connection, method)
+            }
             log.sent(frame)
             return try {
                 withTimeout(requestTimeoutMillis) { answer.await() }
@@ -191,7 +205,7 @@ class BridgeClient(
                     if (error is CancellationException) throw error
                     connection?.let(::cleanup)
                     if (!running.get()) break
-                    val reason = error.message ?: error.javaClass.simpleName
+                    val reason = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
                     log.write("WARN", "connection failed: $reason")
                     val forced = skipBackoff.getAndSet(false)
                     if (forced) {
@@ -217,67 +231,150 @@ class BridgeClient(
         }
     }
 
-    private fun openConnection(currentGeneration: Long): SocketConnection {
+    private fun resolveAeadSecret(): String {
+        pairingBootstrapToken?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        tokenProvider()?.takeIf { it.isNotBlank() }?.let { return AeadCrypto.sha256Hex(it) }
+        throw BridgeRequestFailure.Transport("pairing required: public relay needs a pairing token or paired device token")
+    }
+
+    private suspend fun openConnection(currentGeneration: Long): SocketConnection {
         val origin = normalizeOrigin(originProvider())
         val socketUri = URI.create(origin.removeSuffix("/") + ProtocolV1.WS_PATH)
-        val token = tokenProvider()?.takeIf { it.isNotBlank() }
+        val host = socketUri.host ?: throw IllegalArgumentException("dial URI has no host")
+        val useAead = isPublicAeadHostOverride?.invoke(host) ?: !isLocalHost(host)
+        val secret = if (useAead) resolveAeadSecret() else null
+        val token = if (useAead) null else tokenProvider()?.takeIf { it.isNotBlank() }
         val request = Request.Builder().url(socketUri.toString()).apply {
             if (token != null) header("Authorization", "Bearer $token")
         }.build()
-        val connection = SocketConnection(currentGeneration)
-        log.write("LINK", "dial $socketUri auth=${if (token == null) "none" else "bearer"}")
-        connection.socket = httpClient.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (connection.generation != generation.get() || connection.closed.isCompleted) return
-                connection.open = true
-                lastReceivedAt.set(System.nanoTime())
-            }
+        val connection = SocketConnection(currentGeneration, useAead)
+        log.write("LINK", "dial $socketUri auth=${if (useAead) "aead" else if (token == null) "none" else "bearer"}")
+        try {
+            connection.socket = httpClient.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (connection.generation != generation.get() || connection.closed.isCompleted) return
+                    connection.open = true
+                    lastReceivedAt.set(System.nanoTime())
+                    connection.opened.complete(Unit)
+                }
 
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                lastReceivedAt.set(System.nanoTime())
-                log.received(text)
-                try {
-                    handle(Envelope.decode(text), connection)
-                } catch (error: Exception) {
-                    log.write("WARN", error.message ?: "frame decode failed")
-                    if (error is EnvelopeException.DirectionViolation) {
-                        webSocket.close(1002, "direction violation")
-                        terminate(connection, error)
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    lastReceivedAt.set(System.nanoTime())
+                    if (connection.useAead) {
+                        val session = connection.aeadSession
+                        if (session == null) {
+                            if (!connection.closed.isCompleted) {
+                                handleAeadFatal(connection, BridgeAeadException("AEAD protocol error: text frame arrived before AEAD session started"))
+                            }
+                            return
+                        }
+                        session.handleWireText(text)
+                    } else {
+                        handleInnerText(text, connection)
                     }
                 }
-            }
 
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                lastReceivedAt.set(System.nanoTime())
-                val data = bytes.toByteArray()
-                try {
-                    val text = Envelope.inflate(data)
-                    log.received(text, data.size)
-                    handle(Envelope.decode(text), connection)
-                } catch (error: Exception) {
-                    log.write("WARN", error.message ?: "binary frame decode failed")
-                    if (error is EnvelopeException.DirectionViolation) {
-                        webSocket.close(1002, "direction violation")
-                        terminate(connection, error)
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    lastReceivedAt.set(System.nanoTime())
+                    if (connection.useAead) {
+                        handleAeadFatal(connection, BridgeAeadException("AEAD protocol error: binary WebSocket frame on a sealed text channel"))
+                        return
+                    }
+                    val data = bytes.toByteArray()
+                    try {
+                        val text = Envelope.inflate(data)
+                        log.received(text, data.size)
+                        handle(Envelope.decode(text), connection)
+                    } catch (error: Exception) {
+                        log.write("WARN", error.message ?: "binary frame decode failed")
+                        if (error is EnvelopeException.DirectionViolation) {
+                            webSocket.close(1002, "direction violation")
+                            terminate(connection, BridgeRequestFailure.Transport(error.message ?: "direction violation", error))
+                        }
                     }
                 }
-            }
 
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(code, reason)
-            }
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, reason)
+                }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                terminate(connection, IOException("socket closed ($code): $reason"))
-            }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    terminate(connection, BridgeRequestFailure.Transport("socket closed ($code): $reason"))
+                }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val status = response?.code?.let { " HTTP $it" }.orEmpty()
-                terminate(connection, IOException((t.message ?: "socket failed") + status, t))
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    val base = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                    val detail = response?.code?.let { "HTTP $it: $base" } ?: base
+                    terminate(connection, BridgeRequestFailure.Transport(detail, t))
+                }
+            })
+            active = connection
+            try {
+                withTimeout(OPEN_TIMEOUT_MILLIS) { connection.opened.await() }
+            } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                throw BridgeRequestFailure.Transport("WebSocket open timed out", error)
             }
-        })
-        active = connection
-        return connection
+            if (connection.closed.isCompleted) {
+                throw connection.terminalError ?: IOException("socket closed before ready")
+            }
+            if (useAead) {
+                val aeadSecret = secret ?: resolveAeadSecret()
+                val session = BridgeAeadSession(
+                    secret = aeadSecret,
+                    sendText = { wire -> connection.socket.send(wire) },
+                    onInnerText = { inner -> handleInnerText(inner, connection) },
+                    onReady = { connection.aeadReady.complete(Unit) },
+                    onFatal = { failure -> handleAeadFatal(connection, failure) },
+                )
+                connection.aeadSession = session
+                session.start()
+                try {
+                    withTimeout(AEAD_HANDSHAKE_TIMEOUT_MILLIS) { connection.aeadReady.await() }
+                } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    throw BridgeRequestFailure.Transport("AEAD handshake timed out", error)
+                }
+            } else {
+                connection.aeadReady.complete(Unit)
+            }
+            return connection
+        } catch (error: Throwable) {
+            if (error is CancellationException && error !is kotlinx.coroutines.TimeoutCancellationException) {
+                cleanup(connection)
+                throw error
+            }
+            val failure = connection.terminalError ?: error
+            terminate(connection, failure)
+            cleanup(connection)
+            throw failure
+        }
+    }
+
+    private fun sendInnerFrame(connection: SocketConnection, text: String): Boolean {
+        val session = connection.aeadSession
+        return if (session != null) session.sendInner(text) else connection.socket.send(text)
+    }
+
+    private fun handleInnerText(text: String, connection: SocketConnection) {
+        if (connection.generation != generation.get() || connection.closed.isCompleted) return
+        log.received(text)
+        try {
+            handle(Envelope.decode(text), connection)
+        } catch (error: Exception) {
+            log.write("WARN", error.message ?: "frame decode failed")
+            if (error is EnvelopeException.DirectionViolation) {
+                connection.socket.close(1002, "direction violation")
+                terminate(connection, BridgeRequestFailure.Transport(error.message ?: "direction violation", error))
+            }
+        }
+    }
+
+    private fun handleAeadFatal(connection: SocketConnection, failure: BridgeAeadException) {
+        val detail = failure.message?.takeIf { it.isNotBlank() } ?: "AEAD session failed"
+        log.write("WARN", detail)
+        runCatching { connection.socket.close(1008, "AEAD policy violation") }
+        terminate(connection, BridgeRequestFailure.Transport(detail, failure))
     }
 
     private fun handle(frame: ServerFrame, connection: SocketConnection) {
@@ -298,7 +395,7 @@ class BridgeClient(
                 }
                 is SeqTracker.Verdict.Duplicate -> log.write("LINK", "ignored duplicate seq=${verdict.received}")
             }
-            is ServerFrame.Ping -> connection.socket.send(Envelope.pong(frame.timestamp))
+            is ServerFrame.Ping -> sendInnerFrame(connection, Envelope.pong(frame.timestamp))
             is ServerFrame.Pong -> Unit
         }
     }
@@ -322,14 +419,28 @@ class BridgeClient(
                     terminate(connection, IOException("liveness timeout"))
                     break
                 }
-                if (idle > 8.seconds) connection.socket.send(Envelope.ping(System.currentTimeMillis().toDouble()))
+                if (idle > 8.seconds) sendInnerFrame(connection, Envelope.ping(System.currentTimeMillis().toDouble()))
             }
         }
     }
 
     private fun terminate(connection: SocketConnection, error: Throwable) {
-        connection.open = false
-        connection.closed.complete(error)
+        val first = synchronized(connection) {
+            if (connection.closed.isCompleted) {
+                false
+            } else {
+                connection.open = false
+                connection.terminalError = error
+                connection.closed.complete(error)
+                true
+            }
+        }
+        if (!first) return
+        connection.aeadSession?.close()
+        connection.opened.completeExceptionally(error)
+        connection.aeadReady.completeExceptionally(error)
+        connection.watchdog?.cancel()
+        runCatching { connection.socket.cancel() }
         failPending(connection)
     }
 
@@ -337,15 +448,29 @@ class BridgeClient(
         if (active === connection) active = null
         connection.watchdog?.cancel()
         runCatching { connection.socket.cancel() }
+        connection.aeadSession?.close()
         connection.open = false
         connection.closed.complete(IOException("connection cleaned up"))
         failPending(connection)
     }
 
+    private fun failureForPending(connection: SocketConnection, method: String): BridgeRequestFailure {
+        val recorded = connection.terminalError
+        return when {
+            recorded is BridgeRequestFailure -> recorded
+            recorded is IOException -> BridgeRequestFailure.Transport(recorded.message ?: "I/O error", recorded)
+            recorded != null && recorded !is CancellationException -> {
+                val detail = recorded.message?.takeIf { it.isNotBlank() } ?: recorded.javaClass.simpleName
+                BridgeRequestFailure.Transport(detail, recorded)
+            }
+            else -> BridgeRequestFailure.Disconnected(method)
+        }
+    }
+
     private fun failPending(connection: SocketConnection) {
         pending.entries.forEach { (id, waiter) ->
             if (waiter.connection === connection && pending.remove(id, waiter)) {
-                waiter.answer.completeExceptionally(BridgeRequestFailure.Disconnected(waiter.method))
+                waiter.answer.completeExceptionally(failureForPending(connection, waiter.method))
             }
         }
     }
@@ -358,9 +483,16 @@ class BridgeClient(
 
     companion object {
         private const val SIGNAL_BUFFER = 1024
-        private fun isLocalHost(host: String): Boolean {
+        private const val OPEN_TIMEOUT_MILLIS = 15_000L
+        private const val AEAD_HANDSHAKE_TIMEOUT_MILLIS = 10_000L
+        internal fun isLocalHost(host: String): Boolean {
             val value = host.removePrefix("[").removeSuffix("]").lowercase()
-            if (value == "localhost" || value == "::1" || value.endsWith(".local") || !value.contains('.')) return true
+            if (value == "localhost" || value == "::1" || value == "0.0.0.0" || value.endsWith(".local") || (!value.contains('.') && !value.contains(':'))) return true
+            if (value.contains(':')) {
+                return value.startsWith("fc") || value.startsWith("fd") ||
+                    value.startsWith("fe8") || value.startsWith("fe9") ||
+                    value.startsWith("fea") || value.startsWith("feb")
+            }
             val parts = value.split('.').mapNotNull { it.toIntOrNull() }
             if (parts.size != 4 || parts.any { it !in 0..255 }) return false
             return parts[0] == 127 || parts[0] == 10 || parts[0] == 169 && parts[1] == 254 ||
