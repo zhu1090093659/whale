@@ -1051,6 +1051,8 @@ struct InbandRenewalAndOrthogonalityTests {
       _ = try await client.request("session.list")
     } catch BridgeRequestFailure.notConnected {
       sawNotConnected = true
+    } catch {
+      Issue.record("expected notConnected, got \(error)")
     }
     #expect(sawNotConnected)
     await client.stop()

@@ -3,7 +3,7 @@ import Network
 import Testing
 @testable import RemoteKit
 
-private final class OneShotBox<T>: @unchecked Sendable {
+private final class OneShotBox<T: Sendable>: @unchecked Sendable {
   private let lock = NSLock()
   private var continuation: CheckedContinuation<T, any Error>?
 
