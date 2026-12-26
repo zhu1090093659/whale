@@ -71,20 +71,15 @@ private final class SBBridgeSocket: BridgeSocket, @unchecked Sendable {
   }
 
   func send(_ message: SWSMessage) async throws {
-    let hook: ((SBBridgeSocket, SWSMessage) -> Void)?
-    lock.lock()
-    if didCancel || failure != nil {
-      let err = failure ?? SBClosedError()
-      lock.unlock()
-      throw err
+    let hook: ((SBBridgeSocket, SWSMessage) -> Void)? = try lock.withLock {
+      if didCancel || failure != nil { throw failure ?? SBClosedError() }
+      switch message {
+      case .string(let text): texts.append(text)
+      case .data(let data): binaries.append(data)
+      @unknown default: break
+      }
+      return onSend
     }
-    switch message {
-    case .string(let text): texts.append(text)
-    case .data(let data): binaries.append(data)
-    @unknown default: break
-    }
-    hook = onSend
-    lock.unlock()
     hook?(self, message)
   }
 
@@ -216,7 +211,7 @@ private final class SBHostSim: @unchecked Sendable {
   private func handleFlight1(_ data: Data, socket: SBBridgeSocket, conn: SBConnState) {
     conn.bumpFlight1()
     if fault == .closeOnFlight1 {
-      socket.cancel(with: SWSCloseCode(rawValue: SecureSessionSpec.closePolicyViolation), reason: nil)
+      socket.cancel(with: (SWSCloseCode(rawValue: SecureSessionSpec.closePolicyViolation) ?? .policyViolation), reason: nil)
       return
     }
     do {
@@ -242,7 +237,7 @@ private final class SBHostSim: @unchecked Sendable {
       socket.push(.data(flight2))
     } catch {
       conn.recordError("flight1 failed")
-      socket.cancel(with: SWSCloseCode(rawValue: SecureSessionSpec.closePolicyViolation), reason: nil)
+      socket.cancel(with: (SWSCloseCode(rawValue: SecureSessionSpec.closePolicyViolation) ?? .policyViolation), reason: nil)
     }
   }
 
@@ -257,7 +252,7 @@ private final class SBHostSim: @unchecked Sendable {
       conn.activate(codec: codec)
     } catch {
       conn.recordError("flight3 failed")
-      socket.cancel(with: SWSCloseCode(rawValue: SecureSessionSpec.closePolicyViolation), reason: nil)
+      socket.cancel(with: (SWSCloseCode(rawValue: SecureSessionSpec.closePolicyViolation) ?? .policyViolation), reason: nil)
     }
   }
 
@@ -1051,7 +1046,13 @@ struct InbandRenewalAndOrthogonalityTests {
     #expect(!changed.activeSocketPairedAuth)
     #expect(!changed.socketPresent)
     #expect(changed.pendingWrites == 0)
-    await #expect(throws: BridgeRequestFailure.notConnected) { _ = try await client.request("session.list") }
+    var sawNotConnected = false
+    do {
+      _ = try await client.request("session.list")
+    } catch BridgeRequestFailure.notConnected {
+      sawNotConnected = true
+    }
+    #expect(sawNotConnected)
     await client.stop()
   }
 

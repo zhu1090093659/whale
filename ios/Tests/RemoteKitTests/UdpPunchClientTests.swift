@@ -64,14 +64,15 @@ private final class LoopbackUdpPunchServer: @unchecked Sendable {
   func start() async throws -> UInt16 {
     let params = NWParameters(dtls: nil, udp: NWProtocolUDP.Options())
     let listener = try NWListener(using: params, on: .any)
-    lock.lock()
-    if stopped {
-      lock.unlock()
+    let wasStopped: Bool = lock.withLock {
+      if stopped { return true }
+      self.listener = listener
+      return false
+    }
+    if wasStopped {
       listener.cancel()
       throw UdpPunchError.cancelled
     }
-    self.listener = listener
-    lock.unlock()
 
     return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UInt16, any Error>) in
       let once = OneShotBox(continuation)
@@ -479,7 +480,7 @@ struct UdpPunchClientTests {
     let recovered = try await client.bindingRequest(timeoutMs: 500)
     #expect(recovered.mappedAddress.ip.isLoopback)
 
-    server.setBindingError(code: 400, reason: "Bad Request")
+    server.setBindingError((code: 400, reason: "Bad Request"))
     let rejected = await throwsPunchError(.bindingRejected(code: 400, reason: "Bad Request")) {
       try await client.bindingRequest(timeoutMs: 500)
     }
