@@ -7,9 +7,26 @@ import kotlinx.serialization.json.put
 import dev.dsh.whale.security.Base64Url
 import dev.dsh.whale.security.DeviceIdentity
 import dev.dsh.whale.security.DeviceSignerKind
+import dev.dsh.whale.security.HostKeyPinValidator
 
-data class PairingOutcome(val deviceToken: String, val deviceId: String, val signerKind: DeviceSignerKind)
-data class BootstrapToken(val token: String, val origin: String? = null, val relayOrigin: String? = null) {
+data class PairingOutcome(
+    val deviceToken: String,
+    val deviceId: String,
+    val signerKind: DeviceSignerKind,
+    val hostPublicKey: String? = null,
+    val hostIdentity: String? = null,
+)
+data class BootstrapToken(
+    val token: String,
+    val origin: String? = null,
+    val relayOrigin: String? = null,
+    val candidates: List<RouteCandidate> = emptyList(),
+    val hostPublicKey: String? = null,
+    val hostIdentity: String? = null,
+) {
+    val directOrigins: List<String>
+        get() = candidates.filter { it.tier < 3 }.map { it.origin }
+
     companion object {}
 }
 
@@ -28,7 +45,19 @@ object PairingService {
         })
         val deviceToken = finished.string("deviceToken")?.takeIf { it.isNotEmpty() }
             ?: throw EnvelopeException.Malformed("pair.finish answered without a device token")
-        val outcome = PairingOutcome(deviceToken, finished.string("deviceId") ?: "unknown", signer.kind)
+        val outcome = PairingOutcome(
+            deviceToken,
+            finished.string("deviceId") ?: "unknown",
+            signer.kind,
+            parsed.hostPublicKey,
+            parsed.hostIdentity,
+        )
+        client.rememberPairingTrustAnchor(
+            deviceId = outcome.deviceId,
+            hostPublicKey = parsed.hostPublicKey,
+            hostIdentity = parsed.hostIdentity,
+            origin = parsed.origin,
+        )
         log.write("PAIR", "pair.finish ok deviceId=${outcome.deviceId} signer=${outcome.signerKind.wireName}")
         return outcome
     }
@@ -44,7 +73,28 @@ fun BootstrapToken.Companion.parse(raw: String): BootstrapToken? {
             val dial = obj.string("url")?.let(::originOf)
             val relay = obj.string("origin")?.let(::originOf)
             val usableDial = dial?.takeUnless { isLoopbackOrigin(it) }
-            return BootstrapToken(token, relay ?: usableDial, relay)
+            val structured = obj.array("candidates")?.mapNotNull { element ->
+                (element as? kotlinx.serialization.json.JsonObject)?.let(RouteCandidate::fromJson)
+            }.orEmpty()
+            val legacyMapped = listOfNotNull(
+                usableDial?.let(RouteCandidate::legacyAuto),
+                relay?.let(RouteCandidate::legacyRelay),
+            )
+            val ordered = RouteSelection.select(
+                nowMs = System.currentTimeMillis(),
+                localCapabilities = setOf(ProtocolV1.Capability.TRANSPORT_P2P),
+                candidates = structured + legacyMapped,
+            ).orderedEligible
+            val fallbackPreferred = usableDial ?: relay
+            val preferred = ordered.firstOrNull()?.origin ?: fallbackPreferred
+            val rawHostPublicKey = obj.string("hostPublicKey")
+            val rawHostIdentity = obj.string("hostIdentity")
+            val keyPair = try {
+                HostKeyPinValidator.validated(rawHostPublicKey, rawHostIdentity)
+            } catch (_: Exception) {
+                return null
+            }
+            return BootstrapToken(token, preferred, relay, ordered, keyPair.first, keyPair.second)
         }
     } catch (_: Exception) {
         // A hand-entered token or URL is not JSON.
@@ -65,7 +115,7 @@ fun BootstrapToken.Companion.parse(raw: String): BootstrapToken? {
             ?: fragment["token"]?.takeIf { it.isNotEmpty() }
             ?: return null
         val origin = originOf(text)?.takeUnless { isLoopbackOrigin(it) }
-        return BootstrapToken(token, origin)
+        return BootstrapToken(token, origin, candidates = listOfNotNull(origin?.let(RouteCandidate::legacyAuto)))
     }
     if (text.any(Char::isWhitespace)) return null
     return BootstrapToken(text)

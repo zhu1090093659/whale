@@ -209,7 +209,7 @@ final class IntentRuntime {
     let vault = host.map { HostCredentialVault(hostID: $0.id, secrets: secrets) }
       ?? HostCredentialVault(hostID: nil, secrets: secrets)
     if let locked = lockedBeforeFirstUnlock(vault) { throw locked }
-    let client = BridgeClient(configuration: BridgeConfiguration(origin: target.origin, lanOrigin: target.lan), log: log)
+    let client = BridgeClient(configuration: BridgeConfiguration(origin: target.origin, lanOrigin: target.lan, pinnedOrigin: target.pinned), log: log)
     let credential: (any DeviceCredentialVault)? = host == nil ? nil : vault
     let store = SessionStore(
       client: client,

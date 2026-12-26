@@ -91,6 +91,7 @@ final class AppModel {
     let wired = Self.makeStores(
       relay: pair.relay,
       lan: pair.lan,
+      pinnedOrigin: pair.pinned,
       relayTier: Self.relayTierPolicy(account: whaleAccount),
       log: log,
       secrets: secrets,
@@ -364,6 +365,11 @@ final class AppModel {
       now: Date())
     guard plan.verdict == .switchNow, let announcement = plan.announcement, let age = plan.age else { return }
     guard !relayRelaunchSpent else { return }
+    if await bridge.currentConnectionOrigin() != pair.relay {
+      await bridge.adoptAnnouncement(announcement)
+      return
+    }
+    guard !(await bridge.hasPendingBusinessWrite()) else { return }
     relayRelaunchSpent = true
     await bridge.adoptAnnouncement(announcement)
     log.write("APP", String(format:
@@ -523,7 +529,7 @@ final class AppModel {
       })
     let handshake = PairingHandshakeVault()
     let client = BridgeClient(
-      configuration: BridgeConfiguration(origin: pair.relay, lanOrigin: pair.lan),
+      configuration: BridgeConfiguration(origin: pair.relay, lanOrigin: pair.lan, pinnedOrigin: pair.pinned),
       log: log,
       relayTier: Self.relayTierPolicy(account: account))
     let probe = SessionStore(
@@ -644,6 +650,7 @@ final class AppModel {
     let wired = Self.makeStores(
       relay: pair.relay,
       lan: pair.lan,
+      pinnedOrigin: pair.pinned,
       relayTier: Self.relayTierPolicy(account: account),
       log: log,
       secrets: secrets,
@@ -699,6 +706,7 @@ final class AppModel {
   private static func makeStores(
     relay: URL,
     lan: URL?,
+    pinnedOrigin: Bool = false,
     relayTier: RelayTierPolicy,
     log: EventLog,
     secrets: SecretStore,
@@ -708,7 +716,7 @@ final class AppModel {
     sessions: SessionStore, board: BoardStore, jobs: JobsStore, squads: SquadsStore,
     client: BridgeClient
   ) {
-    let client = BridgeClient(configuration: BridgeConfiguration(origin: relay, lanOrigin: lan), log: log, relayTier: relayTier)
+    let client = BridgeClient(configuration: BridgeConfiguration(origin: relay, lanOrigin: lan, pinnedOrigin: pinnedOrigin), log: log, relayTier: relayTier)
     let sessions = SessionStore(
       client: client,
       log: log,
