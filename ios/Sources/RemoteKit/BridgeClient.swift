@@ -2339,7 +2339,7 @@ public actor BridgeClient {
         }
       }
     } catch {
-      socket.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: SecureSessionSpec.closePolicyViolation), reason: nil)
+      socket.cancel(with: Self.policyViolationClose, reason: nil)
       throw error
     }
   }
