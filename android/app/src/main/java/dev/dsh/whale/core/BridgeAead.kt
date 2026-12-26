@@ -5,7 +5,7 @@ import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
-import java.security.KeyAgreement
+import javax.crypto.KeyAgreement
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
