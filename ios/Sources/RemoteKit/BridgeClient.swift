@@ -353,7 +353,7 @@ public actor BridgeClient {
   public func hostCapabilities() -> Set<String> { declaredCapabilities }
   public func hasWrittenPrompt() -> Bool { sessionPromptWritten }
   public func hasPendingBusinessWrite() -> Bool { !pendingBusinessWriteIDs.isEmpty }
-  func currentConnectionOrigin() -> URL? { activeOrigin }
+  public func currentConnectionOrigin() -> URL? { activeOrigin }
   func currentWriterGeneration() -> UInt64 { activeWriterGeneration }
   func pendingBusinessWriteCount() -> Int { pendingBusinessWriteIDs.count }
   static let readOnlyMethods: Set<String> = [
