@@ -1,0 +1,266 @@
+name: P2P verification
+
+on:
+  push:
+    branches: [public-main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p2p-verification-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      ios: ${{ steps.filter.outputs.ios }}
+      formal: ${{ steps.filter.outputs.formal }}
+      android: ${{ steps.filter.outputs.android }}
+      network: ${{ steps.filter.outputs.network }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            changed=$(git ls-files)
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          else
+            if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+              changed=$(git ls-files)
+            else
+              changed=$(git diff --name-only "$BEFORE_SHA" "$HEAD_SHA")
+            fi
+          fi
+          match() {
+            local pattern=$1 path
+            while IFS= read -r path; do
+              [[ $path =~ $pattern ]] && return 0
+            done <<< "$changed"
+            return 1
+          }
+          enabled() {
+            if match "$1" || match "$2"; then echo true; else echo false; fi
+          }
+          wf='\.github/workflows/p2p-verification\.yml'
+          shared='^docs/(protocol-v1|transport-p2p-v1|transport-secure[^/]*|transport-connectivity[^/]*)\.md$|(^|/)(test-)?vectors?/|[._-]vectors?\.(json|yaml|yml)$'
+          {
+            echo "go=$(enabled "^($wf|Server/go/)" "$shared")"
+            echo "ios=$(enabled "^($wf|ios/)" "$shared")"
+            echo "formal=$(enabled "^($wf|formal/)" "$shared")"
+            echo "android=$(enabled "^($wf|android/)" "$shared")"
+            echo "network=$(enabled "^($wf|Server/go/)" "$shared")"
+          } >> "$GITHUB_OUTPUT"
+
+  structure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check repository structure and note links
+        run: bash scripts/check-structure.sh
+
+  go:
+    needs: changes
+    if: ${{ needs.changes.outputs.go == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: Server/go
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: Server/go/go.mod
+          cache-dependency-path: Server/go/go.sum
+      - name: Check gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            printf 'gofmt needed for:\n%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: go test -race
+        run: go test -race ./...
+
+  ios:
+    needs: changes
+    if: ${{ needs.changes.outputs.ios == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Swift package tests on macOS host
+        run: xcrun swift test
+      - name: Build Whale.xcodeproj for generic iOS device without signing
+        run: xcodebuild -project Whale.xcodeproj -scheme Whale -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO build
+
+  network-integration:
+    needs: changes
+    if: ${{ needs.changes.outputs.network == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: Server/go
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: Server/go/go.mod
+          cache-dependency-path: Server/go/go.sum
+      - name: Ensure netns, veth, and iptables tools are installed
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iproute2 iptables
+      - name: Run NAT topology integration test with WHALE_NAT_TEST=1
+        run: |
+          go test -c -o "$RUNNER_TEMP/relay-nat.test" ./internal/relay
+          sudo env WHALE_NAT_TEST=1 "$RUNNER_TEMP/relay-nat.test" -test.v -test.run '^TestNATNamespaceIntegration$' -test.timeout=90s
+
+  formal:
+    needs: changes
+    if: ${{ needs.changes.outputs.formal == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TLA_VERSION: v1.8.0
+      TLA_SHA256: 9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1
+      Z3_SOLVER_VERSION: 4.13.0.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Download pinned tla2tools.jar and verify SHA-256
+        run: |
+          mkdir -p "$RUNNER_TEMP/formal-tools"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/formal-tools/tla2tools.jar" \
+            "https://github.com/tlaplus/tlaplus/releases/download/$TLA_VERSION/tla2tools.jar"
+          echo "$TLA_SHA256  $RUNNER_TEMP/formal-tools/tla2tools.jar" | sha256sum -c -
+      - name: Install pinned z3-solver in isolated venv
+        run: |
+          python -m venv "$RUNNER_TEMP/formal-venv"
+          "$RUNNER_TEMP/formal-venv/bin/python" -m pip install --disable-pip-version-check "z3-solver==$Z3_SOLVER_VERSION"
+      - name: Run formal verification
+        run: |
+          JAVA="$JAVA_HOME/bin/java" \
+          TLA_JAR="$RUNNER_TEMP/formal-tools/tla2tools.jar" \
+          PYTHON="$RUNNER_TEMP/formal-venv/bin/python" \
+          STATES_ROOT="$RUNNER_TEMP/formal-states" \
+          bash formal/run.sh
+
+  android:
+    needs: changes
+    if: ${{ needs.changes.outputs.android == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Android unit tests and lint
+        run: ./gradlew clean testDebugUnitTest lintDebug --console=plain --stacktrace
+      - name: Show Android JUnit failures
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+
+          for path in sorted(glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')):
+              root = ET.parse(path).getroot()
+              for case in root.iter('testcase'):
+                  failures = list(case.findall('failure')) + list(case.findall('error'))
+                  if not failures:
+                      continue
+                  name = f"{case.get('classname')}.{case.get('name')}"
+                  for failure in failures:
+                      print(f'\n===== {name} =====')
+                      print(failure.get('message') or '(no assertion message)')
+                      print(failure.text or '(no stack trace)')
+          PY
+      - name: Release version script tests
+        run: node --test tools/release-version.test.mjs
+
+  verify:
+    name: Verification gate
+    needs: [changes, structure, go, ios, formal, android, network-integration]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify selected jobs succeeded and unselected jobs were skipped
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          STRUCTURE_RESULT: ${{ needs.structure.result }}
+          GO_SELECTED: ${{ needs.changes.outputs.go }}
+          GO_RESULT: ${{ needs.go.result }}
+          IOS_SELECTED: ${{ needs.changes.outputs.ios }}
+          IOS_RESULT: ${{ needs.ios.result }}
+          FORMAL_SELECTED: ${{ needs.changes.outputs.formal }}
+          FORMAL_RESULT: ${{ needs.formal.result }}
+          ANDROID_SELECTED: ${{ needs.changes.outputs.android }}
+          ANDROID_RESULT: ${{ needs.android.result }}
+          NETWORK_SELECTED: ${{ needs.changes.outputs.network }}
+          NETWORK_RESULT: ${{ needs.network-integration.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "changes job did not succeed: $CHANGES_RESULT"
+            failed=1
+          fi
+          if [ "$STRUCTURE_RESULT" != "success" ]; then
+            echo "structure job did not succeed: $STRUCTURE_RESULT"
+            failed=1
+          fi
+          check_job() {
+            local name="$1" selected="$2" result="$3" expected
+            if [ "$selected" = "true" ]; then
+              expected="success"
+            else
+              expected="skipped"
+            fi
+            if [ "$result" != "$expected" ]; then
+              echo "$name expected $expected (selected=$selected) but got $result"
+              failed=1
+            fi
+          }
+          check_job go "$GO_SELECTED" "$GO_RESULT"
+          check_job ios "$IOS_SELECTED" "$IOS_RESULT"
+          check_job formal "$FORMAL_SELECTED" "$FORMAL_RESULT"
+          check_job android "$ANDROID_SELECTED" "$ANDROID_RESULT"
+          check_job network-integration "$NETWORK_SELECTED" "$NETWORK_RESULT"
+          exit "$failed"

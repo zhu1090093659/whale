@@ -38,6 +38,9 @@ object ProtocolV1 {
         const val SQUADS = "squads.v1"
         const val PUSH = "push.v1"
         const val PUSH_FCM = "push.fcm.v1"
+        const val TRANSPORT_P2P = "transport.p2p.v1"
+        const val SECURE_SESSION = "secure.session.v1"
+        const val TRANSPORT_RENDEZVOUS = "transport.rendezvous.v1"
         const val USAGE = "usage.v1"
         const val USAGE_STATS = "usage.stats.v1"
         const val UI = "ui.v1"
@@ -52,14 +55,24 @@ object ProtocolV1 {
         Capability.FORK, Capability.COMMANDS, Capability.QUESTION_LIST,
         Capability.WORKSPACE, Capability.SESSION_ADMIN, Capability.SQUADS,
         Capability.PUSH, Capability.USAGE, Capability.USAGE_STATS,
-        Capability.UI, Capability.UI_LIST, Capability.PUSH_FCM,
+        Capability.UI, Capability.UI_LIST, Capability.PUSH_FCM, Capability.TRANSPORT_P2P,
     )
 
-    val helloPayload: JsonObject = buildJsonObject {
+    val helloPayload: JsonObject = buildHelloPayload(clientCapabilities)
+
+    fun helloPayload(secureSession: Boolean): JsonObject = buildHelloPayload(
+        if (secureSession) {
+            clientCapabilities + Capability.SECURE_SESSION + Capability.TRANSPORT_RENDEZVOUS
+        } else {
+            clientCapabilities
+        },
+    )
+
+    private fun buildHelloPayload(capabilities: List<String>): JsonObject = buildJsonObject {
         put("proto", PROTO)
         put("minor", MINOR)
         put("client", CLIENT_NAME)
-        putJsonArray("cap") { clientCapabilities.forEach { add(JsonPrimitive(it)) } }
+        putJsonArray("cap") { capabilities.forEach { add(JsonPrimitive(it)) } }
     }
 
     object Method {
@@ -88,6 +101,8 @@ object ProtocolV1 {
         const val SESSION_FORK = "session.fork"
         const val PAIR_BEGIN = "pair.begin"
         const val PAIR_FINISH = "pair.finish"
+        const val TRANSPORT_RENDEZVOUS = Capability.TRANSPORT_RENDEZVOUS
+        const val RELAY_GRANT = "relay.grant"
         const val APPROVAL_RESOLVE = "approval.resolve"
         const val QUESTION_ANSWER = "question.answer"
         const val QUESTION_LIST = "question.list"

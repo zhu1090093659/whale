@@ -118,6 +118,27 @@ public struct HostLedger: Sendable {
     persist(rows)
   }
 
+  public func updateSecurityPin(
+    for id: String,
+    hostPublicKey: String? = nil,
+    hostIdentity: String? = nil,
+    securePinned: Bool? = nil
+  ) {
+    var rows = stored
+    guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+    if let hostIdentity, !hostIdentity.isEmpty {
+      if let existing = rows[index].hostIdentity, !existing.isEmpty, existing != hostIdentity { return }
+      rows[index].hostIdentity = hostIdentity
+    }
+    if let hostPublicKey, !hostPublicKey.isEmpty {
+      let targetIdentity = (hostIdentity?.isEmpty == false ? hostIdentity : rows[index].hostIdentity)
+      guard HostTrustPin(hostPublicKey: hostPublicKey, hostIdentity: targetIdentity) != nil else { return }
+      rows[index].hostPublicKey = hostPublicKey
+    }
+    if let securePinned { rows[index].securePinned = rows[index].securePinned || securePinned }
+    persist(rows)
+  }
+
   // MARK: - The single-pairing build's one host
   private func adoptLegacyPairing() {
     guard stored.isEmpty else { return }

@@ -1,0 +1,921 @@
+import Foundation
+import Testing
+@testable import RemoteKit
+
+private typealias WSTask = URLSessionWebSocketTask
+
+private final class FakeBridgeSocket: BridgeSocket, @unchecked Sendable {
+  let taskIdentifier: Int
+  private let lock = NSLock()
+  private var storedMaxSize = 0
+  private var storedCloseCode: WSTask.CloseCode = .invalid
+  private var storedCloseReason: Data?
+  private var storedResponse: URLResponse?
+  private var inbox: [WSTask.Message] = []
+  private var failure: Error?
+  private var waiters: [CheckedContinuation<WSTask.Message, any Error>] = []
+  private var sent: [String] = []
+  private var didCancel = false
+  var onSend: ((FakeBridgeSocket, WSTask.Message) -> Void)?
+  var onResume: ((FakeBridgeSocket) -> Void)?
+  var onCancelled: ((FakeBridgeSocket) -> Void)?
+
+  init(taskIdentifier: Int) { self.taskIdentifier = taskIdentifier }
+
+  var maximumMessageSize: Int {
+    get { lock.lock(); defer { lock.unlock() }; return storedMaxSize }
+    set { lock.lock(); storedMaxSize = newValue; lock.unlock() }
+  }
+  var closeCode: WSTask.CloseCode { lock.lock(); defer { lock.unlock() }; return storedCloseCode }
+  var closeReason: Data? { lock.lock(); defer { lock.unlock() }; return storedCloseReason }
+  var response: URLResponse? {
+    get { lock.lock(); defer { lock.unlock() }; return storedResponse }
+    set { lock.lock(); storedResponse = newValue; lock.unlock() }
+  }
+  var wasCancelled: Bool { lock.lock(); defer { lock.unlock() }; return didCancel }
+  var sentTexts: [String] { lock.lock(); defer { lock.unlock() }; return sent }
+  var sentMethods: [String] { sentTexts.compactMap { decodeJSON($0)["m"]?.stringValue } }
+
+  func resume() {
+    lock.lock(); let hook = onResume; lock.unlock()
+    hook?(self)
+  }
+
+  func cancel(with closeCode: WSTask.CloseCode, reason: Data?) {
+    lock.lock()
+    didCancel = true; storedCloseCode = closeCode; storedCloseReason = reason
+    let hook = onCancelled
+    lock.unlock()
+    finish(URLError(.cancelled))
+    hook?(self)
+  }
+
+  func finish(_ error: Error) {
+    lock.lock()
+    if failure != nil { lock.unlock(); return }
+    failure = error
+    let pendingWaiters = waiters; waiters.removeAll()
+    lock.unlock()
+    for waiter in pendingWaiters { waiter.resume(throwing: error) }
+  }
+
+  func push(_ message: WSTask.Message) {
+    lock.lock()
+    if failure != nil { lock.unlock(); return }
+    let waiter = waiters.isEmpty ? nil : waiters.removeFirst()
+    if waiter == nil { inbox.append(message) }
+    lock.unlock()
+    waiter?.resume(returning: message)
+  }
+
+  func send(_ message: WSTask.Message) async throws {
+    let hook = try recordOutgoing(message)
+    hook?(self, message)
+  }
+
+  private func recordOutgoing(_ message: WSTask.Message) throws -> ((FakeBridgeSocket, WSTask.Message) -> Void)? {
+    lock.lock()
+    defer { lock.unlock() }
+    if didCancel { throw failure ?? URLError(.cancelled) }
+    if let failure { throw failure }
+    if case .string(let text) = message { sent.append(text) }
+    return onSend
+  }
+
+  func receive() async throws -> WSTask.Message {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<WSTask.Message, any Error>) in
+      var immediate: Result<WSTask.Message, any Error>?
+      lock.lock()
+      if !inbox.isEmpty { immediate = .success(inbox.removeFirst()) }
+      else if let failure { immediate = .failure(failure) }
+      else { waiters.append(continuation) }
+      lock.unlock()
+      if let immediate { continuation.resume(with: immediate) }
+    }
+  }
+}
+
+private enum FakeLANMode: Sendable, Equatable {
+  case ok, connectFail, unpaired, manual
+}
+
+private final class FakeSocketHub: @unchecked Sendable {
+  struct Held { let socket: FakeBridgeSocket; let id: Int; let method: String }
+  struct ManualHello { let socket: FakeBridgeSocket; let id: Int }
+  private let lock = NSLock()
+  private var nextID = 100
+  private var records: [(request: URLRequest, socket: FakeBridgeSocket, tag: String)] = []
+  private var eventList: [String] = []
+  private var lanMode: FakeLANMode = .ok
+  private var manualHellos: [ManualHello] = []
+  private var heldMethods: Set<String> = []
+  private var heldList: [Held] = []
+  var relayAuth = "paired"
+  var relayExtraCapabilities: [String] = []
+  var relayAnnouncementOrigin: URL?
+  var relayHostIdentity: String?
+  var lanHostIdentity: String?
+  var lanProto: Int? = 1
+
+  func setLANMode(_ mode: FakeLANMode) { lock.lock(); lanMode = mode; lock.unlock() }
+  func currentLANMode() -> FakeLANMode { lock.lock(); defer { lock.unlock() }; return lanMode }
+  func hold(_ method: String) { lock.lock(); heldMethods.insert(method); lock.unlock() }
+  func record(_ event: String) { lock.lock(); eventList.append(event); lock.unlock() }
+  var events: [String] { lock.lock(); defer { lock.unlock() }; return eventList }
+  var allRecords: [(request: URLRequest, socket: FakeBridgeSocket, tag: String)] { lock.lock(); defer { lock.unlock() }; return records }
+  func count(tag: String) -> Int { allRecords.filter { $0.tag == tag }.count }
+  func sockets(tag: String) -> [FakeBridgeSocket] { allRecords.filter { $0.tag == tag }.map(\.socket) }
+  func requests(tag: String) -> [URLRequest] { allRecords.filter { $0.tag == tag }.map(\.request) }
+  var manualHelloCount: Int { lock.lock(); defer { lock.unlock() }; return manualHellos.count }
+
+  func make(request: URLRequest) -> FakeBridgeSocket {
+    lock.lock()
+    nextID += 1
+    let id = nextID
+    let url = request.url
+    let tag = url.map { RouteCandidate.isLocalDirectHost($0) ? "lan" : "relay" } ?? "relay"
+    let socket = FakeBridgeSocket(taskIdentifier: id)
+    records.append((request, socket, tag))
+    lock.unlock()
+    socket.onCancelled = { [weak self] _ in self?.record("cancel:\(tag)") }
+    socket.onResume = { [weak self] socket in
+      guard let self else { return }
+      if tag == "lan" && self.currentLANMode() == .connectFail {
+        self.record("connect-fail:lan")
+        socket.finish(URLError(.cannotConnectToHost))
+      }
+    }
+    socket.onSend = { [weak self, weak socket] _, message in
+      guard let self, let socket, case .string(let text) = message else { return }
+      self.handleSend(socket: socket, tag: tag, text: text)
+    }
+    return socket
+  }
+
+  private func handleSend(socket: FakeBridgeSocket, tag: String, text: String) {
+    let body = decodeJSON(text)
+    guard let id = body["id"]?.intValue, let method = body["m"]?.stringValue else { return }
+    record("send:\(tag):\(method)")
+    if method == ProtocolV1.Method.hello {
+      if tag == "lan" {
+        switch currentLANMode() {
+        case .connectFail: socket.finish(URLError(.cannotConnectToHost))
+        case .manual:
+          lock.lock(); manualHellos.append(ManualHello(socket: socket, id: id)); lock.unlock()
+        case .unpaired:
+          record("hello-unpaired:lan")
+          socket.push(.string(Self.responseText(id: id, result: .object(["proto": .int(1), "auth": .string("unpaired")]))))
+        case .ok:
+          record("hello-ok:lan")
+          socket.push(.string(Self.lanHelloReply(id: id, proto: currentLANProto(), hostIdentity: lanHostIdentity)))
+        }
+      } else {
+        record("hello-ok:relay")
+        socket.push(.string(Self.relayHelloReply(id: id, auth: relayAuth, extraCapabilities: relayExtraCapabilities, relayOrigin: relayAnnouncementOrigin, hostIdentity: relayHostIdentity)))
+      }
+      return
+    }
+    if heldMethodsContains(method) {
+      lock.lock(); heldList.append(Held(socket: socket, id: id, method: method)); lock.unlock()
+    } else {
+      socket.push(.string(Self.responseText(id: id, result: .object(["ok": .bool(true)]))))
+    }
+  }
+
+  private func heldMethodsContains(_ method: String) -> Bool { lock.lock(); defer { lock.unlock() }; return heldMethods.contains(method) }
+  private func currentLANProto() -> Int? { lock.lock(); defer { lock.unlock() }; return lanProto }
+
+  func answerManualHellos(paired: Bool = true) {
+    lock.lock(); let batch = manualHellos; manualHellos.removeAll(); lock.unlock()
+    for item in batch {
+      record(paired ? "hello-ok:lan" : "hello-unpaired:lan")
+      item.socket.push(.string(Self.lanHelloReply(id: item.id, auth: paired ? "paired" : "unpaired", hostIdentity: lanHostIdentity)))
+    }
+  }
+
+  func releaseHeld() {
+    lock.lock(); let batch = heldList; heldList.removeAll(); lock.unlock()
+    for item in batch {
+      item.socket.push(.string(Self.responseText(id: item.id, result: .object(["ok": .bool(true)]))))
+    }
+  }
+
+  static func responseText(id: Int, result: JSONValue) -> String {
+    try! Envelope.encode(.object(["t": .string("res"), "id": .int(id), "ok": .bool(true), "r": result]))
+  }
+
+  static func lanHelloReply(id: Int, auth: String = "paired", proto: Int? = 1, hostIdentity: String? = nil) -> String {
+    var result: [String: JSONValue] = [
+      "minor": .int(23), "server": .string("dsh-remote-bridge"),
+      "auth": .string(auth), "capabilities": .array([.string(ProtocolV1.clientCapability)]),
+    ]
+    if let proto { result["proto"] = .int(proto) }
+    if let hostIdentity { result["transport"] = .object(["hostIdentity": .string(hostIdentity)]) }
+    return try! Envelope.encode(.object(["t": .string("res"), "id": .int(id), "ok": .bool(true), "r": .object(result)]))
+  }
+
+  static func relayHelloReply(id: Int, auth: String, extraCapabilities: [String], relayOrigin: URL?, hostIdentity: String? = nil) -> String {
+    let caps = [ProtocolV1.clientCapability] + extraCapabilities.filter { !$0.isEmpty }
+    var result: [String: JSONValue] = [
+      "proto": .int(1), "minor": .int(23), "server": .string("dsh-remote-bridge"),
+      "auth": .string(auth), "capabilities": .array(caps.map { .string($0) }),
+    ]
+    if let relayOrigin { result["relay"] = .object(["origin": .string(relayOrigin.absoluteString)]) }
+    if let hostIdentity { result["transport"] = .object(["hostIdentity": .string(hostIdentity)]) }
+    return try! Envelope.encode(.object(["t": .string("res"), "id": .int(id), "ok": .bool(true), "r": .object(result)]))
+  }
+}
+
+private final class SignalBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var roleList: [BridgeAddressRole] = []
+  private var originList: [URL?] = []
+  private var gapCount = 0
+  private var seqList: [Int] = []
+  private var task: Task<Void, Never>?
+
+  func start(_ client: BridgeClient) async {
+    let stream = await client.signals()
+    task = Task { [weak self] in
+      for await signal in stream { self?.append(signal) }
+    }
+  }
+  private func append(_ signal: BridgeSignal) {
+    lock.lock(); defer { lock.unlock() }
+    switch signal {
+    case .dialling(let origin, let role): roleList.append(role); originList.append(origin)
+    case .gap: gapCount += 1
+    case .event(let seq, _, _): seqList.append(seq)
+    default: break
+    }
+  }
+  func roles() -> [BridgeAddressRole] { lock.lock(); defer { lock.unlock() }; return roleList }
+  func origins() -> [URL?] { lock.lock(); defer { lock.unlock() }; return originList }
+  func gaps() -> Int { lock.lock(); defer { lock.unlock() }; return gapCount }
+  func eventSeqs() -> [Int] { lock.lock(); defer { lock.unlock() }; return seqList }
+  func stop() { task?.cancel(); task = nil }
+}
+
+private func waitForCondition(timeout: Duration = .seconds(5), _ condition: @Sendable () async -> Bool) async -> Bool {
+  let deadline = ContinuousClock.now + timeout
+  while ContinuousClock.now < deadline {
+    if await condition() { return true }
+    try? await Task.sleep(for: .milliseconds(10))
+  }
+  return await condition()
+}
+
+@Suite("RouteUpgradePolicy pure value rules")
+struct RouteUpgradePolicyTests {
+  private let lanURL = URL(string: "ws://192.168.31.220:64302")!
+  private let relayURL = URL(string: "wss://8957f5eb13560cdc.relay.chatwithai.icu")!
+  private let target = RouteCandidate(candidateId: "lan-1", origin: URL(string: "ws://192.168.31.220:64302")!, tier: .lan, role: .lan)
+
+  private func context(
+    activeTier: RouteTier? = .relay,
+    target: RouteCandidate? = nil,
+    targetReady: Bool = true,
+    live: Bool = true,
+    auth: Bool = true,
+    token: Bool = true,
+    writes: Int = 0
+  ) -> RouteUpgradeContext {
+    RouteUpgradeContext(
+      activeOrigin: relayURL, activeTier: activeTier, activeLive: live, activeAuthenticated: auth,
+      target: target ?? self.target, targetReady: targetReady, hasDeviceToken: token,
+      pendingBusinessWrites: writes)
+  }
+
+  @Test("canonical tiers order LAN, WAN TCP, WAN UDP, Relay and never advertise QUIC")
+  func tierAndCapabilityContract() {
+    #expect(RouteTier.lan < RouteTier.wanTcp && RouteTier.wanTcp < RouteTier.wanUdp && RouteTier.wanUdp < RouteTier.relay)
+    #expect(RouteTier.allCases.map(\.rawValue) == [0, 1, 2, 3])
+    #expect(Set(ProtocolV1.clientCapabilities).isDisjoint(with: TransportCapabilityName.forbiddenCurrentCapabilities))
+    for cap in ProtocolV1.clientCapabilities {
+      let lowered = cap.lowercased()
+      #expect(!lowered.contains("quic") && !lowered.contains("udp") && !lowered.contains("hole-punch"))
+    }
+    let lan = RouteCandidate.legacyDirect(origin: lanURL)
+    #expect(lan?.tier == .lan && lan?.role == .lan)
+    #expect(RouteCandidate.legacyDirect(origin: URL(string: "http://192.168.1.5:8099")!)?.origin.scheme == "ws")
+    #expect(RouteCandidate.legacyDirect(origin: URL(string: "wss://direct.example.com:8443")!)?.tier == .wanTcp)
+    #expect(RouteCandidate.legacyDirect(origin: URL(string: "ws://direct.example.com:8080")!) == nil)
+    #expect(RouteCandidate.legacyDirect(origin: URL(string: "ws://user:pw@192.168.1.5:8099")!) == nil)
+    #expect(RouteCandidate.legacyDirect(origin: URL(string: "ws://192.168.1.5:8099/?token=secret")!) == nil)
+    #expect(RouteCandidate.legacyDirect(origin: URL(string: "ws://192.168.1.5:8099/ios/v1")!) == nil)
+    let again = RouteCandidate.legacyDirect(origin: lanURL)
+    #expect(lan?.candidateId == again?.candidateId)
+    let otherPort = RouteCandidate.legacyDirect(origin: URL(string: "ws://192.168.31.220:64303")!)
+    #expect(lan?.candidateId != otherPort?.candidateId)
+  }
+
+  @Test("every unsafe condition holds and never marks switch in flight")
+  func preconditionHolds() {
+    var policy = RouteUpgradePolicy()
+    let now = Date(timeIntervalSince1970: 1000)
+    #expect(policy.decision(for: context(), at: now) == .upgrade(target))
+    let wanTarget = RouteCandidate(candidateId: "w", origin: URL(string: "wss://direct.example.com")!, tier: .wanTcp, role: .lan)
+    let holds: [(RouteUpgradeContext, RouteUpgradeHoldReason)] = [
+      (context(targetReady: false), .targetNotReady),
+      (context(target: RouteCandidate(candidateId: "r", origin: relayURL, tier: .relay, role: .relay)), .targetNotDirect),
+      (context(target: RouteCandidate(candidateId: "q", origin: lanURL, tier: .wanUdp, role: .lan)), .targetNotDirect),
+      (context(activeTier: .lan), .targetNotPreferred),
+      (context(activeTier: .wanTcp, target: wanTarget), .targetNotPreferred),
+      (context(live: false), .activeUnavailable),
+      (context(auth: false), .activeNotAuthenticated),
+      (context(token: false), .missingCredential),
+      (context(writes: 1), .pendingWrites),
+    ]
+    for (ctx, reason) in holds {
+      #expect(policy.decision(for: ctx, at: now) == .hold(reason))
+      let beganProbe = policy.beginProbe(for: ctx, at: now)
+      #expect(!beganProbe)
+      #expect(!policy.switchInFlight)
+    }
+    policy.pinnedOverride = true
+    #expect(policy.decision(for: context(), at: now) == .hold(.pinnedOverride))
+  }
+
+  @Test("single flight, probe backoff, upgrade cooldown and writer lease rotation")
+  func stateTransitionsAndLeases() {
+    var policy = RouteUpgradePolicy(cooldownDuration: 15, probeRetryDelay: 30)
+    let t0 = Date(timeIntervalSince1970: 2000)
+    #expect(policy.writerGeneration == 1)
+    let firstProbe = policy.beginProbe(for: context(), at: t0)
+    #expect(firstProbe)
+    let duplicateProbe = policy.beginProbe(for: context(), at: t0)
+    #expect(!duplicateProbe)
+    #expect(policy.decision(for: context(), at: t0) == .hold(.switchInFlight))
+    #expect(policy.decision(for: context(), at: t0, holdingProbeSlot: true) == .upgrade(target))
+    #expect(policy.decision(for: context(targetReady: false), at: t0, holdingProbeSlot: true) == .hold(.targetNotReady))
+    policy.failProbe(target: target, at: t0)
+    #expect(!policy.switchInFlight)
+    #expect(policy.decision(for: context(), at: t0.addingTimeInterval(29.9)) == .hold(.targetBackoff))
+    #expect(policy.decision(for: context(), at: t0.addingTimeInterval(30)) == .upgrade(target))
+    let retryProbe = policy.beginProbe(for: context(), at: t0.addingTimeInterval(31))
+    #expect(retryProbe)
+    let newWriter = policy.completeSwitch(to: target, at: t0.addingTimeInterval(31))
+    #expect(newWriter == 2 && policy.allowsWrite(writerGeneration: 2) && !policy.allowsWrite(writerGeneration: 1))
+    #expect(policy.decision(for: context(), at: t0.addingTimeInterval(40)) == .hold(.cooldown))
+    #expect(policy.decision(for: context(), at: t0.addingTimeInterval(46)) == .upgrade(target))
+    #expect(policy.rotateWriter() == 3 && !policy.allowsWrite(writerGeneration: 2))
+  }
+}
+
+@Suite("BridgeClient LAN-first dial and safe direct upgrade", .serialized)
+struct DirectUpgradeTests {
+  private let relayURL = URL(string: "wss://8957f5eb13560cdc.relay.chatwithai.icu")!
+  private let secondRelayURL = URL(string: "wss://8957f5eb13560cdc.dsh-market.com")!
+  private let lanURL = URL(string: "ws://192.168.31.220:64302")!
+
+  private func makeClient(
+    configuration: BridgeConfiguration,
+    hub: FakeSocketHub,
+    policy: ReconnectPolicy = ReconnectPolicy(baseDelay: .milliseconds(20), maximumDelay: .milliseconds(40), jitterFraction: 0, maximumAttempts: 20),
+    relayTier: RelayTierPolicy = .inert,
+    upgradePolicy: RouteUpgradePolicy = RouteUpgradePolicy(probeRetryDelay: 30)
+  ) -> BridgeClient {
+    BridgeClient(
+      configuration: configuration, log: EventLog(), policy: policy, requestTimeout: .seconds(2), relayTier: relayTier,
+      sessionFactory: { BridgeClient.makeSession() },
+      socketFactory: { [hub] (request: URLRequest) -> any BridgeSocket in hub.make(request: request) },
+      upgradeCheckInterval: .zero, upgradePolicy: upgradePolicy)
+  }
+
+  @Test("cold dial order is LAN first then primary and secondary Relay last")
+  func coldDialLANFirstAndRelayLast() async {
+    let saved = OriginLedger.announcement()
+    defer { OriginLedger.setAnnouncement(saved) }
+    let pair = OriginFailover(relay: relayURL, secondaryRelay: secondRelayURL, lan: lanURL)
+    #expect(pair.orderedTargets.map(\.origin) == [lanURL, relayURL, secondRelayURL])
+    #expect(pair.orderedTargets.map(\.role) == [.lan, .relay, .relay])
+
+    let hubA = FakeSocketHub()
+    let clientA = makeClient(configuration: BridgeConfiguration(origin: relayURL, lanOrigin: lanURL), hub: hubA)
+    await clientA.start()
+    let liveA = await waitForCondition {
+      let live = await clientA.state().isLive
+      let origin = await clientA.currentConnectionOrigin()
+      return live && origin == self.lanURL
+    }
+    #expect(liveA)
+    #expect(hubA.count(tag: "relay") == 0)
+    let lanRequestsA = hubA.requests(tag: "lan")
+    #expect(lanRequestsA.count == 1)
+    #expect(lanRequestsA.first?.url?.path == ProtocolV1.wsPath)
+    await clientA.stop()
+
+    let hubB = FakeSocketHub()
+    hubB.setLANMode(.connectFail)
+    let tape = SignalBox()
+    let clientB = makeClient(configuration: BridgeConfiguration(origin: relayURL, lanOrigin: lanURL), hub: hubB)
+    await tape.start(clientB)
+    await clientB.start()
+    let liveB = await waitForCondition {
+      let live = await clientB.state().isLive
+      let origin = await clientB.currentConnectionOrigin()
+      return live && origin == self.relayURL
+    }
+    #expect(liveB)
+    #expect(Array(tape.roles().prefix(2)) == [.lan, .relay])
+    let originsB = tape.origins()
+    #expect(originsB.count >= 2 && originsB[0] == lanURL && originsB[1] == relayURL)
+    await clientB.stop()
+    await tape.stop()
+  }
+
+  @Test("legacy pairing fields, OriginLedger keys and RelayAnnouncement identity stay intact")
+  func legacyPairingAndAnnouncementIdentity() {
+    let json = "{\"token\":\"boot-tok\",\"url\":\"\(lanURL.absoluteString)\",\"origin\":\"\(relayURL.absoluteString)\"}"
+    let token = BootstrapToken.parse(json)
+    #expect(token?.token == "boot-tok")
+    #expect(token?.origin == lanURL && token?.relayOrigin == relayURL)
+    #expect(OriginLedger.relayKey == "WhaleRelayOrigin")
+    #expect(OriginLedger.effectiveKey == "WhaleEffectiveOrigin")
+    #expect(OriginLedger.announcementKey == "WhaleRelayAnnouncement")
+    let base = OriginFailover.standard(stored: lanURL, relay: relayURL)
+    #expect(base.relay == relayURL && base.lan == lanURL && !base.pinned)
+    let foreign = RelayAnnouncement(origin: URL(string: "wss://bbbbbbbbbbbbbbbb.dsh-market.com")!)
+    #expect(base.following(foreign) == base)
+    let sameHost = RelayAnnouncement(origin: secondRelayURL)
+    #expect(base.following(sameHost).lan == lanURL && base.following(sameHost).relay == secondRelayURL)
+    let launched = OriginFailover.standard(stored: lanURL, relay: relayURL, launched: URL(string: "ws://127.0.0.1:9999")!)
+    #expect(launched.pinned && launched.lan == nil)
+    let lanOnly = OriginFailover(relay: URL(string: "ws://192.168.1.50:8099")!)
+    #expect(lanOnly.orderedTargets.first?.role == .lan && lanOnly.orderedTargets.count == 1)
+  }
+
+  @Test("Relay upgrade completes independent WebSocket/hello pairing check before atomic single-writer handover")
+  func relayToDirectSafeHandover() async throws {
+    let saved = OriginLedger.announcement()
+    defer { OriginLedger.setAnnouncement(saved) }
+    let hub = FakeSocketHub()
+    hub.relayExtraCapabilities = [BridgeClient.relayTierCapability]
+    hub.relayAnnouncementOrigin = secondRelayURL
+    let relayTier = RelayTierPolicy(follows: { true }, grant: { "grant-value" })
+    let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, dialTimeout: .seconds(2)), hub: hub, relayTier: relayTier)
+    let tape = SignalBox()
+    await tape.start(client)
+    await client.start()
+    defer { Task { await client.stop() } }
+    let relayLive = await waitForCondition {
+      if case .live(let paired) = await client.state() { return paired }
+      return false
+    }
+    #expect(relayLive)
+    let awaitedValue1 = await client.currentConnectionOrigin() == relayURL
+    #expect(awaitedValue1)
+    await client.setToken("device-token-123")
+    await client.setLANAddress(lanURL)
+    let grantSent = await waitForCondition { hub.sockets(tag: "relay").first?.sentMethods.contains(BridgeClient.relayGrantMethod) == true }
+    #expect(grantSent)
+    let grantSettled = await waitForCondition { await client.pendingBusinessWriteCount() == 0 }
+    #expect(grantSettled)
+    let announcementBefore = OriginLedger.announcement()?.origin
+    #expect(announcementBefore == secondRelayURL)
+    let beforeWriter = await client.currentWriterGeneration()
+    let gapsBefore = tape.gaps()
+
+    let upgraded = await client.attemptDirectUpgrade()
+    #expect(upgraded)
+    let originAfter = await client.currentConnectionOrigin()
+    let stateAfter = await client.state()
+    let writerAfter = await client.currentWriterGeneration()
+    #expect(originAfter == lanURL)
+    #expect(stateAfter == .live(paired: true))
+    #expect(writerAfter > beforeWriter)
+    let lanCount = hub.count(tag: "lan")
+    #expect(lanCount == 1)
+    let lanRequests = hub.requests(tag: "lan")
+    let lanSocket = try #require(hub.sockets(tag: "lan").first)
+    #expect(lanRequests.first?.url?.absoluteString == lanURL.appending(path: ProtocolV1.wsPath).absoluteString)
+    #expect(lanRequests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer device-token-123")
+    #expect(lanRequests.first?.url?.query == nil)
+    #expect(lanSocket.sentMethods == [ProtocolV1.Method.hello])
+    #expect(hub.sockets(tag: "relay").first?.wasCancelled == true)
+    let events = hub.events
+    let helloIndex = try #require(events.firstIndex(of: "hello-ok:lan"))
+    let cancelIndex = try #require(events.firstIndex(of: "cancel:relay"))
+    #expect(helloIndex < cancelIndex)
+    #expect(tape.gaps() > gapsBefore)
+    #expect(OriginLedger.announcement()?.origin == secondRelayURL)
+
+    let list = try await client.request(ProtocolV1.Method.sessionList)
+    #expect(list["ok"]?.boolValue == true)
+    #expect(lanSocket.sentMethods.contains(ProtocolV1.Method.sessionList))
+    let relaySentAfter = hub.sockets(tag: "relay").first?.sentMethods.filter { $0 == ProtocolV1.Method.sessionList } ?? []
+    #expect(relaySentAfter.isEmpty)
+
+    let again = await client.attemptDirectUpgrade()
+    #expect(!again)
+    #expect(hub.count(tag: "lan") == 1)
+    await client.stop()
+    await tape.stop()
+  }
+
+  @Test("failed or unpaired or timed-out probes never disturb the active Relay or cause a probe storm")
+  func failedProbeKeepsRelayHealthy() async throws {
+    let saved = OriginLedger.announcement()
+    defer { OriginLedger.setAnnouncement(saved) }
+    for mode in [FakeLANMode.connectFail, .unpaired, .manual] {
+      let hub = FakeSocketHub()
+      hub.setLANMode(mode)
+      let client = makeClient(
+        configuration: BridgeConfiguration(origin: relayURL, token: "tok", lanOrigin: nil, dialTimeout: .milliseconds(250)),
+        hub: hub)
+      await client.start()
+      let relayLive = await waitForCondition {
+        let live = await client.state().isLive
+        let origin = await client.currentConnectionOrigin()
+        return live && origin == self.relayURL
+      }
+      #expect(relayLive, "relay must be live before mode \(mode)")
+      await client.setLANAddress(lanURL)
+      let firstAttempt = await client.attemptDirectUpgrade()
+      #expect(!firstAttempt, "failed mode \(mode) must not switch")
+      let state = await client.state()
+      #expect(state == .live(paired: true))
+      #expect(hub.sockets(tag: "relay").first?.wasCancelled == false)
+      let stillOrigin = await client.currentConnectionOrigin()
+      #expect(stillOrigin == relayURL)
+      let answer = try await client.request(ProtocolV1.Method.sessionList)
+      #expect(answer["ok"]?.boolValue == true)
+      let probesCancelled = hub.sockets(tag: "lan").allSatisfy(\.wasCancelled)
+      #expect(probesCancelled)
+
+      let countBeforeRetry = hub.count(tag: "lan")
+      let immediateRetry = await client.attemptDirectUpgrade()
+      #expect(!immediateRetry && hub.count(tag: "lan") == countBeforeRetry, "target backoff must prevent a probe storm for \(mode)")
+      await client.stop()
+    }
+  }
+
+  @Test("independent probe checks host identity and never mutates idle client link state")
+  func probeIdentityAndIsolation() async throws {
+    let hub = FakeSocketHub()
+    hub.lanHostIdentity = "different-host"
+    let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok"), hub: hub)
+    let directOrigin = URL(string: "ws://192.168.31.220:64303")!
+    let candidate = RouteCandidate(candidateId: "cand-1", origin: directOrigin, tier: .lan, role: .lan, expectedHostIdentity: "expected-host")
+    let mismatch = await client.probeDirectCandidate(candidate, token: "tok")
+    #expect(mismatch == nil)
+    #expect(hub.sockets(tag: "lan").last?.wasCancelled == true)
+
+    hub.lanHostIdentity = "expected-host"
+    let matched = await client.probeDirectCandidate(candidate, token: "tok")
+    let probedSocket = try #require(matched?.socket)
+    #expect(matched?.capabilities.contains(ProtocolV1.clientCapability) == true)
+    probedSocket.cancel(with: .goingAway, reason: nil)
+    let awaitedValue2 = await client.state() == .idle
+    #expect(awaitedValue2)
+    let awaitedValue3 = await client.currentConnectionOrigin() == nil
+    #expect(awaitedValue3)
+  }
+
+  @Test("in-flight business write blocks upgrade and is never replayed on the new direct socket")
+  func pendingWriteBlocksAndNeverReplays() async throws {
+    let saved = OriginLedger.announcement()
+    defer { OriginLedger.setAnnouncement(saved) }
+    let hub = FakeSocketHub()
+    hub.hold(ProtocolV1.Method.boardApply)
+    let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok"), hub: hub)
+    await client.start()
+    defer { Task { await client.stop() } }
+    let live = await waitForCondition { await client.state().isLive }
+    #expect(live)
+    await client.setLANAddress(lanURL)
+    let writeTask = Task { _ = try? await client.request(ProtocolV1.Method.boardApply) }
+    let writePending = await waitForCondition { await client.pendingBusinessWriteCount() == 1 }
+    #expect(writePending)
+    let blockedAttempt = await client.attemptDirectUpgrade()
+    #expect(!blockedAttempt)
+    #expect(hub.count(tag: "lan") == 0)
+
+    hub.releaseHeld()
+    await writeTask.value
+    let settled = await waitForCondition { await client.pendingBusinessWriteCount() == 0 }
+    #expect(settled)
+    let cleanAttempt = await client.attemptDirectUpgrade()
+    #expect(cleanAttempt)
+    #expect(hub.sockets(tag: "lan").first?.sentMethods == [ProtocolV1.Method.hello])
+    let awaitedValue4 = await client.currentConnectionOrigin() == lanURL
+    #expect(awaitedValue4)
+    await client.stop()
+  }
+
+  @Test("in-flight session.prompt during probe prevents handover but after completion upgrade succeeds without replay")
+  func promptDuringProbeBlocksHandover() async throws {
+    let saved = OriginLedger.announcement()
+    defer { OriginLedger.setAnnouncement(saved) }
+    let hub = FakeSocketHub()
+    hub.setLANMode(.manual)
+    let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok"), hub: hub)
+    await client.start()
+    defer { Task { await client.stop() } }
+    let live = await waitForCondition { await client.state().isLive }
+    #expect(live)
+    await client.setLANAddress(lanURL)
+
+    let upgradeTask = Task { await client.attemptDirectUpgrade() }
+    let probeWaiting = await waitForCondition { hub.manualHelloCount == 1 }
+    #expect(probeWaiting)
+
+    hub.hold(ProtocolV1.Method.sessionPrompt)
+    let promptTask = Task { _ = try? await client.request(ProtocolV1.Method.sessionPrompt, payload: .object(["text": .string("hello")])) }
+    let promptSentOnRelay = await waitForCondition { hub.sockets(tag: "relay").first?.sentMethods.contains(ProtocolV1.Method.sessionPrompt) == true }
+    #expect(promptSentOnRelay)
+    #expect(await client.pendingBusinessWriteCount() == 1)
+    hub.answerManualHellos()
+
+    let upgradeResult = await upgradeTask.value
+    #expect(!upgradeResult)
+    #expect(hub.sockets(tag: "relay").first?.wasCancelled == false)
+    #expect(hub.sockets(tag: "lan").first?.wasCancelled == true)
+    #expect(hub.sockets(tag: "lan").first?.sentMethods == [ProtocolV1.Method.hello])
+    #expect(await client.currentConnectionOrigin() == relayURL)
+
+    hub.releaseHeld()
+    await promptTask.value
+    #expect(await waitForCondition { await client.pendingBusinessWriteCount() == 0 })
+
+    hub.setLANMode(.ok)
+    let afterPromptAttempt = await client.attemptDirectUpgrade()
+    #expect(afterPromptAttempt)
+    #expect(await client.currentConnectionOrigin() == lanURL)
+    let activeLan = try #require(hub.sockets(tag: "lan").last)
+    #expect(activeLan !== hub.sockets(tag: "lan").first)
+    #expect(activeLan.sentMethods == [ProtocolV1.Method.hello])
+    let relayPromptCount = hub.sockets(tag: "relay").first?.sentMethods.filter { $0 == ProtocolV1.Method.sessionPrompt }.count ?? 0
+    #expect(relayPromptCount == 1)
+    await client.stop()
+  }
+
+  @Test("request gate allows only pre-auth whitelist before paired hello and blocks spoofed notePaired writes")
+  func writeGateEnforcesPreAuthWhitelist() async throws {
+    let hubA = FakeSocketHub()
+    hubA.setLANMode(.manual)
+    let clientA = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok", lanOrigin: lanURL), hub: hubA)
+    await clientA.start()
+    defer { Task { await clientA.stop() } }
+    #expect(await waitForCondition { hubA.sockets(tag: "lan").first?.sentMethods.contains(ProtocolV1.Method.hello) == true })
+    let lanSocketA = try #require(hubA.sockets(tag: "lan").first)
+
+    let begin = try await clientA.request(ProtocolV1.Method.pairBegin, payload: .object(["token": .string("boot")]))
+    #expect(begin["ok"]?.boolValue == true)
+    let finish = try await clientA.request(ProtocolV1.Method.pairFinish)
+    #expect(finish["ok"]?.boolValue == true)
+    for method in [ProtocolV1.Method.sessionList, ProtocolV1.Method.boardApply, ProtocolV1.Method.sessionPrompt] {
+      do {
+        _ = try await clientA.request(method)
+        Issue.record("unexpectedly sent \(method) before hello finished")
+      } catch let failure as BridgeRequestFailure {
+        guard case .notConnected = failure else { Issue.record("expected notConnected, got \(failure)"); continue }
+      }
+    }
+    let expectedPreHello = [ProtocolV1.Method.hello, ProtocolV1.Method.pairBegin, ProtocolV1.Method.pairFinish].sorted()
+    #expect(lanSocketA.sentMethods.sorted() == expectedPreHello)
+    await clientA.stop()
+
+    let hubB = FakeSocketHub()
+    hubB.relayAuth = "unpaired"
+    let clientB = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok"), hub: hubB)
+    await clientB.start()
+    #expect(await waitForCondition { await clientB.state().isLive })
+    await clientB.notePaired()
+    #expect(await clientB.state() == .live(paired: true))
+    let relaySocketB = try #require(hubB.sockets(tag: "relay").first)
+    _ = try await clientB.request(ProtocolV1.Method.pairBegin)
+    for method in [ProtocolV1.Method.sessionList, ProtocolV1.Method.sessionPrompt] {
+      do {
+        _ = try await clientB.request(method)
+        Issue.record("unexpectedly sent \(method) on unpaired-auth socket")
+      } catch let failure as BridgeRequestFailure {
+        guard case .notConnected = failure else { Issue.record("expected notConnected, got \(failure)"); continue }
+      }
+    }
+    #expect(!relaySocketB.sentMethods.contains(ProtocolV1.Method.sessionList))
+    #expect(!relaySocketB.sentMethods.contains(ProtocolV1.Method.sessionPrompt))
+    await clientB.stop()
+  }
+
+  @Test("unpaired socket despite notePaired, tokenless client and pinned override all refuse active upgrade")
+  func unauthenticatedAndPinnedHold() async {
+    let saved = OriginLedger.announcement()
+    defer { OriginLedger.setAnnouncement(saved) }
+    do {
+      let hub = FakeSocketHub()
+      hub.relayAuth = "unpaired"
+      let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok"), hub: hub)
+      await client.start()
+      let live = await waitForCondition { await client.state().isLive }
+      #expect(live)
+      await client.notePaired()
+      let awaitedValue6 = await client.state() == .live(paired: true)
+      #expect(awaitedValue6)
+      await client.setLANAddress(lanURL)
+      let attempt = await client.attemptDirectUpgrade()
+      #expect(!attempt)
+      #expect(hub.count(tag: "lan") == 0)
+      await client.stop()
+    }
+    do {
+      let hub = FakeSocketHub()
+      let client = makeClient(configuration: BridgeConfiguration(origin: relayURL), hub: hub)
+      await client.start()
+      let live = await waitForCondition { await client.state().isLive }
+      #expect(live)
+      await client.setLANAddress(lanURL)
+      let attempt = await client.attemptDirectUpgrade()
+      #expect(!attempt)
+      #expect(hub.count(tag: "lan") == 0)
+      await client.stop()
+    }
+    do {
+      let hub = FakeSocketHub()
+      let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok", pinnedOrigin: true), hub: hub)
+      await client.start()
+      let live = await waitForCondition { await client.state().isLive }
+      #expect(live)
+      await client.setLANAddress(lanURL)
+      let attempt = await client.attemptDirectUpgrade()
+      #expect(!attempt)
+      #expect(hub.count(tag: "lan") == 0)
+      await client.stop()
+    }
+  }
+
+  @Test("active Relay dying during probe cancels handover instead of promoting stale direct candidate")
+  func relayDeathDuringProbeAbortsHandover() async {
+    let saved = OriginLedger.announcement()
+    defer { OriginLedger.setAnnouncement(saved) }
+    let hub = FakeSocketHub()
+    hub.setLANMode(.manual)
+    let slowRetry = ReconnectPolicy(baseDelay: .seconds(30), maximumDelay: .seconds(30), jitterFraction: 0, maximumAttempts: 20)
+    let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok"), hub: hub, policy: slowRetry)
+    await client.start()
+    defer { Task { await client.stop() } }
+    let live = await waitForCondition { await client.state().isLive }
+    #expect(live)
+    await client.setLANAddress(lanURL)
+
+    let upgradeTask = Task { await client.attemptDirectUpgrade() }
+    let probeWaiting = await waitForCondition { hub.manualHelloCount == 1 }
+    #expect(probeWaiting)
+
+    hub.sockets(tag: "relay").first?.finish(URLError(.networkConnectionLost))
+    let relayDown = await waitForCondition { !(await client.state().isLive) }
+    #expect(relayDown)
+    hub.answerManualHellos()
+
+    let upgraded = await upgradeTask.value
+    #expect(!upgraded)
+    #expect(hub.sockets(tag: "lan").first?.wasCancelled == true)
+    #expect(hub.sockets(tag: "lan").first?.sentMethods == [ProtocolV1.Method.hello])
+    let awaitedValue7 = await client.currentConnectionOrigin() != lanURL
+    #expect(awaitedValue7)
+    await client.stop()
+  }
+
+  @Test("unlisted unknown write during probe blocks handover and is never replayed to direct")
+  func unknownWriteDuringProbeBlocksHandover() async {
+    let saved = OriginLedger.announcement()
+    defer { OriginLedger.setAnnouncement(saved) }
+    let method = "future.experimentalWrite"
+    #expect(BridgeClient.isBusinessWrite(method))
+    #expect(!BridgeClient.isBusinessWrite(ProtocolV1.Method.sessionList))
+
+    let hub = FakeSocketHub()
+    hub.setLANMode(.manual)
+    let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok"), hub: hub)
+    await client.start()
+    defer { Task { await client.stop() } }
+    #expect(await waitForCondition { await client.state().isLive })
+    await client.setLANAddress(lanURL)
+
+    let upgradeTask = Task { await client.attemptDirectUpgrade() }
+    #expect(await waitForCondition { hub.manualHelloCount == 1 })
+
+    hub.hold(method)
+    let writeTask = Task { _ = try? await client.request(method, payload: .object(["v": .int(1)])) }
+    #expect(await waitForCondition { await client.pendingBusinessWriteCount() == 1 })
+    hub.answerManualHellos()
+    let upgradeResult = await upgradeTask.value
+    #expect(!upgradeResult)
+    #expect(hub.sockets(tag: "relay").first?.wasCancelled == false)
+    #expect(hub.sockets(tag: "lan").first?.wasCancelled == true)
+
+    hub.releaseHeld()
+    await writeTask.value
+    #expect(await waitForCondition { await client.pendingBusinessWriteCount() == 0 })
+    let lanMethods = hub.sockets(tag: "lan").first?.sentMethods ?? []
+    #expect(lanMethods == [ProtocolV1.Method.hello])
+    let relayWriteCount = hub.sockets(tag: "relay").first?.sentMethods.filter { $0 == method }.count ?? 0
+    #expect(relayWriteCount == 1)
+    await client.stop()
+  }
+
+  @Test("active upgrade probe rejects wrong or missing proto and mismatched host identity without touching Relay")
+  func probeProtoAndHostIdentityRefusalsKeepRelay() async {
+    let saved = OriginLedger.announcement()
+    defer { OriginLedger.setAnnouncement(saved) }
+    for badProto in [Int?(2), Int?(nil)] {
+      let hub = FakeSocketHub()
+      hub.lanProto = badProto
+      let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok"), hub: hub)
+      await client.start()
+      #expect(await waitForCondition { await client.state().isLive })
+      await client.setLANAddress(lanURL)
+      let attempt = await client.attemptDirectUpgrade()
+      #expect(!attempt)
+      #expect(hub.sockets(tag: "relay").first?.wasCancelled == false)
+      #expect(hub.sockets(tag: "lan").last?.wasCancelled == true)
+      #expect(await client.currentConnectionOrigin() == relayURL)
+      await client.stop()
+    }
+
+    do {
+      let hub = FakeSocketHub()
+      hub.relayHostIdentity = "host-A"
+      hub.lanHostIdentity = "host-B"
+      let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok"), hub: hub)
+      await client.start()
+      #expect(await waitForCondition { await client.state().isLive })
+      await client.setLANAddress(lanURL)
+      #expect(!(await client.attemptDirectUpgrade()))
+      #expect(hub.sockets(tag: "relay").first?.wasCancelled == false)
+      await client.stop()
+    }
+    do {
+      let hub = FakeSocketHub()
+      hub.relayHostIdentity = "host-A"
+      hub.lanHostIdentity = "host-A"
+      let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok"), hub: hub)
+      await client.start()
+      #expect(await waitForCondition { await client.state().isLive })
+      await client.setLANAddress(lanURL)
+      #expect(await client.attemptDirectUpgrade())
+      #expect(await client.currentConnectionOrigin() == lanURL)
+      await client.stop()
+    }
+  }
+
+  @Test("after handover pong replies on new socket and event seq restarts cleanly")
+  func pongAndSequenceStayOnNewDirectSocket() async throws {
+    let saved = OriginLedger.announcement()
+    defer { OriginLedger.setAnnouncement(saved) }
+    let hub = FakeSocketHub()
+    let client = makeClient(configuration: BridgeConfiguration(origin: relayURL, token: "tok"), hub: hub)
+    let tape = SignalBox()
+    await tape.start(client)
+    await client.start()
+    defer { Task { await client.stop(); await tape.stop() } }
+    #expect(await waitForCondition { await client.state().isLive })
+
+    let relaySocket = try #require(hub.sockets(tag: "relay").first)
+    relaySocket.push(.string(#"{"t":"ev","seq":1,"m":"test.tick","p":{}}"#))
+    relaySocket.push(.string(#"{"t":"ev","seq":2,"m":"test.tick","p":{}}"#))
+    #expect(await waitForCondition { tape.eventSeqs().count >= 2 })
+
+    await client.setLANAddress(lanURL)
+    #expect(await client.attemptDirectUpgrade())
+    let lanSocket = try #require(hub.sockets(tag: "lan").first)
+    #expect(lanSocket.sentMethods == [ProtocolV1.Method.hello])
+
+    lanSocket.push(.string(#"{"t":"ev","seq":1,"m":"test.tick","p":{}}"#))
+    #expect(await waitForCondition { tape.eventSeqs().last == 1 && tape.eventSeqs().count == 3 })
+
+    lanSocket.push(.string(try Envelope.ping(ts: 4242)))
+    #expect(await waitForCondition {
+      lanSocket.sentTexts.contains { text in
+        let body = decodeJSON(text)
+        return body["t"]?.stringValue == "pong" && body["ts"]?.doubleValue == 4242
+      }
+    })
+    #expect(relaySocket.sentTexts.allSatisfy { decodeJSON($0)["t"]?.stringValue != "pong" })
+    #expect(relaySocket.wasCancelled)
+
+    _ = try await client.request(ProtocolV1.Method.sessionList)
+    #expect(lanSocket.sentMethods.contains(ProtocolV1.Method.sessionList))
+    await client.stop()
+    await tape.stop()
+  }
+
+  @Test("OriginFailover wording is direct-first and never blames the relay for a direct failure")
+  func originFailoverDirectWording() throws {
+    let pair = OriginFailover(relay: relayURL, lan: lanURL)
+    let directFailure = LinkFailure(kind: .unreachable, detail: "connect timeout", origin: lanURL)
+    let authFailure = LinkFailure(kind: .unauthorized, detail: "token-invalid", origin: lanURL, cause: .credentialRejected)
+
+    #expect(pair.sentence(role: .lan, failure: directFailure, live: false) == directFailure.sentence)
+    #expect(pair.sentence(role: .lan, failure: authFailure, live: false) == authFailure.sentence)
+    let liveCopy = try #require(pair.sentence(role: .lan, failure: directFailure, live: true))
+    #expect(liveCopy.contains("direct") && liveCopy.contains("before the relay"))
+    #expect(!liveCopy.lowercased().contains("relay didn't answer"))
+
+    let idleDirect = try #require(pair.sentence(role: .lan, failure: nil, live: false))
+    #expect(!idleDirect.lowercased().contains("relay didn't answer") && idleDirect.contains("relay"))
+    let diag = try #require(pair.diagnostic(role: .lan, failure: directFailure, live: false))
+    #expect(diag.contains(lanURL.absoluteString) && diag.contains(relayURL.absoluteString))
+    #expect(pair.sentence(role: .relay, failure: authFailure, live: false) == authFailure.sentence)
+  }
+}

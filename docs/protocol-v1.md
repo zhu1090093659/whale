@@ -3109,3 +3109,55 @@ Android 使用 Firebase HTTP v1 的 **data-only** 消息，不使用会由系统
 - **不把 Firebase 私钥或 google-services 配置提交到公开仓**。
 - **不新增推送主题、状态表、已读回执或离线审批语义**；§38 的结论不动。
 
+---
+
+## 41. 自适应传输架构与多路径契约入口（2026-12-25，独立追加）
+
+状态：**追加 + 明确取代部分默认路由优先级**。不修改 §1–§40 的任何历史正文，不改冻结路径 `/ios/v1`，不改 `proto = 1`、既有信封类型、既有方法名、主题名与错误码语义；客户端从不只凭 `minor` 数字开启新传输行为。
+
+### 41.1 配套规范与传输元数据入口
+
+自适应传输的完整权威契约见配套文档 **[Whale 自适应传输与 P2P 直连契约 v1](./transport-p2p-v1.md)**（取舍记录见 [2026-12-25 架构决策](../.agents/notes/implemented/architecture/2026-12-25-p2p-transport-foundation.md)）。本节只做引用与兼容入口，避免把候选算法细节抄进冻结业务正文。
+
+- **新传输能力名**：`transport.p2p.v1`。客户端在 `hello.cap` 声明、宿主在 `hello.r.capabilities` 返回；双向都出现（且会话已配对）才采纳结构化签名候选包与带内 `hello.r.transport` 快照并启用结构化候选的代次/能力管理。宿主只在完整实现该契约且直连 WebSocket 监听/候选发布可用时才公告。**本地 legacy `url`/`origin` 适配候选的 LAN/direct 优先选路不要求此能力**。
+- **可选 `hello.r.transport` 对象**：携带 `version` / `hostIdentity` / `bootId` / `generation` / `issuedAt` / `expiresAt` / `candidates`（字段与线内校验规则见配套文档 §2–§4）。老客户端忽略该未知键；客户端只在客户端已声明、宿主 `capabilities` 同时公告 `transport.p2p.v1` 且 `hello.r.auth == "paired"` 时采用它，否则忽略。
+- **代次与过期**：候选快照的 `(hostIdentity, bootId, generation, expiresAt)`、客户端本地 `networkGeneration` 与每条 socket 的 `connectionGeneration` 分属不同命名空间，不可互相比较；候选过期后不得发起新拨号，但已通过 `hello` 且心跳健康的既有连接不因此强制断开。
+- **安全会话与同代续约补充契约**：`secure.session.v1` 每连接临时 ECDH + 已配对静态 P-256 transcript 签名、AES-256-GCM 双向加密、防重放、legacy 降级边界与 `readToken` 唯一加密下发 RPC `transport.rendezvous.v1` 见 **[secure.session.v1 安全会话契约](./transport-secure-v1.md)**；同代候选包租约续约（仅 `issuedAt`/`expiresAt`/`nonce`/`sig` 四个键可变、`generation` 与目录 epoch 不变）与 Bonjour/NSD/最近成功候选闭环规则见 [transport-p2p-v1](./transport-p2p-v1.md) §2.4、§5.5、§6.3。所有直连业务流量仍精确连接 `ws(s)://<authority>/ios/v1`。
+- **`minor` 与路径**：本仓追加本节不替仓外桥指定合并后的 `hello.r.minor` 数字；外部桥实现合并时可按其序列顺提。所有直连业务流量仍精确连接 `ws(s)://<authority>/ios/v1`。
+
+### 41.2 对 §37.7 与 §37.8 默认路由规则的取代范围
+
+在采用本节自适应路由的客户端路由表上，**本节取代 §37.7 的默认候选排序**（“自建中继 → 另一后缀中继 → 局域网”）——这一默认顺序同时适用于本地 legacy `url`/`origin` 适配候选与结构化候选，**不以 `transport.p2p.v1` 能力交集为前提**。`transport.p2p.v1` 双向能力交集仅门控结构化签名候选与带内快照的采纳；旧桥缺少该能力时只是不采纳结构化候选，**绝不回退成 Relay 优先**：
+
+1. 规范偏好层级为 **LAN（`tier = 0`）> WAN TCP（`tier = 1`）> WAN UDP / QUIC（`tier = 2`）> Relay（`tier = 3`）**。Relay 仅作最后保底；legacy 适配候选同样先拨直连/LAN、高层均失败或预算耗尽后才拨 Relay。已经处于 Relay 时保持业务不断，后台探测更优直连并在直连完成 `hello`、`paired` 鉴权与身份/元数据核对后按 §41.3 安全切换。
+2. **能力未接入业务数据面则该层/该能力不可选用**：当前标准 QUIC 数据面未实现，`tier = 2` 不得被选用；`transport.quic.v1` 与 `transport.nat-hole-punch.v1` 只是保留名，**严禁公告**。本轮新增的 Go STUN 监听、客户端 UDP cookie/STUN 实验模块与仓外桥可选 UPnP/NAT-PMP/PCP 端口映射（默认 `transportNat = false`，产出被动 TCP WebSocket 候选）不等于 QUIC 或 NAT 打洞数据面；交换候选、端口映射租约或看到 NAT 来源端口都不等于打洞成功。
+3. **§37.8 冷启动自造中继纪元的收窄**：未走本自适应路由的历史旧客户端仍按 §37.8 原文执行；已在本自适应路由表上的连接（含 legacy 适配候选构成的连接）在 Relay 已 live 时不再为了切到默认中继而拆链自造纪元，改用保持 Relay 在线的后台直连探测与 reconnect-style migration。
+4. **继续保留的历史规则**：
+   - §37.7 的地址类故障才切换候选、凭据类拒绝（指 `ok:false` 的 `unpaired` / `token-invalid` 与 HTTP 401/403，区别于下文 `hello` 成功 `auth:"unpaired"`，见 §41.3）不盲目轮询，以及中继地址准入与后缀派生校验在旧模式/中继候选上不变；
+   - [2026-10-25 决策](../.agents/notes/implemented/architecture/2026-10-25-relay-first-addresses-and-failover.md) 中的显式 `-WhaleOrigin` / `DSH_REMOTE_ORIGIN` 最高优先、单次拨号预算和 vault 不擅自改写地址设定不变；
+   - 本次只规定技术选路优先级，不改变既有中继权限与租约校验规则，也不引入新的订阅、计费或分发策略。
+
+### 41.3 单活写入、未知写与旧格式兼容
+
+- **reconnect-style migration（重连式迁移）与 `SingleActiveWriter`**：切换定义为 **probe `hello`（`paired`）+ 身份/元数据核对 → 写入门内原子切唯一 writer → 关闭旧 socket → 复用既有 Gap + `snapshot.since` 重连恢复**。预备直连在切换前只发 `hello` 探测，**不要求切换前拉取 `session.snapshot`，也不新增传输层 `realigning` 锁**。交接在串行写入门锁内一次性撤销旧租约（`close_old`）、递增 `writerGeneration`（`old + 1`）并授予新 socket 租约（`open_new`），同时把 `active` 切到新连接；锁外再关闭旧 socket 并发出连接 `Gap` 信号，由既有 `SessionStore`/`TranscriptController` 对齐路径拉取基线（满足 `session.snapshot.since.v1`、本地有基线游标且无重叠加载时用 `since` 游标，不可续传时回退整窗快照）。任意时刻至多一个连接持有有效 `WriterLease`（`connectionGeneration` + 单调 `writerGeneration`），目录 epoch 前进使旧验证转 `stale` 与模型约束见 [PeerRouteSelection.tla](../formal/tla/PeerRouteSelection.tla) 及配套文档 §8。**主动升级**额外要求冷却已结束、无在途业务写（`pendingWrite == 0`）且目标严格高于当前层级（线格式 `tier` 更小）。
+- **未知写绝不重放，`not_sent` 才可补发**：业务写一旦交给 socket/传输层而未收到权威 `res`，结果即可能为 `unknown`；切换直连、回退 Relay 或重连后都**不得自动重发**（`session.prompt` 的会话内 `requestId` 与 `board.apply` 的单连接幂等键都不能证明跨 socket 盲重放安全）。只有被写入门在交给 socket 前拒绝（旧租约失效、`writerActive == false` 或 `socket.send` 未接受）而确定未发出的 `not_sent` 请求，才可由上层按既有重连补发策略补发。只读查询和基线快照可在新连接用新 `id` 重建。详见配套文档 §8.3 与 [动作安全决策记录](../.agents/notes/implemented/architecture/2026-11-06-intent-safety-tiers-and-readback-receipts.md)。
+- **凭据失败（`hello` `ok:false` 的 `unpaired`/`token-invalid` 或 HTTP 401/403）与 `Live(paired:false)` 严格区分**：
+  - **凭据失败（不是 `Live(paired:false)`）**：WebSocket Upgrade 被 HTTP 401/403 拒绝，或 Upgrade 通过（101）后 `hello` 返回协议拒绝信封 `ok:false` 且 `e.code` 为 `unpaired`/`token-invalid`，属于**凭据/配对失败**（iOS `LinkFailure.Kind.unauthorized`，`isAddressFault == false`；Android `CredentialCandidateException`）。冷拨时 Android 把该候选记入 `credentialFailedIds`、返回 `DialResult.CredentialFailed` 并置 `LinkState.Failed` 停止自动连接循环；iOS 走 `FailoverWalk.step` 的 `.held` 分支，不切换到 `OriginFailover` 下一候选（仅在原目标按既有退避重试至上限）。两端都不换着地址轮询发送同一坏令牌，也不会因此进入 `Live(paired:false)`。
+  - **`hello` 成功但 `auth:"unpaired"` 的冷拨落 `Live(paired:false)`（仅供配对引导）**：Upgrade 通过且 `hello` 返回 **`ok:true`**、`r.auth == "unpaired"` 时，非升级探测的冷拨连接正常进入 `LinkState.Live(paired: false)`（iOS `dialAndHandshake`、Android `serveSession`）；显式配对引导也以此状态为起点。此时只放行未配对白名单 `hello`、`pair.begin`、`pair.finish`（及 `ping`/`pong`）——`pair.begin`/`pair.finish` 是配对引导方法而非普通业务写；普通业务写与业务基线要求 `paired == true`（Android `isLiveAndPaired`/写门 `writerActive`、iOS `activeSocketPairedAuth`），宿主对未配对白名单外方法在分派前一律回 `unpaired`。`Live(paired:false)` 不进入后台直连升级探测池（iOS 要求 `activeAuthenticated`，Android 只在 `currentPaired` 时启动 `upgradeProbeLoop`），不按地址故障轮询下一候选，`pair.finish` 取得新 `deviceToken` 后须重握手至 `auth == "paired"`（`Live(paired:true)`）才进入已配对业务。
+  - **已配对路由与后台升级中的 `auth != "paired"`（规范硬门 + 进程内目标抑制）**：已配对直连路由与升级探测硬门要求 `hello.r.auth == "paired"`；探测得到 `auth == "unpaired"` 或凭据拒绝时绝不提交切换、不替换当前已 live 的已配对连接。`ok:false` 凭据拒绝与 HTTP 401/403 不得轮询其它候选继续发送同一坏令牌，`auth == "unpaired"` 目标结束本轮探测并避免无意义周期重探。源码实现：iOS `RouteRacer` 对 `.credential` 与 `.unpairedHello` 都发出 `.recordCredentialFailure(candidateId:)` 写入 `RouteBook.credentialFailedIds`、取消在途探测并终止本轮（分别为 `.credentialFailure` / `.unpairedHello` halt），不记地址失败；冷竞速重启与后台升级以 `excludedCandidateIds` 排除这些目标。Android `probeRaceCandidate` 对 `!outcome.paired && (!allowUnpairedBootstrap || candidate.source != "legacy")` 调用 `routeBook.recordCredentialFailure`、加入 `credentialFailedIds` 并返回 `Failed(CREDENTIAL)`（不记地址失败），`RouteRacer` 遇 `CREDENTIAL` 结束本轮返回 `CREDENTIAL_FAILED`，`dialBestCandidate` 与 `upgradeProbeLoop` 补记 `credentialFailedIds` 并由 `RouteSelection.select` 跳过。冷拨 legacy 引导的 `auth:"unpaired"` 仍按 §41 与配套契约 §7.3 落 `Live(paired:false)`。该抑制是进程内凭据集合而非物理删除持久地址；Android 对应集成测试已通过，iOS 与真机证据以 [transport-implementation-status](./transport-implementation-status.md) 的当前记录为准。
+- **旧格式降级与能力门控范围**：
+
+| 场景 | 必须行为 |
+|---|---|
+| 新客户端 + 旧桥（`hello.r.capabilities` 缺席或不含 `transport.p2p.v1`） | 忽略 `hello.r.transport`、不采纳结构化签名候选、不发未知传输方法；但本地 legacy `url`/`origin` 适配候选仍按 **LAN/direct 优先、Relay 最后**选路（不要求 `transport.p2p.v1`），legacy 直连候选握手只要求 `proto == 1` 与 `auth == "paired"` 并同样遵守单活 writer 与切换后基线恢复 |
+| 旧客户端（`hello.cap` 不含 `transport.p2p.v1`） + 新宿主 | 新宿主照常服务冻结业务方法，不要求旧客户端提供候选/代次，旧客户端忽略 `hello.r.transport` |
+| 旧二维码 `url`/`origin`、字符串地址列表或旧 `?token=` URL | 由本地兼容适配器映射成非线上序列化的候选视图（`source = "legacy"`；`url` 按地址范围映射 tier 0/1，官方后缀中继 `origin` 映射 tier 3），本地 `bundleGeneration = 0` 只限本地使用；旧 `?token=` 不得进入新候选或日志 |
+| 未知候选枚举、`version` 不支持或 `tier` 校验失败 | 丢弃异常候选；无可用新候选时平滑回退已保存旧地址，不崩溃、不猜测直连地址 |
+
+### 41.4 验收与未验收边界
+
+本仓自动验证入口 [p2p-verification.yml](../.github/workflows/p2p-verification.yml) 已配置：`structure`（Bash 内建 glob/正则结构门禁）、`go`（`gofmt`、`go vet ./...`、`go test -race ./...`）、`ios`（`xcrun swift test` 与 `Whale.xcodeproj` generic `iphoneos` 无签名编译）、`android`（`testDebugUnitTest lintDebug`）、`network-integration`（Linux netns/veth/iptables 命名空间与真实 UDP socket 下 `WHALE_NAT_TEST=1` 跑 `TestNATNamespaceIntegration`）、`formal`（固定 `tla2tools`/`z3-solver` 跑含 `fixed_live` 与 `networkGeneration` 扩展的模型），并由 `verify`（`Verification gate`）统一要求选中 job 全 `success`、未选中 job 为 `skipped`。
+
+源码现状已比早期“未实现”前进：两端 `BridgeClient` 均已接入 `RouteRacer`、`RouteBook`、本地 `networkGeneration`、WSEC/`securePinned`、加密 `transport.rendezvous.v1` 取 `readToken` 与 Bearer `GET` 候选拉取；iOS 已接入 Bonjour、多来源 `makeRouteCandidatePool` 与 `learnInbandTransport` 带内学习（但无名为 `RouteSelection.select` 的符号，冷竞速回退仍走 `OriginFailover`），Android 通过 `WhaleApplication` 接入 NSD 并走 `RouteSelection.select`；仓外 `dsh-web` 桥的 `src/core/connection.ts`、`src/core/secure-session.ts`、`src/host/rendezvous.ts` 与 `src/host/host-transport.ts` 也已有对应服务端实现。Go `relayservice` 本身不终止 WSEC，Rendezvous 可选 `RELAY_RENDEZVOUS_SNAPSHOT_PATH` 提供单写者 JSON 文件跨重启持久化（默认仍内存）。仓外桥 `tsgo` 类型检查在 `dsh-web` 仓而非本工作流；Android、Go、形式化、Linux NAT 与仓外桥已有分项 CI 证据，iOS 仍待有效 runner，跨仓互操作、真机与生产部署仍待物理验收。完整分层与跨栈偏差见 [transport-implementation-status](./transport-implementation-status.md)。
+
+以下事项仍**未实现或未验收**，不得写成“已支持/已验收”：标准 QUIC 数据面与 tier 2 实跑；接入业务数据面的 TCP simultaneous-open 与 UDP NAT 打洞（`TcpPunchCoordinator`、`UdpPunchClient` 独立模块未接入 `BridgeClient` 主数据面，`simultaneous-open` 候选仍被服务端 `invalid-candidate` 拒绝）及真实运营商 CGNAT/对称 NAT/hairpin/IPv6-only 矩阵；零中断无缝 handover（当前是原子 writer 租约切换后走 Gap + `snapshot.since` 的 reconnect-style migration，存在短暂基线恢复窗口）；Rendezvous 多副本共享存储与 `accountservice` 会话 JWT 直读；外部桥 `transportDirect`（默认 `false`）、`transportMdns`/`transportNat`（均默认 `false`）在生产开启后的跨仓加密 RPC + `readToken` + HTTPS `GET` 端到端闭环；以及物理 iPhone 17 与 Android 真机跨网切换验收。此前终审发现的四项静态偏差已完成源码与文档修复，Android 与外部桥对应门禁已通过，iOS 对应证据仍待有效 runner；完整边界见 [配套契约 §12](./transport-p2p-v1.md#12-明确未验收边界) 与 [transport-implementation-status](./transport-implementation-status.md)。

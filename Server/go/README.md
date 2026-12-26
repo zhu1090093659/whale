@@ -85,6 +85,7 @@ CGO_ENABLED=0 go build -trimpath -o relay-service ./cmd/relayservice
 | `RELAY_TOKEN_SECRET` | 否 | 空 | relayToken 的 HMAC 密钥；缺了推送面登记与投递都 503 `NOT_CONFIGURED` |
 | `RELAY_GRANT_SECRET` | 否 | 空 | relay grant 的 HS256 密钥，签发与校验同一把；缺了 `POST /v1/relay/grant` 回 503 `not_configured`、内部端点恒 403 |
 | `RELAY_INTERNAL_SECRET` | 否 | 空 | 内部换判定端点的共享密钥。**账号服务与自建中继读的是同一个变量名**：中继侧没配它就不判档位（见下一节） |
+| `RELAY_RENDEZVOUS_SNAPSHOT_PATH` | 否 | 空（纯内存） | 仅 `relayservice` 读取的 Rendezvous JSON 快照文件路径；非空时必须为绝对路径（相对路径拒绝启动），显式开启单进程单写者快照持久化；留空保持原内存模式、重启即丢。详见下文 Rendezvous 节 |
 | `APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_BUNDLE_ID` / `APNS_PRIVATE_KEY_P8` | 否 | 空 | 四项齐备才向 APNs 发请求；缺了投递 503 `NOT_CONFIGURED` |
 | `FCM_PROJECT_ID` / `FCM_CLIENT_EMAIL` / `FCM_PRIVATE_KEY` / `FCM_ANDROID_APPLICATION_ID` | 否 | 空 | 四项齐备才向 FCM HTTP v1 发请求；Android 投递缺省时 503 `NOT_CONFIGURED` |
 | `FCM_API_BASE` / `FCM_TOKEN_URL` | 否 | Google 官方端点 | FCM 与 OAuth 端点覆盖，主要供本地测试 |
@@ -119,6 +120,29 @@ CGO_ENABLED=0 go build -trimpath -o relay-service ./cmd/relayservice
 两侧的环境变量是同一份契约，名字逐字相同：`RELAY_INTERNAL_SECRET`（账号服务校验、中继发送）与中继侧的 `RELAY_GRANT_URL`（缺省 `http://127.0.0.1:18787/internal/relay/grant`，只许回环：grant 是 30 天的凭据）。中继侧没配 `RELAY_INTERNAL_SECRET` 时它不判档位。
 
 协议层不动：`proto` 仍 1、`minor` 仍 21。`hello.r` 的能力名 `relay.tier.v1`、`hello.r.relay`、`relay.grant` 帧与名册 schema 4 都在宿主与手机那一侧；Go 中继只是透传管道，它读的只有 claim 正文里那一个 `grant` 键。
+
+## 候选 Rendezvous 控制面（`internal/relay/rendezvous.go`）
+
+最小候选会合挂在 `relayservice` 裸控制面上（不走子域名实例解析，也不改 `/ios/v1`、claim/attach 限流桶与租约表结构），路径与 wire 字段对齐 `docs/transport-p2p-v1.md`：`PUT` / `GET /rendezvous/v1/bundles/{hostIdentity}`。默认随进程开启；未显式设置 `RELAY_RENDEZVOUS_SNAPSHOT_PATH` 时全部状态在内存（最多 1024 个 `hostIdentity` 各留一份未过期快照，进程重启即丢，不共享多副本），不需要新环境变量或账号凭据。显式配置 `RELAY_RENDEZVOUS_SNAPSHOT_PATH` 可开启单进程单写者的 JSON 快照持久化（见下文「快照持久化与单进程文件锁」）。
+
+- **PUT 发布/刷新**：除包内 ES256 签名外，还要求请求头 `X-Relay-Lease-Id`（须匹配 `^[a-z0-9]{16}$`）指向一条未 release 且 `claimed_at` 距今 ≤ 24h 的租约，并以 `Authorization: Bearer <lease secret>`（须匹配 `^[a-zA-Z0-9_-]{43}$`）校验该租约 secret（与连接器同一 freshness 判据；格式或 secret 不符回 403 `auth-failed`，已释放/超 24h 回 403 `lease-stale`）。传输上非 loopback 明文 HTTP 一律 403 `tls-required`：判据为请求自带 TLS、或 `clientIP` 为回环地址、或对端 socket 是回环反向代理且带 `X-Forwarded-Proto: https`。未过期快照的某个 `hostIdentity` 绑定首个发布它的租约，其它租约写入回 403 `lease-mismatch`（快照过期清除后可重新绑定）；`POST /v1/relay/release` 成功后会同步删除该租约的全部 Rendezvous 快照，并阻止其继续发布（403 `lease-stale`）。路径 `{hostIdentity}` 非 43 位规范 base64url 字符回 400 `invalid-params`，非 `PUT`/`GET` 方法回 405 `method-not-allowed`。
+- **签名与候选校验**：`hostPublicKey` 为严格规范无填充 base64url（`Strict` 解码 + 重新编码逐字相等）编码的 P-256 SPKI DER，`SHA-256(spkiDER)` 的 base64url 必须同时等于路径参数与包内 `hostIdentity`。验签输入为 ASCII `"WhaleTransportBundleV1\n"` 拼接去掉 `sig` 后的 JCS（RFC 8785，整数限 `±(2^53-1)` 安全整数），签名为 64 字节 `r||s` 的无填充 base64url；**先验签再查时间窗/能力/候选**。JSON 在任意对象层级的重复键、非 UTF-8、尾随数据、超深嵌套（>64）和非规范 base64url 一律拒绝（400 `invalid-bundle`）。验签后时间窗判据：`expiresAt <= now` 回 400 `bundle-expired`；`issuedAt <= 0`、`issuedAt > expiresAt`、`expiresAt - issuedAt` > 120s 或 `issuedAt` > 当前时钟 +30s 回 400 `invalid-bundle`。`bootId`/`nonce` 各 16 字节（非规范回 `invalid-bundle`）；`capabilities` 为 1–16 个不重复非空串（≤64 字符）且必须含 `transport.p2p.v1`、拒绝 `transport.quic.v1` 与 `transport.nat-hole-punch.v1`（400 `invalid-capability`）；候选 ≤32 条（超出 400 `too-many-candidates`），逐条校验 `candidateId`（1–64 位 `[A-Za-z0-9_-]` 且不重复）、组合与重算 `tier` 一致、`origin`（≤512 字符、只能是显式十进制规范端口 `1...65535` 的 `ws(s)://authority`，无路径/查询/fragment/userinfo/空白/`@`）、`addressFamily` 匹配、非回环/通配/未指定/组播 IP、非冲突 tuple 与单候选 `expiresAt <= bundle.expiresAt`（违反回 400 `invalid-candidate`）。`simultaneous-open` 因无规范 tier 映射按 `invalid-candidate` 回 400；`server-reflexive` + `tcp/websocket` 同样回 `invalid-candidate`；非 LAN `udp/quic` 模型候选（tier 2）允许原样存储但服务端不据此声称 QUIC 已可调度。单请求体上限 32 KiB（超限 413 `body-too-large`），签名/长度问题回 403 `bad-signature`。
+- **代次与防重放**：同一 `(hostIdentity, bootId)` 下，相同 `generation` 且未签名 JCS 摘要相同（内容一致但 ECDSA 随机签名可不同）的幂等重发在锁内早退回 200 且不覆盖存储——**该早退分支不执行 `X-Rendezvous-Read-Token` 轮换、不回明文 `readToken`**，只在原令牌未过期时附 `readTokenExpiresAt`。同代不同内容回 409 `equivocation`，同 `bootId` 代次回退（含新 nonce 的旧代）回 409 `generation-rollback`。已见 `nonce` 重用回 409 `nonce-replayed`：`nonce` 跨 `bootId` 变化继承保留、每条保留至 `bundle.expiresAt + 30s`，每身份最多记 256 个未过期 `nonce`（超出回 429 `rate-limited` 且不附 `retryAfterMs`）。`bootId` 变化视为重启，`generation` 可从 1 重新计。
+- **读取凭据（与发布凭据分离）**：读取只认 `Authorization: Bearer <rendezvousReadToken>`，查询串 `?token=` 与租约 secret 均不作数。GET 也先过 `tls-required` 检查与 IP 桶；路径参数非 43 位格式先回 404 `bundle-unavailable`；无 Bearer 头回 401 `auth-failed`；快照不存在或已过 `expiresAt` 回 404 `{"error":"bundle-unavailable"}`（含 dummy 常数时间比对）；token 摘要错（常数时间比对）或已过期回 401 `auth-failed`。首次发布或旧 token 已过期时缺省由服务端生成 32 字节随机 `readToken`（无填充 base64url 43 字符），只在首次/自带自定义头/轮换时于 200 响应里返回明文 `readToken` 与 `readTokenExpiresAt`；后续普通刷新保留原摘要与原 `readTokenExpiresAt`（**不延长令牌寿命**），只回 `readTokenExpiresAt`，不回明文。发布方也可通过请求头 `X-Rendezvous-Read-Token` 自带或轮换令牌（`^[A-Za-z0-9_-]{32,86}$` 且严格 base64url 解码 ≥16 字节，非法回 400 `invalid-params`），一经普通新写入提交旧令牌立即失效且 `readTokenExpiresAt` 重置为 `now + 24h`。服务端只存令牌的 SHA-256 摘要；令牌有效期为 24h（独立过期，快照过期仍不可读）。返回体为 `{"bundle":<完整原签名包>}`，可另带 `"observed":{"ip":...,"port":...}`（取自 `RemoteAddr` 的连接来源观测，绝不写回签名包或候选）。
+- **限流与资源上限**：Rendezvous 使用独立窗口桶，不碰 claim 的 6 次/分钟 `id` 桶与 attach 桶：PUT 按来源 IP 120 次/分钟 + 按 `hostIdentity` 30 次/分钟，且 host 桶只在租约归属检查通过后扣费（其它租约无法用垃圾请求挤爆某宿主的发布配额）；GET 按来源 IP 300 次/分钟 + 按 `hostIdentity` 120 次/分钟，且 host 桶只在读取令牌校验通过后扣费。桶超限回 429 `rate-limited`（带 `retryAfterMs`）；存储满（默认 1024 个 `hostIdentity`，每 1s 或满容量时清扫）且无可清扫过期项、或 nonce 表满 256 个时回 429 `rate-limited`（不附 `retryAfterMs`）。转发头只在 socket 对端为回环时采信（`X-Real-IP` 优先，其次 `X-Forwarded-For` 最后一段）。
+
+### 快照持久化与单进程文件锁（`RELAY_RENDEZVOUS_SNAPSHOT_PATH`）
+
+Rendezvous 缺省仍是纯内存模式；只有显式设置 `RELAY_RENDEZVOUS_SNAPSHOT_PATH` 才启用 JSON 文件快照持久化（实现见 `internal/relay/rendezvous_store.go`，由 `cmd/relayservice` 在启动 HTTP 监听前调用 `ConfigureRendezvousSnapshot` 接线，并在退出时调用 `app.Close()`）。该能力仅用于**单进程、单写者**的自建中继，**不支持多副本，也不是多副本协调机制**。
+
+- **显式快照路径**：环境变量未设置或全为空白时保持内存模式（不写盘、不需要快照目录）；非空时必须为绝对路径（相对路径在配置加载与存储打开两层都会被拒绝，`relayservice` 以退出码 1 失败关闭）。父目录不存在时以 `0700` 自动创建（已存在目录不强制改权限）；快照目标不能是符号链接或目录，单文件上限 64 MiB。
+- **`0600` 权限**：快照文件与锁文件权限均强制为 `0600`（新建临时文件、原子重命名落盘后以及打开已存在快照时都会执行 `Chmod(0600)`）。`0600` 权限位在非 Windows 文件系统上精确生效；Windows 下仍需依靠受控用户目录与 NTFS ACL 做隔离。快照只保存 `readToken` 的 SHA-256 摘要（`readTokenSha256`），**明文 `readToken` 与租约 secret 绝不写入快照文件**。
+- **原子保存与写失败 fail-closed**：每次保存先写同目录临时文件 `.<文件名>.tmp-*`，设 `0600` 后 `fsync` 并关闭，再原子 `rename` 替换目标文件（非 Windows 下再 `fsync` 目录，Windows 忽略目录 `fsync` 不支持的错误），并发读者不会读到写了一半的文件。快照外层信封带 `schema=whale.relay.rendezvous`、`version=1`、SHA-256 `checksum` 与 `state`，解码使用 `DisallowUnknownFields` 且拒绝尾随 JSON 值。条目与限流桶变更及落盘在同一把 `rendezvousStore.mu` 下串行提交；运行期只要有一次保存失败就会锁存 `storageErr`，此后 PUT/GET（含进入处理前的 IP 限流扣费路径）一律回 503 `unavailable`，即使磁盘随后恢复也不再继续写或放行请求（须重启进程并从最后一次成功落盘的快照恢复）。
+- **单进程文件锁不是多副本锁**：打开存储时以 `O_CREATE|O_EXCL` 创建排他锁文件 `<path>.lock`（权限 `0600`，内容记录当前 pid）。若 `.lock` 已存在——无论是同机另一个写者正在使用，还是上次进程崩溃遗留的陈旧锁——本次打开直接报错拒绝启动（fail closed），**不会抢锁，也不会删除别人或陈旧的 `.lock`**；若打开成功但恢复/对账失败，本次创建的新锁会在 `Close()` 时清理，且不会覆盖原快照文件。正常退出（`app.Close()`）删除 `.lock`；进程崩溃后重启前，必须由运维确认原进程确已退出再手动删除陈旧的 `<path>.lock`。**该锁只是本机文件系统上的占位文件，不是跨主机租约、不是分布式锁，也不提供 NFS 等共享文件系统上的可靠互斥；严禁多个 `relayservice` 副本并发指向同一快照路径或共享目录。**
+- **重启恢复内容与租约对账**：快照恢复未过期 `entries`（原签名包、`contentHash`/`catalogHash`、`bootId`、代次 `generation`、`issuedAt`/`expiresAt`、来源观测 IP/端口）、绑定的 `leaseId`、`readTokenSha256` 摘要与 `readTokenExpiresAt`、未过期防重放 `nonces`（含跨代次继承保留的 nonce）以及当前窗口内的独立限流桶。恢复时对每条未过期条目重新验签并核对哈希、代次、时间字段与当前包 nonce 保护，再用 `DATABASE_PATH` 指向的 SQLite 租约表做启动对账：已 `release` 或 `claimed_at` 距今超过 24h（`ClaimTTL`）的租约对应条目会被剔除并立即落盘。进程在线时 `POST /v1/relay/release` 成功后也会同步删除该租约全部 Rendezvous 快照并持久化。
+- **损坏 fail closed**：JSON 截断/语法错误、尾随 JSON 值、信封或状态含未知字段、schema 或 version 不符、`checksum` 编码非法或与 `state` 摘要不符、条目元数据与签名包不一致、缺失当前有效 nonce、nonce/哈希/限流桶字段非法、或恢复条目数超过上限，都会使打开失败、`relayservice` 以退出码 1 退出；失败时保持原内存存储不变，**不会用空状态静默覆盖损坏文件**。修复方式是由运维从可信备份还原快照，或在确认数据可丢弃后显式移除损坏快照与陈旧锁文件再重启。
+
+契约文档 [docs/transport-p2p-v1.md](../../docs/transport-p2p-v1.md) §5.3–§5.4 与上文同步描述上述已落地接口（签名包之外绑定 `X-Relay-Lease-Id` + 租约 secret Bearer 做写授权与 host 绑定，首次/轮换 PUT 响应回 `readToken` / `readTokenExpiresAt` 等规则以本文与契约 §5.3 共同为准）。**当前跨端接线边界**：`readToken` 目前**只通过已认证 PUT 的 200 响应交给发布方**（持有租约 secret 的发布侧），`rendezvous_test.go` 的读取闭环也是由发布方拿该 `readToken` 执行 GET。**把 `readToken` 经可信配对引导或账号通道安全下发给真实已配对客户端、以及真实客户端持该 token 对 Rendezvous 做双端 GET 拉取的跨端链路尚未接线**；`accountservice` 会话 JWT 直读通道、多副本共享与生产公网部署均未实现/未验收；跨重启恢复仅在显式配置上述单写者快照路径时对本机单进程生效（默认内存模式重启即丢，多副本间也不共享），不得据此宣称多副本高可用或手机端到宿主的 Rendezvous 拉取已闭环。注意分层口径：本节 Rendezvous 的 401/403（`auth-failed` 等）是**候选源读取/发布授权**结果，与 `/ios/v1` WebSocket Upgrade 的 HTTP 401/403 或 `hello` 的 `ok:false` `unpaired`/`token-invalid`（客户端链路凭据失败）以及 `hello` 成功 `auth:"unpaired"` 冷拨落的 `Live(paired:false)` 配对引导分属不同层面，判据与客户端处置以 [docs/transport-p2p-v1.md](../../docs/transport-p2p-v1.md) §7.3 为准。
 
 ## 目录结构
 
@@ -169,7 +193,10 @@ Server/go/
   internal/relay/bridge.go        连接器会合点、流表与顶替语义
   internal/relay/stream.go        HTTP/WebSocket 流的搬运与出口字节记账
   internal/relay/server.go        路由、连接器与下游两条入口、两条限流窗口
-  cmd/relayservice/main.go        入口：配置、开租约库、24 小时 GC、监听
+  internal/relay/jcs.go           Rendezvous 验签用 RFC 8785 JCS（限安全整数）
+  internal/relay/rendezvous.go         候选 Rendezvous（/rendezvous/v1/bundles/，有界存储、代次与 nonce 防重放规则）
+  internal/relay/rendezvous_store.go   Rendezvous 可选 JSON 快照持久化（原子写、0600、单进程 .lock、租约对账、fail-closed）
+  cmd/relayservice/main.go             入口：配置、开租约库、24 小时 GC、可选 Rendezvous 快照/STUN/观测配置、监听
 ```
 
 ## 测试与验收
