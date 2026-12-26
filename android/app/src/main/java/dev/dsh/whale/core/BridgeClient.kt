@@ -142,6 +142,7 @@ class BridgeClient(
         val networkGeneration: Long,
         var catalogEpoch: Long,
         val useAead: Boolean,
+        val aeadSecret: String?,
     ) {
         @Volatile var rttMillis: Long = 0L
         lateinit var socket: WebSocket
@@ -1508,6 +1509,7 @@ class BridgeClient(
         val suppliedToken = tokenProvider()?.takeIf { it.isNotBlank() }
         val credential = resolveCredentialForToken(suppliedToken)
         val token = if (useAead) null else credential?.deviceToken?.takeIf { it.isNotBlank() } ?: suppliedToken
+        val aeadSecret = if (useAead) resolveAeadSecret(credential, suppliedToken) else null
         val request = Request.Builder().url(socketUri.toString()).apply {
             if (token != null) header("Authorization", "Bearer $token")
         }.build()
@@ -1517,6 +1519,7 @@ class BridgeClient(
             currentNetworkGeneration(),
             catalogEpochCounter.get(),
             useAead,
+            aeadSecret,
         )
         connection.credential = credential
         val auth = when {
@@ -1604,7 +1607,10 @@ class BridgeClient(
                 val status = response?.code
                 val suffix = status?.let { " HTTP $it" }.orEmpty()
                 val error = if (status == 401 || status == 403) {
-                    CredentialCandidateException((t.message ?: "socket failed") + suffix, t)
+                    CredentialCandidateException(
+                        "credential refused${suffix}: ${t.message ?: "socket failed"}",
+                        t,
+                    )
                 } else {
                     PathCandidateException((t.message ?: "socket failed") + suffix, t)
                 }
@@ -1619,8 +1625,9 @@ class BridgeClient(
             connection.aeadReady.complete(Unit)
             return
         }
+        val secret = connection.aeadSecret ?: throw PathCandidateException("AEAD connection has no pairing secret")
         val session = BridgeAeadSession(
-            secret = resolveAeadSecret(connection),
+            secret = secret,
             sendText = { wire -> connection.socket.send(wire) },
             onInnerText = { inner -> handleInnerText(inner, connection) },
             onReady = { connection.aeadReady.complete(Unit) },
@@ -1641,11 +1648,11 @@ class BridgeClient(
         }
     }
 
-    private fun resolveAeadSecret(connection: SocketConnection): String {
+    private fun resolveAeadSecret(credential: DeviceCredential?, suppliedToken: String?): String {
         pairingBootstrapToken?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-        val token = connection.credential?.deviceToken?.takeIf { it.isNotBlank() }
-            ?: tokenProvider()?.takeIf { it.isNotBlank() }
-            ?: throw CredentialCandidateException("pairing required: public relay needs a pairing token or paired device token")
+        val token = credential?.deviceToken?.takeIf { it.isNotBlank() }
+            ?: suppliedToken?.takeIf { it.isNotBlank() }
+            ?: throw PathCandidateException("pairing required: public relay needs a pairing token or paired device token")
         return AeadCrypto.sha256Hex(token)
     }
 
@@ -1670,7 +1677,7 @@ class BridgeClient(
         val detail = failure.message?.takeIf { it.isNotBlank() } ?: "AEAD session failed"
         log.write("WARN", detail)
         runCatching { connection.socket.close(1008, "AEAD policy violation") }
-        terminate(connection, CredentialCandidateException(detail, failure))
+        terminate(connection, PathCandidateException(detail, failure))
     }
     private fun handleSecureRecord(webSocket: WebSocket, data: ByteArray, connection: SocketConnection) {
         val inspection = SecureSession.inspectActiveInbound(data, isBinary = true)
@@ -1817,6 +1824,7 @@ class BridgeClient(
     }
 
     private fun failureForPending(connection: SocketConnection, method: String): BridgeRequestFailure {
+        if (isBusinessWriteMethod(method)) return BridgeRequestFailure.Disconnected(method)
         val recorded = connection.terminalError
         return when {
             recorded is BridgeRequestFailure -> recorded

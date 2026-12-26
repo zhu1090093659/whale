@@ -2,7 +2,7 @@ name: P2P verification
 
 on:
   push:
-    branches: [public-main]
+    branches: [main, public-main]
   pull_request:
   workflow_dispatch:
 

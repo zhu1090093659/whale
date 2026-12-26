@@ -530,7 +530,7 @@ class SecureBridgeTest {
         withTimeout(8_000) { client.secureActive.first { it } }
         assertTrue(client.isSecureSessionActive)
         assertEquals(1, host.flight1Count.get())
-        assertEquals(1, host.flight3VerifiedCount.get())
+        awaitTrue(5_000) { host.flight3VerifiedCount.get() == 1 }
         assertTrue(ProtocolV1.Capability.SECURE_SESSION in ProtocolV1.helloPayload(secureSession = true).stringList("cap"))
 
         val upgrade = host.server.takeRequest(2, TimeUnit.SECONDS)!!
@@ -812,7 +812,7 @@ class SecureBridgeTest {
         assertTrue(client.isSecureSessionActive)
         assertEquals(listOf(ProtocolV1.Method.HELLO), lan.plaintextMethods.toList())
         assertTrue(lan.plaintextBusinessMethods.isEmpty())
-        assertEquals(1, lan.flight3VerifiedCount.get())
+        awaitTrue(5_000) { lan.flight3VerifiedCount.get() == 1 }
 
         val answer = client.request(ProtocolV1.Method.SESSION_LIST)
         assertEquals("lan-secure", answer.string("via"))

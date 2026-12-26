@@ -108,7 +108,8 @@ public actor BridgeClient {
   public static let transportMessageBytes = ProtocolV1.maxFrameBytes
   public static let relayTierCapability = "relay.tier.v1"
   public static let relayGrantMethod = "relay.grant"
-  static let policyViolationClose = URLSessionWebSocketTask.CloseCode(rawValue: SecureSessionSpec.closePolicyViolation)
+  static let policyViolationClose: URLSessionWebSocketTask.CloseCode =
+    URLSessionWebSocketTask.CloseCode(rawValue: SecureSessionSpec.closePolicyViolation) ?? .policyViolation
 
   // MARK: - Liveness thresholds
   static let livenessTickInterval: Duration = .seconds(2)
@@ -864,18 +865,26 @@ public actor BridgeClient {
 
   private func currentSecureMaterial(hostIdentityHint: String?) -> SecureContextSummary {
     let hostRecord = matchingHostRecord()
-    let deviceID = secureOptions.deviceID ?? configuration.deviceID
-      ?? hostRecord?.deviceID.flatMap { $0.isEmpty ? nil : $0 }
-      ?? (secureOptions.autoDiscoverPairing
-        ? (try? HostCredentialVault(hostID: hostRecord?.id, secrets: SecretStore(service: SecretStore.appService)).loadDeviceID()) ?? nil
-        : nil)
+    var deviceID = secureOptions.deviceID ?? configuration.deviceID
+    if deviceID == nil, let storedDeviceID = hostRecord?.deviceID, !storedDeviceID.isEmpty {
+      deviceID = storedDeviceID
+    }
+    if deviceID == nil, secureOptions.autoDiscoverPairing {
+      let vault = HostCredentialVault(hostID: hostRecord?.id, secrets: SecretStore(service: SecretStore.appService))
+      deviceID = try? vault.loadDeviceID()
+    }
     let explicitKey = secureOptions.hostPublicKey ?? configuration.hostPublicKey
     let explicitIdentity = secureOptions.hostIdentity ?? configuration.hostIdentity
     let lookupIdentity = explicitIdentity ?? hostRecord?.hostIdentity
     let storePin = defaultTrustStore.load(deviceID: deviceID, hostIdentity: lookupIdentity)
       ?? defaultTrustStore.load(deviceID: deviceID, hostIdentity: nil)
-    let recordPin = hostRecord?.hostPublicKey.flatMap {
-      HostTrustPin(hostPublicKey: $0, hostIdentity: hostRecord?.hostIdentity, deviceID: deviceID, securePinned: hostRecord?.securePinned ?? false)
+    let recordPin: HostTrustPin?
+    if let hostRecord, let publicKey = hostRecord.hostPublicKey {
+      recordPin = HostTrustPin(
+        hostPublicKey: publicKey, hostIdentity: hostRecord.hostIdentity,
+        deviceID: deviceID, securePinned: hostRecord.securePinned ?? false)
+    } else {
+      recordPin = nil
     }
     let pin: HostTrustPin?
     if let explicitKey {
@@ -884,9 +893,14 @@ public actor BridgeClient {
       pin = recordPin ?? storePin
     }
     let pinnedIdentity = pin?.hostIdentity ?? lookupIdentity
-    let securePinned = secureOptions.securePinned || pin?.securePinned == true || storePin?.securePinned == true
-      || hostRecord?.securePinned == true
-      || (pinnedIdentity.flatMap { defaultTrustStore.load(deviceID: deviceID, hostIdentity: $0)?.securePinned } ?? false)
+    var securePinned = secureOptions.securePinned
+    if pin?.securePinned == true || storePin?.securePinned == true || hostRecord?.securePinned == true {
+      securePinned = true
+    }
+    if let pinnedIdentity,
+       defaultTrustStore.load(deviceID: deviceID, hostIdentity: pinnedIdentity)?.securePinned == true {
+      securePinned = true
+    }
     let signer: (any DeviceSigner)?
     if let injected = secureOptions.deviceSigner {
       signer = injected
@@ -1256,7 +1270,8 @@ public actor BridgeClient {
     networkContextKey = snapshot.networkContextKey
     if !hadSnapshot || previousContext != networkContextKey {
       networkGeneration &+= 1
-      routeBook.onNetworkGenerationChanged(networkGeneration, activeCandidateId: activeRouteCandidate?.candidateId)
+      routeBook.onNetworkGenerationChanged(
+        newNetworkGeneration: networkGeneration, activeCandidateId: activeRouteCandidate?.candidateId)
       bonjourDiscovery?.updateNetworkContext(networkGeneration: networkGeneration, networkContextKey: networkContextKey)
       _ = executeRaceActions(routeRacer.handleNetworkGenerationChanged(
         newNetworkGeneration: networkGeneration, nowMs: monotonicNowMs()))
@@ -1839,7 +1854,7 @@ public actor BridgeClient {
       helloOk: true, authPaired: activeSocketPairedAuth, identityMatched: identityMatched,
       secureSessionRequired: secureRequired, secureSessionActive: secureActive)
     guard evidence.isVerifiedPairedSuccess else { return }
-    routeBook.clearCredentialFailure(candidate.candidateId)
+    routeBook.clearCredentialFailure(candidateId: candidate.candidateId)
     _ = routeBook.recordSuccess(
       candidate: candidate, hostKey: routeBookHostKey(), networkContextKey: networkContextKey,
       rttMs: max(0, rttMs), evidence: evidence, networkGeneration: networkGeneration,
@@ -2307,18 +2322,18 @@ public actor BridgeClient {
         group.addTask {
           try await Task.sleep(for: timeout)
           try Task.checkCancellation()
-          socket.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: SecureSessionSpec.closePolicyViolation), reason: nil)
+          socket.cancel(with: Self.policyViolationClose, reason: nil)
           throw SecureBridgeError.handshakeTimeout
         }
         do {
           guard let codec = try await group.next() else {
-            socket.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: SecureSessionSpec.closePolicyViolation), reason: nil)
+            socket.cancel(with: Self.policyViolationClose, reason: nil)
             throw SecureBridgeError.handshakeFailed("probe handshake produced no result")
           }
           group.cancelAll()
           return codec
         } catch {
-          socket.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: SecureSessionSpec.closePolicyViolation), reason: nil)
+          socket.cancel(with: Self.policyViolationClose, reason: nil)
           group.cancelAll()
           throw error
         }
@@ -2438,7 +2453,7 @@ public actor BridgeClient {
           }
         } catch {
           let closeCode = (error as? SecureSessionError)?.closeCode ?? SecureSessionSpec.closePolicyViolation
-          abortSecureSocket(socket, generation: generation, closeCode: closeCode, error: error)
+          abortSecureSocket(socket: socket, generation: generation, closeCode: closeCode, error: error)
           throw error
         }
         continue
@@ -2520,7 +2535,7 @@ public actor BridgeClient {
     clearSecureSessionState()
     noteSocketFailure(error)
     failAllPending(reason: .disconnected(method: "connection"))
-    socket.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: closeCode), reason: nil)
+    socket.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: closeCode) ?? .policyViolation, reason: nil)
   }
   private func noteSocketFailure(_ error: any Error) { if socketFailure == nil { socketFailure = error } }
   private func waitForAeadReady(session: BridgeAeadSession, socket: any BridgeSocket) async throws {

@@ -424,7 +424,7 @@ struct StrictJSONParser {
           guard let sc = Unicode.Scalar(u1) else { throw RendezvousBundleError.invalidBundle }
           scalar = sc
         }
-        out.append(contentsOf: Array(String(sc).utf8))
+        out.append(contentsOf: Array(String(scalar).utf8))
       default:
         throw RendezvousBundleError.invalidBundle
       }
