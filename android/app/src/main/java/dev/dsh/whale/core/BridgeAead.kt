@@ -184,7 +184,7 @@ object AeadCrypto {
 
     fun sharedSecret(privateKey: PrivateKey, peerUncompressedPublic: ByteArray): ByteArray {
         val peer = decodeUncompressedPoint(peerUncompressedPublic)
-        val agreement = KeyAgreement.getInstance("EC")
+        val agreement = KeyAgreement.getInstance("ECDH")
         agreement.init(privateKey)
         agreement.doPhase(peer, true)
         val raw = agreement.generateSecret()

@@ -17,8 +17,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
@@ -111,13 +109,9 @@ class BridgeClientErrorTransparencyTest {
         val server = MockWebServer()
         startServer(server)
         val scope = newScope()
-        val upgradeRequest = AtomicReference<Request?>(null)
         val refusedOnce = AtomicBoolean(false)
         server.enqueue(
             MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    upgradeRequest.compareAndSet(null, response.request)
-                }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val obj = WireJson.parseToJsonElement(text) as? JsonObject
@@ -145,12 +139,10 @@ class BridgeClientErrorTransparencyTest {
                 assertTrue("expected handshake-failed in '${retrying.reason}'", retrying.reason.contains("handshake-failed"))
                 assertFalse(retrying.reason.contains("was cut off"))
             }
-            val req = upgradeRequest.get()
+            val req = server.takeRequest(2, TimeUnit.SECONDS)
             assertNotNull(req)
-            assertEquals("/ios/v1", req!!.url.encodedPath)
-            assertNull(req.url.encodedQuery)
-            assertNull(req.url.encodedFragment)
-            assertNull(req.header("Authorization"))
+            assertEquals("/ios/v1", req!!.path)
+            assertNull(req.getHeader("Authorization"))
         } finally {
             client.stop()
             scope.cancel()
@@ -191,7 +183,6 @@ class BridgeClientErrorTransparencyTest {
         startServer(server)
         val scope = newScope()
         val secret = "Vsndb8lXQNsoR0nHm4oAO6hmGAkhE6HRRsnWS-NUPbc"
-        val upgradeRequest = AtomicReference<Request?>(null)
         val confirmVerified = AtomicBoolean(false)
         val serverError = AtomicReference<String?>(null)
         val pongLatch = CountDownLatch(1)
@@ -202,9 +193,6 @@ class BridgeClientErrorTransparencyTest {
                 private var serverSender: AeadSender? = null
                 private var serverReceiver: AeadReceiver? = null
 
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    upgradeRequest.compareAndSet(null, response.request)
-                }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     try {
@@ -292,12 +280,10 @@ class BridgeClientErrorTransparencyTest {
             }
             assertTrue("client must answer inner ping with sealed pong", pongLatch.await(4, TimeUnit.SECONDS))
             assertNull("server side error: ${serverError.get()}", serverError.get())
-            val req = upgradeRequest.get()
+            val req = server.takeRequest(2, TimeUnit.SECONDS)
             assertNotNull(req)
-            assertEquals("/ios/v1", req!!.url.encodedPath)
-            assertNull(req.url.encodedQuery)
-            assertNull(req.url.encodedFragment)
-            assertNull(req.header("Authorization"))
+            assertEquals("/ios/v1", req!!.path)
+            assertNull(req.getHeader("Authorization"))
         } finally {
             client.stop()
             scope.cancel()

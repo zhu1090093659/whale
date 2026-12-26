@@ -407,7 +407,7 @@ class BridgeAeadTest {
         s.array("c2sSealed")!!.forEachIndexed { index, el ->
             val counterLong = index.toLong()
             val counterBytes = java.nio.ByteBuffer.allocate(8).putLong(counterLong).array()
-            val nonce = ByteArray(12) + counterBytes
+            val nonce = ByteArray(4) + counterBytes
             val aad = label + keys.transcript + byteArrayOf(1) + counterBytes
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keys.c2sKey, "AES"), GCMParameterSpec(128, nonce))
