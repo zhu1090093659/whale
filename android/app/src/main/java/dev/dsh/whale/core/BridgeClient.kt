@@ -85,6 +85,7 @@ data class WriterLease(
 private open class CandidateAttemptException(message: String, cause: Throwable? = null) : IOException(message, cause)
 private class PathCandidateException(message: String, cause: Throwable? = null) : CandidateAttemptException(message, cause)
 private class CredentialCandidateException(message: String, cause: Throwable? = null) : CandidateAttemptException(message, cause)
+private class AeadCandidateException(message: String, cause: Throwable? = null) : CandidateAttemptException(message, cause)
 
 data class SecureClientMaterial(
     val deviceId: String,
@@ -142,7 +143,6 @@ class BridgeClient(
         val networkGeneration: Long,
         var catalogEpoch: Long,
         val useAead: Boolean,
-        val aeadSecret: String?,
     ) {
         @Volatile var rttMillis: Long = 0L
         lateinit var socket: WebSocket
@@ -171,6 +171,7 @@ class BridgeClient(
         @Volatile var relayGrantSentWriterGeneration: Long = 0L
         @Volatile var flight2Frame: CompletableDeferred<ByteArray>? = null
         @Volatile var aeadSession: BridgeAeadSession? = null
+        @Volatile var aeadSecret: String? = null
         @Volatile var terminalError: Throwable? = null
     }
 
@@ -641,7 +642,6 @@ class BridgeClient(
             currentPaired = outcome.paired
             _hello.value = outcome.hello
             _hostCapabilities.value = outcome.capabilities
-            _secureActive.value = current.secureActive && current.secureCodec != null
             _activeHostIdentity.value = resolvedTrustedHostIdentity(current, outcome.hello, outcome.capabilities)
             _route.value = ActiveRoute(
                 candidateId = current.candidate.candidateId,
@@ -651,6 +651,7 @@ class BridgeClient(
                 connectionGeneration = current.generation,
                 writerGeneration = current.writerGeneration,
             )
+            _secureActive.value = current.secureActive && current.secureCodec != null
             startWatchdog(current)
             watchJob?.cancel()
             upgradeJob?.cancel()
@@ -897,6 +898,7 @@ class BridgeClient(
         val ordered = orderedCandidates()
         if (ordered.isEmpty()) return DialResult.Unavailable("no eligible route candidates")
         var lastReason = "no route candidates"
+        var aeadPolicyFailure = false
         val netGen = currentNetworkGeneration()
         val raceResult = routeRacer.race(
             candidates = ordered,
@@ -919,6 +921,7 @@ class BridgeClient(
                     lastReason = reason
                     log.write("LINK", "candidate tier=${candidate.tier} origin=${candidate.origin} failed: $reason")
                 },
+                onAeadFailure = { aeadPolicyFailure = true },
             )
         }
         return when (raceResult) {
@@ -933,13 +936,17 @@ class BridgeClient(
             }
             is RouteRaceResult.Ended -> when (raceResult.reason) {
                 RouteRaceEndReason.CREDENTIAL_FAILED -> {
-                    val failedId = raceResult.credentialFailedCandidateId
-                    if (failedId != null) {
-                        credentialFailedIds.add(failedId)
-                        routeBook.recordCredentialFailure(failedId)
+                    if (aeadPolicyFailure) {
+                        DialResult.Unavailable(lastReason)
+                    } else {
+                        val failedId = raceResult.credentialFailedCandidateId
+                        if (failedId != null) {
+                            credentialFailedIds.add(failedId)
+                            routeBook.recordCredentialFailure(failedId)
+                        }
+                        log.write("WARN", "credential refused on candidate $failedId; relay/direct cycling suppressed")
+                        DialResult.CredentialFailed("credential refused: $lastReason")
                     }
-                    log.write("WARN", "credential refused on candidate $failedId; relay/direct cycling suppressed")
-                    DialResult.CredentialFailed(lastReason)
                 }
                 RouteRaceEndReason.NETWORK_GENERATION_CHANGED -> DialResult.NetworkChanged
                 RouteRaceEndReason.ALL_FAILED -> DialResult.Unavailable(lastReason)
@@ -953,6 +960,7 @@ class BridgeClient(
         networkGeneration: Long,
         allowUnpairedBootstrap: Boolean,
         onFailureReason: (String) -> Unit = {},
+        onAeadFailure: () -> Unit = {},
     ): RouteProbeResult {
         currentCoroutineContext().ensureActive()
         if (!running.get()) return RouteProbeResult.Failed(RouteProbeFailureKind.ADDRESS)
@@ -993,6 +1001,10 @@ class BridgeClient(
             }
         } catch (cancel: CancellationException) {
             throw cancel
+        } catch (aead: AeadCandidateException) {
+            onAeadFailure()
+            onFailureReason(aead.message ?: "AEAD handshake failed")
+            RouteProbeResult.Failed(RouteProbeFailureKind.CREDENTIAL)
         } catch (credential: CredentialCandidateException) {
             routeBook.recordCredentialFailure(candidate.candidateId)
             credentialFailedIds.add(candidate.candidateId)
@@ -1508,8 +1520,8 @@ class BridgeClient(
         val useAead = isPublicAeadHostOverride?.invoke(host) ?: !isLocalHost(host)
         val suppliedToken = tokenProvider()?.takeIf { it.isNotBlank() }
         val credential = resolveCredentialForToken(suppliedToken)
+        val aeadSecret = if (useAead) resolveAeadSecret(credential) else null
         val token = if (useAead) null else credential?.deviceToken?.takeIf { it.isNotBlank() } ?: suppliedToken
-        val aeadSecret = if (useAead) resolveAeadSecret(credential, suppliedToken) else null
         val request = Request.Builder().url(socketUri.toString()).apply {
             if (token != null) header("Authorization", "Bearer $token")
         }.build()
@@ -1519,9 +1531,9 @@ class BridgeClient(
             currentNetworkGeneration(),
             catalogEpochCounter.get(),
             useAead,
-            aeadSecret,
         )
         connection.credential = credential
+        connection.aeadSecret = aeadSecret
         val auth = when {
             useAead -> "aead"
             token == null -> "none"
@@ -1607,10 +1619,7 @@ class BridgeClient(
                 val status = response?.code
                 val suffix = status?.let { " HTTP $it" }.orEmpty()
                 val error = if (status == 401 || status == 403) {
-                    CredentialCandidateException(
-                        "credential refused${suffix}: ${t.message ?: "socket failed"}",
-                        t,
-                    )
+                    CredentialCandidateException((t.message ?: "socket failed") + suffix, t)
                 } else {
                     PathCandidateException((t.message ?: "socket failed") + suffix, t)
                 }
@@ -1625,9 +1634,8 @@ class BridgeClient(
             connection.aeadReady.complete(Unit)
             return
         }
-        val secret = connection.aeadSecret ?: throw PathCandidateException("AEAD connection has no pairing secret")
         val session = BridgeAeadSession(
-            secret = secret,
+            secret = connection.aeadSecret ?: throw AeadCandidateException("AEAD secret missing before dial"),
             sendText = { wire -> connection.socket.send(wire) },
             onInnerText = { inner -> handleInnerText(inner, connection) },
             onReady = { connection.aeadReady.complete(Unit) },
@@ -1648,11 +1656,11 @@ class BridgeClient(
         }
     }
 
-    private fun resolveAeadSecret(credential: DeviceCredential?, suppliedToken: String?): String {
+    private fun resolveAeadSecret(credential: DeviceCredential?): String {
         pairingBootstrapToken?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
         val token = credential?.deviceToken?.takeIf { it.isNotBlank() }
-            ?: suppliedToken?.takeIf { it.isNotBlank() }
-            ?: throw PathCandidateException("pairing required: public relay needs a pairing token or paired device token")
+            ?: tokenProvider()?.takeIf { it.isNotBlank() }
+            ?: throw AeadCandidateException("pairing required: public relay needs a pairing token or paired device token")
         return AeadCrypto.sha256Hex(token)
     }
 
@@ -1677,7 +1685,7 @@ class BridgeClient(
         val detail = failure.message?.takeIf { it.isNotBlank() } ?: "AEAD session failed"
         log.write("WARN", detail)
         runCatching { connection.socket.close(1008, "AEAD policy violation") }
-        terminate(connection, PathCandidateException(detail, failure))
+        terminate(connection, AeadCandidateException(detail, failure))
     }
     private fun handleSecureRecord(webSocket: WebSocket, data: ByteArray, connection: SocketConnection) {
         val inspection = SecureSession.inspectActiveInbound(data, isBinary = true)
@@ -1824,7 +1832,6 @@ class BridgeClient(
     }
 
     private fun failureForPending(connection: SocketConnection, method: String): BridgeRequestFailure {
-        if (isBusinessWriteMethod(method)) return BridgeRequestFailure.Disconnected(method)
         val recorded = connection.terminalError
         return when {
             recorded is BridgeRequestFailure -> recorded
@@ -1841,7 +1848,12 @@ class BridgeClient(
         pending.entries.forEach { (id, waiter) ->
             if (waiter.connection === connection && pending.remove(id, waiter)) {
                 markUnknownWrite(waiter)
-                waiter.answer.completeExceptionally(failureForPending(connection, waiter.method))
+                val failure = if (waiter.isWrite) {
+                    BridgeRequestFailure.Disconnected(waiter.method)
+                } else {
+                    failureForPending(connection, waiter.method)
+                }
+                waiter.answer.completeExceptionally(failure)
             }
         }
     }

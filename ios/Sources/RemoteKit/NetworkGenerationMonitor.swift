@@ -328,10 +328,9 @@ public final class NetworkGenerationMonitor: @unchecked Sendable {
   private static func observe(_ path: NWPath) -> PathObservation {
     let interfaces = path.availableInterfaces
     let types = interfaces.map { interfaceTypeName($0.type) }
-    // NWPath exposes interfaces in the system's preferred order but has no public defaultInterface API.
-    let preferredInterface = interfaces.first
-    let defaultName = preferredInterface?.name
-    let defaultType = preferredInterface.map { interfaceTypeName($0.type) } ?? "none"
+    let activeInterface = interfaces.first(where: { path.usesInterfaceType($0.type) }) ?? interfaces.first
+    let defaultName = activeInterface?.name
+    let defaultType = activeInterface.map { interfaceTypeName($0.type) } ?? "none"
     let collected = collectInterfacePrefixes()
     let usesWiFi = path.usesInterfaceType(.wifi)
     let usesCellular = path.usesInterfaceType(.cellular)
