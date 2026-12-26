@@ -126,7 +126,7 @@ jobs:
           xcrun swift --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Swift package tests on macOS host
-        run: xcrun swift test
+        run: xcrun swift test --no-parallel
       - name: Build Whale.xcodeproj for generic iOS device without signing
         run: xcodebuild -project Whale.xcodeproj -scheme Whale -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO build
 
@@ -150,7 +150,7 @@ jobs:
           xcrun swift --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Swift package tests on macOS host
-        run: xcrun swift test
+        run: xcrun swift test --no-parallel
       - name: Build Whale.xcodeproj for generic iOS device without signing
         run: xcodebuild -project Whale.xcodeproj -scheme Whale -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO build
 
