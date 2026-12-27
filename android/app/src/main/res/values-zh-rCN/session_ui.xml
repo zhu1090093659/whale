@@ -381,6 +381,11 @@
     <string name="session_code_nowrap">不换行</string>
     <string name="session_code_output">输出</string>
     <string name="session_code_block">代码</string>
+    <string name="session_code_show_all">显示全部</string>
+    <string name="session_code_show_less">收起</string>
+    <string name="session_code_lines">%1$d 行</string>
+    <string name="session_tool_no_output_yet">还没有输出</string>
+    <string name="session_tool_no_output">没有输出</string>
     <string name="session_archive_running_action">归档…（会停止此运行）</string>
     <string name="session_copy_session_id">复制会话 ID</string>
     <string name="session_archive_message_running">%1$s 正在运行。归档会先停止本次运行，再把会话从列表移除。可在桌面端取消归档；此手机不提供撤销。</string>

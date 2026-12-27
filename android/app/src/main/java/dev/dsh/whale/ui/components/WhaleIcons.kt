@@ -29,6 +29,7 @@ internal object WhaleIcons {
     val Refresh: ImageVector get() = Lucide.RefreshCw
     val Edit: ImageVector get() = Lucide.Pencil
     val Copy: ImageVector get() = Lucide.Copy
+    val Wrap: ImageVector get() = Lucide.WrapText
     val Delete: ImageVector get() = Lucide.Trash2
     val Archive: ImageVector get() = Lucide.Archive
     val Restore: ImageVector get() = Lucide.ArchiveRestore

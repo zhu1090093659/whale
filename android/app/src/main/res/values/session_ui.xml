@@ -381,6 +381,11 @@
     <string name="session_code_nowrap">No wrap</string>
     <string name="session_code_output">Output</string>
     <string name="session_code_block">Code</string>
+    <string name="session_code_show_all">Show all</string>
+    <string name="session_code_show_less">Show less</string>
+    <string name="session_code_lines">%1$d lines</string>
+    <string name="session_tool_no_output_yet">No output yet</string>
+    <string name="session_tool_no_output">No output</string>
     <string name="session_archive_running_action">Archive… (stops this run)</string>
     <string name="session_copy_session_id">Copy session ID</string>
     <string name="session_archive_message_running">%1$s is running. Archiving stops this run first, then takes the session off the list. It can be unarchived from the desktop; this phone offers no undo here.</string>
