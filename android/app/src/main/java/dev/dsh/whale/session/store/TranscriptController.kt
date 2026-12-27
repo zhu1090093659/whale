@@ -392,8 +392,18 @@ internal class TranscriptController(
             val qIdx = current.queuedBehindTurn.indexOfLast { it.kind == TranscriptItem.Kind.USER && it.text == message.text }
             if (qIdx >= 0) {
                 val q = current.queuedBehindTurn.toMutableList()
-                q[qIdx] = q[qIdx].copy(attachments = message.attachments.ifEmpty { null })
-                updateState { s -> s.copy(queuedBehindTurn = q, threads = threads) }
+                val waiting = q.removeAt(qIdx)
+                val landed = waiting.copy(
+                    attachments = message.attachments.ifEmpty { waiting.attachments },
+                    delivery = null,
+                    deliveryFailure = null,
+                    isError = false,
+                    outboxEntryId = null,
+                    turn = turnCursor.liveUserMessage(),
+                    sourceKind = message.actor?.sourceKind ?: waiting.sourceKind ?: "user",
+                )
+                val rows = TranscriptStream.settleStreamingRows(current.transcript) + landed
+                updateState { s -> s.copy(transcript = rows, queuedBehindTurn = q, threads = threads) }
                 return
             }
             val idx = current.transcript.indexOfFirst { isQueuedRow(it, message.text) }

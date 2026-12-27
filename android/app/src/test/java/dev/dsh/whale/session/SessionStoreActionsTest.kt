@@ -231,6 +231,61 @@ class SessionStoreActionsTest {
         }
     }
 
+    @Test fun midTurnSteerLandsBetweenAnswerParts() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.goLive(true, emptySet())
+            h.store.open("s1")
+            h.settle()
+            assertTrue(h.store.send("start"))
+            h.settle()
+
+            suspend fun assistantText(seq: Long, text: String) {
+                h.bridge.emitEvent(seq, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                    put("sessionId", "s1"); put("kind", "text"); put("text", text)
+                })
+            }
+            assistantText(1L, "before steer.")
+            h.settle()
+            assertTrue(h.store.send("change course"))
+            h.settle()
+            assertEquals(listOf("change course"), h.store.state.value.queuedBehindTurn.map { it.text })
+
+            h.bridge.emitEvent(2L, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                put("sessionId", "s1"); put("kind", "user-message"); put("messageId", "m-steer"); put("text", "change course")
+            })
+            h.settle()
+            assertTrue(h.store.state.value.queuedBehindTurn.isEmpty())
+            assertEquals(
+                listOf("start", "before steer.", "change course"),
+                h.store.state.value.transcript.filter { it.text.isNotEmpty() }.map { it.text },
+            )
+
+            assistantText(3L, "after steer.")
+            h.settle()
+            assertEquals(
+                listOf("start", "before steer.", "change course", "after steer."),
+                h.store.state.value.transcript.filter { it.text.isNotEmpty() }.map { it.text },
+            )
+            assertTrue(h.store.send("later"))
+            h.settle()
+            assertEquals(listOf("later"), h.store.state.value.queuedBehindTurn.map { it.text })
+            h.bridge.emitEvent(4L, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                put("sessionId", "s1"); put("kind", "turn-end"); put("reason", "end_turn")
+            })
+            h.settle()
+            assertEquals(1, h.store.state.value.transcript.count { it.text == "change course" })
+            assertTrue(h.store.state.value.queuedBehindTurn.isEmpty())
+            assertEquals(
+                listOf("start", "before steer.", "change course", "after steer.", "later"),
+                h.store.state.value.transcript.filter { it.text.isNotEmpty() }.map { it.text },
+            )
+            assertTrue(h.store.state.value.turnRunning)
+        } finally {
+            h.close()
+        }
+    }
+
     @Test fun offlineOutboxPersistsRetriesWithSameRequestIdAndSurvivesRestart() = runTest {
         val h = StoreHarness(this)
         try {

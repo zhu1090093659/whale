@@ -85,6 +85,7 @@ import dev.dsh.whale.session.model.SessionPermissions
 import dev.dsh.whale.session.model.ToolCallInput
 import dev.dsh.whale.session.model.ToolPresenters
 import dev.dsh.whale.session.model.TranscriptItem
+import dev.dsh.whale.session.model.UsageTotals
 import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.ui.components.NavEntry
 import dev.dsh.whale.ui.components.WhaleBottomBar
@@ -292,11 +293,43 @@ class ScreenRenderTest(private val dark: Boolean) {
 
     @Test fun conversationPage() { showConversation(conversation); shoot("conversation") }
 
+    @Test fun conversationWithUsage() {
+        val usage = UsageTotals(
+            cumulativeTokens = 338_600_000, cacheReadTokens = 99_000, promptTokens = 100_000,
+            contextTokens = 254_400, turnCount = 8, stepCount = 136,
+            decodeTokens = 187_000, decodeMilliseconds = 1_000.0,
+        )
+        showConversation(conversation.copy(usage = usage))
+        shoot("conversation-usage")
+    }
+
     @Test fun conversationWithApproval() {
         showConversation(conversation.copy(approvals = listOf(ApprovalPrompt("a2", "s1", "git push origin main", "bash")))); shoot("conversation-approval")
     }
 
     @Test fun conversationMenu() { showConversation(conversation); tap("会话菜单"); awaitText("衍生会话"); shoot("conversation-menu") }
+
+    @Test fun ptcSubtoolsStayHiddenUntilTheirCardExpands() {
+        val state = conversation.copy(
+            turnRunning = true,
+            transcript = listOf(
+                TranscriptItem(TranscriptItem.Kind.USER, "检查工作区", id = "u1", fromPerson = true, turn = 1),
+                TranscriptItem(TranscriptItem.Kind.REASONING, "先检查代码。", id = "r1", turn = 1),
+                call("p1", "run_code", "{\"code\":\"await tools.read({ file_path: 'a.kt' })\",\"description\":\"检查代码\"}", result = "", done = false),
+                TranscriptItem(TranscriptItem.Kind.REASONING, "再检查目录。", id = "r2", turn = 1),
+                call("p2", "code_run", "{\"code\":\"await tools.bash({ command: 'ls' })\",\"description\":\"列出文件\"}"),
+            ),
+        )
+        showConversation(state)
+        awaitText("工具调用 · 2 项")
+        assertTrue(rule.onAllNodes(hasText("已启动 1 个工具")).fetchSemanticsNodes().isEmpty())
+        assertTrue(rule.onAllNodes(hasText("a.kt", substring = true)).fetchSemanticsNodes().isEmpty())
+        tapText("检查代码")
+        awaitText("已启动 1 个工具")
+        rule.waitForIdle()
+        assertTrue(rule.onAllNodes(hasText("a.kt", substring = true)).fetchSemanticsNodes().isNotEmpty())
+        shoot("ptc-expanded")
+    }
 
     private val modelPickerPreview = conversation.copy(
         turnRunning = false,

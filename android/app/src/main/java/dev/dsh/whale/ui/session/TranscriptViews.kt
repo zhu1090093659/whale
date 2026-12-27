@@ -115,7 +115,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val REMEMBERED_SURFACE_LIMIT = 24
-private const val COLLAPSED_CALLS = 3
 
 /** Past the end of any row: the list clamps it, which lands on the last row's bottom instead of its top. */
 private const val TAIL_OFFSET = 1_000_000
@@ -757,7 +756,7 @@ private fun ToolGroupHeader(group: ToolRunGroup, expanded: Boolean, onToggle: ()
     ProcessRow(
         edge = RunEdge.SINGLE,
         icon = WhaleIcons.Tool,
-        title = stringResource(R.string.session_tool_group_count, group.members.size),
+        title = stringResource(R.string.session_tool_group_count, group.toolCount),
         expanded = expanded,
         onToggle = onToggle,
         toggleDescription = if (expanded) stringResource(R.string.session_collapse_tool_call) else stringResource(R.string.session_expand_tool_call),
@@ -923,10 +922,6 @@ fun ToolCardView(
         }
     }
 
-    val summaryBlocks = remember(card.blocks) {
-        card.blocks.filterIsInstance<ToolBlock.Calls>().filter { it.calls.isNotEmpty() }
-    }
-    val foldedBlocks = remember(card.blocks) { card.blocks.filterNot { it is ToolBlock.Calls } }
     val hiddenForSession = state.questions.filter { it.sessionID == sessionId && it.key in state.hiddenQuestionKeys }
     val hiddenForCall = hiddenForSession.filter { it.callID == callId }
     val reopenCount = if (hiddenForCall.isNotEmpty()) hiddenForCall.size else hiddenForSession.size
@@ -934,7 +929,7 @@ fun ToolCardView(
     val failed = card.status == ToolCard.Status.FAILED
     val brokenImages = imagePaths.filter { state.toolImagePresentation(it).sentence != null }
     val offersQuestions = card.name == "ask_user_question" && hiddenForSession.isNotEmpty() && (card.status == ToolCard.Status.RUNNING || hiddenForCall.isNotEmpty())
-    val hasContent = expanded || summaryBlocks.isNotEmpty() || brokenImages.isNotEmpty() || offersQuestions
+    val hasContent = expanded || brokenImages.isNotEmpty() || offersQuestions
 
     ProcessRow(
         edge = edge,
@@ -965,13 +960,9 @@ fun ToolCardView(
         },
         content = if (!hasContent) null else {
             {
-                if (expanded && card.summary.isNotBlank()) {
-                    SelectionContainer { Text(card.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                }
-                summaryBlocks.forEach { block -> ToolBlockContent(block = block, expanded = expanded, sessionId = sessionId, sessionStore = sessionStore, state = state) }
                 if (expanded) {
-                    foldedBlocks.forEach { block -> ToolBlockContent(block = block, expanded = true, sessionId = sessionId, sessionStore = sessionStore, state = state) }
-                    if (foldedBlocks.isEmpty() && summaryBlocks.isEmpty() && rawText.isNotBlank() && card.kind != ToolKind.CODE) {
+                    card.blocks.forEach { block -> ToolBlockContent(block = block, expanded = true, sessionId = sessionId, sessionStore = sessionStore, state = state) }
+                    if (card.blocks.isEmpty() && rawText.isNotBlank() && card.kind != ToolKind.CODE) {
                         SelectionContainer {
                             Text(rawText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
                         }
@@ -1067,24 +1058,35 @@ private fun ToolBlockContent(
             }
         }
         is ToolBlock.Image -> ToolImageBlock(ref = block.image, sessionId = sessionId, sessionStore = sessionStore, state = state)
-        is ToolBlock.Calls -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val shown = if (expanded) block.calls else block.calls.take(COLLAPSED_CALLS)
-            Text(
-                text = stringResource(R.string.session_tools_started, block.calls.size),
-                style = MaterialTheme.typography.labelSmall,
-                color = WhaleTheme.colors.textFaint,
-                fontWeight = FontWeight.Medium,
-            )
-            shown.forEach { call ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(toolKindIcon(call.kind), contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(toolKindLabel(call.kind), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (call.detail != call.kind.label) {
-                        Text(text = call.detail, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        is ToolBlock.Calls -> if (expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.session_tools_started, block.calls.size),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = WhaleTheme.colors.textFaint,
+                    fontWeight = FontWeight.Medium,
+                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        block.calls.forEach { call ->
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(toolKindIcon(call.kind), contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(toolKindLabel(call.kind), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (call.detail != call.kind.label) {
+                                    Text(text = call.detail, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), maxLines = Int.MAX_VALUE, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
                 }
             }
-            if (block.calls.size > shown.size) RowMetaText(stringResource(R.string.session_more_calls, block.calls.size - shown.size))
         }
     }
 }

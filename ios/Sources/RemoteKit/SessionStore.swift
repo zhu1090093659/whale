@@ -1010,8 +1010,13 @@ public final class SessionStore {
     let verdict = userMessages.decide(messageID: message.messageID, text: message.text)
     if verdict != .duplicate,
        let index = queuedBehindTurn.lastIndex(where: { $0.kind == .user && $0.text == message.text }) {
-      queuedBehindTurn[index].attachments = message.attachments.isEmpty ? nil : message.attachments
-      log.write("EVENT", "user-message \(message.messageID ?? "-") " + "carried the prompt waiting behind the turn")
+      var row = queuedBehindTurn.remove(at: index)
+      if !message.attachments.isEmpty { row.attachments = message.attachments }
+      row.turn = turnCursor.liveUserMessage()
+      row.delivery = nil; row.deliveryFailure = nil; row.isError = false; row._outboxEntryID = nil
+      streamIndex.settleStreamingRows(in: &transcript)
+      transcript.append(row)
+      log.write("EVENT", "user-message \(message.messageID ?? "-") " + "landed at its recorded place in the running turn")
       return
     }
     if verdict != .duplicate, let index = transcript.firstIndex(where: { isQueuedRow($0, text: message.text) }) {

@@ -586,11 +586,10 @@ internal fun SessionDetailPane(
             }
 
             val totals = state.transcriptUsage.takeIf { !it.isEmpty } ?: state.usage
-            if (!totals.isEmpty) Surface(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 1.dp),
-                onClick = { activeSheet = DetailSheet.USAGE },
-                shape = RoundedCornerShape(8.dp),
-                color = androidx.compose.ui.graphics.Color.Transparent,
+            if (!totals.isEmpty) Box(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                    .clickable { activeSheet = DetailSheet.USAGE }.padding(vertical = 2.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = usageLineText(totals, usageWords()),
@@ -598,7 +597,7 @@ internal fun SessionDetailPane(
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
                     color = WhaleTheme.colors.textFaint,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 1.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }

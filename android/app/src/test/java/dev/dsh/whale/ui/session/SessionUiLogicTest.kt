@@ -694,7 +694,7 @@ class SessionUiLogicTest {
     }
 
     @Test
-    fun consecutiveToolCardsFormOneAutoRunningGroup() {
+    fun toolCardsAcrossReasoningFormOneAutoRunningGroup() {
         fun tool(id: String, running: Boolean = false) = TimelineItem.Row(
             TranscriptItem(
                 TranscriptItem.Kind.TOOL_CALL, "", id = id,
@@ -704,13 +704,16 @@ class SessionUiLogicTest {
             ),
         )
         val assistant = { id: String -> TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.ASSISTANT, "reply", id = id)) }
-        val entries = listOf(assistant("a1"), tool("t1", running = true), tool("t2"), assistant("a2"), tool("t3"))
+        val thought = { id: String -> TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.REASONING, "thinking", id = id)) }
+        val entries = listOf(assistant("a1"), tool("t1", running = true), thought("r1"), tool("t2"), assistant("a2"), tool("t3"))
         val groups = toolRunGroups(entries)
         assertEquals(1, groups.size)
         assertEquals("row/t1", groups[0].key)
-        assertEquals(listOf("row/t1", "row/t2"), groups[0].members.map { it.key })
+        assertEquals(listOf("row/t1", "row/r1", "row/t2"), groups[0].members.map { it.key })
+        assertEquals(2, groups[0].toolCount)
         assertTrue(groups[0].running)
-        assertEquals(1, toolRunGroups(entries.drop(1).dropLast(2)).let { it.size })
+        assertTrue(toolRunGroups(listOf(thought("r2"), tool("solo"))).isEmpty())
+        assertEquals(1, toolRunGroups(listOf(tool("a"), tool("b"))).size)
     }
 
     @Test

@@ -358,7 +358,6 @@
     <string name="session_usage_cached">%d%% cached</string>
     <string name="session_usage_context">ctx %s</string>
     <string name="session_permission_chip">Permissions</string>
-    <string name="session_more_calls">%1$d more calls</string>
     <string name="session_tool_kind_command">Run command</string>
     <string name="session_tool_kind_code">Code</string>
     <string name="session_tool_kind_read">Read</string>

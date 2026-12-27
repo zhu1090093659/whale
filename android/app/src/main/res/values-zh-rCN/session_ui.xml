@@ -358,7 +358,6 @@
     <string name="session_usage_cached">缓存 %d%%</string>
     <string name="session_usage_context">上下文 %s</string>
     <string name="session_permission_chip">权限</string>
-    <string name="session_more_calls">还有 %1$d 个调用</string>
     <string name="session_tool_kind_command">运行命令</string>
     <string name="session_tool_kind_code">运行代码</string>
     <string name="session_tool_kind_read">读取文件</string>

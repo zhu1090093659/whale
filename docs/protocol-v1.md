@@ -74,7 +74,7 @@
 - `session.list` 的 `title` 恒为 `""`：harness 的会话名册没有标题字段，标题只在重命名请求里出现。**名字的正规来源是 §9 的 `session.titles`**；`title` 字段为兼容保留（桥若已缓存到该会话的标题，可以顺手填上）。`updatedAt` 是 host 侧毫秒时间戳，`agentRunning` 由 `running` 字段映射。
 - `session.snapshot` 是**基线**，不是增量。它顺带**打开并持有**该会话的 follow 订阅，之后该会话的增量就以 `session.delta` 事件继续走这条连接。
   父卡补充（见 §8.2）：这条基线是 `session/follow` 的**开帧窗口**，桥侧固定带 `maxMessages: 200`，所以它**不保证覆盖全部历史**，并且可能整体拒绝 `snapshot-too-large`——草案里"完整基线"四个字读作"可替换本地记录的一份基线"，不是"全部历史"。
-- `session.prompt` 的模式固定为 `queue`；`clientTimeZone` 由服务端用 host 的 IANA 时区填充，客户端无法指定。`requestId` 是**幂等键**：同一会话内同一 `requestId` 只发送一次，重复调用直接回 `{accepted:true}` 而不再发送。
+- `session.prompt` 的发送模式由宿主当前 `ui-conversation.busyEnter` 决定（`steer` 或 `queue`，缺失或非法时回退 `queue`）；`clientTimeZone` 由服务端用 host 的 IANA 时区填充，客户端无法指定。`requestId` 是**幂等键**：同一会话内同一 `requestId` 只发送一次，重复调用直接回 `{accepted:true}` 而不再发送。持久 `user-message` 增量表示该消息已实际进入对话记录；客户端应在收到它时按当下位置落入时间线，不能因为发送时回合仍在运行就把它推迟到 `turn-end`。
 - `session.interrupt` 只取消当前回合，**不**断开订阅。
 - `session.snapshot` 会把基线里最老的整轮丢弃，直到能塞进一帧；连一轮都塞不下时以 `snapshot-too-large` 拒绝。
 
@@ -182,7 +182,7 @@
 | 每连接 `seq` 从 1 起 | `src/core/envelope.ts:159` |
 | 未配对只放行三个方法，无 loopback 豁免 | `src/core/connection.ts:245` |
 | `session.list` 的 `title` 恒为 `""`、`agentRunning = running` | `src/core/connection.ts:326,328` |
-| `session.prompt` 必带 `requestId`、模式 `queue`、host 时区 | `src/core/connection.ts:347-362` |
+| `session.prompt` 必带 `requestId`；模式取宿主 `busyEnter`（默认 `queue`），并带 host 时区 | `src/core/connection.ts:347-362` |
 | `hello` 的 `auth` 是判断是否带令牌的唯一手段 | `src/core/connection.ts:269` |
 | bootstrap token 30 s、nonce 60 s | `src/core/pairing.ts:13,15` |
 | 审批沉默两分钟按 `unavailable` 处理；`decision ∈ allowed-once\|rejected` | `src/core/approvals.ts:15,20` |

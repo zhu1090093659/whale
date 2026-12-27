@@ -559,24 +559,31 @@ fun runEdges(entries: List<TimelineItem>): List<RunEdge?> {
     }
 }
 
-/** A consecutive batch of tool cards between non-tool rows (normally two assistant messages). */
+/** A contiguous process block that contains more than one tool card, between assistant-facing boundaries. */
 data class ToolRunGroup(val key: String, val members: List<TimelineItem>) {
+    val toolCount: Int get() = members.count(::isToolCardRow)
     val running: Boolean get() = members.any { member ->
         (member as? TimelineItem.Row)?.item?.card?.status == dev.dsh.whale.session.model.ToolCard.Status.RUNNING
     }
 }
 
+private fun isToolCardRow(entry: TimelineItem): Boolean =
+    (entry as? TimelineItem.Row)?.item?.card != null
+
 fun toolRunGroups(entries: List<TimelineItem>): List<ToolRunGroup> {
     val groups = ArrayList<ToolRunGroup>()
     val current = ArrayList<TimelineItem>()
     fun flush() {
-        if (current.size > 1) groups += ToolRunGroup(current.first().key, current.toList())
+        if (current.count(::isToolCardRow) > 1) groups += ToolRunGroup(current.first().key, current.toList())
         current.clear()
     }
     for (entry in entries) {
-        val row = entry as? TimelineItem.Row
-        val member = row != null && !row.waitsForTurn && row.item.card != null && row.item.card.name != "ui.present"
-        if (member) current += entry else flush()
+        if (!isProcessRow(entry)) {
+            flush()
+            continue
+        }
+        current += entry
+        if ((entry as? TimelineItem.Row)?.thread != null) flush()
     }
     flush()
     return groups
