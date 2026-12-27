@@ -80,7 +80,7 @@ class BridgeClientErrorTransparencyTest {
         val scope = newScope()
         server.enqueue(
             MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
+                override fun onMessage(webSocket: WebSocket, text: String) {
                     webSocket.close(1000, "close-reason-marker")
                 }
             }),

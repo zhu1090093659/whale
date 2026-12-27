@@ -107,7 +107,7 @@
 
 - 环境：Windows 10，精简 MSYS bash（`MSYS_NT-10.0-19045`，无 `cygpath`，有 `pwd -W`）。
 - Java：Eclipse Temurin JDK `21.0.13.1+2`（官方 zip，SHA-256 校验通过）。
-- TLC：`tla2tools.jar`（TLA+ GitHub `v1.8.0` release 资产，SHA-256 `9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1` 校验通过），实际启动打印 `TLC2 Version 2026.12.24.201134 (rev: cc8aa01)`。
+- TLC：`tla2tools.jar`（TLA+ GitHub `v1.8.0` release 资产，SHA-256 `660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8` 校验通过），实际启动打印 `TLC2 Version 2026.12.24.201134 (rev: cc8aa01)`。
 - Z3：Python `3.15.3` + `z3-solver` `5.5.0.0`（Z3 版本 `5.5.0`；官方 wheel SHA-256 `da263914d924fae7893d4c85a6fcecfe5fd114a6db44919d38ed7b7ff7efef5c` 校验通过后离线安装到仓外 venv）。
 - Windows 兼容说明：`formal/run.sh` 新增 `win_path`（仅在 `MINGW*/MSYS*/CYGWIN*` 下用 `pwd -W` 把已存在的 cfg/metadir/tla 路径转为 Java/TLC 可识别的原生反斜杠路径；macOS 分支原样返回）。该改动同时用于复跑原有 5 个 TLA+ 模块并全部通过。
 
