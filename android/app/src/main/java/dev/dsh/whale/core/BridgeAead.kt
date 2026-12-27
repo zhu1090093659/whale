@@ -430,10 +430,6 @@ class BridgeAeadSession(
 
     fun handleWireText(text: String) {
         if (failed) return
-        if (text.toByteArray(StandardCharsets.UTF_8).size > ProtocolV1.MAX_FRAME_BYTES) {
-            fail(BridgeAeadException("AEAD protocol error: frame exceeds maximum size"))
-            return
-        }
         val obj = try {
             WireJson.parseToJsonElement(text) as? JsonObject
         } catch (_: Exception) {

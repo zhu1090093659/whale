@@ -24,7 +24,8 @@ class EventLog(private val capacity: Int = 500) {
         get() = TrafficSummary(receivedBytes.get(), sentBytes.get(), receivedFrames.get(), sentFrames.get())
 
     fun write(tag: String, message: String) {
-        val bounded = if (message.length > MAX_MESSAGE_CHARS) message.take(MAX_MESSAGE_CHARS) + "… <${message.length - MAX_MESSAGE_CHARS} chars omitted>" else message
+        val clean = redactSecrets(message)
+        val bounded = if (clean.length > MAX_MESSAGE_CHARS) clean.take(MAX_MESSAGE_CHARS) + "… <${clean.length - MAX_MESSAGE_CHARS} chars omitted>" else clean
         _records.update { (it + EventRecord(Instant.now(), tag, bounded)).takeLast(capacity) }
     }
 
@@ -47,18 +48,28 @@ class EventLog(private val capacity: Int = 500) {
         return try {
             sanitize(WireJson.parseToJsonElement(frame)).toString()
         } catch (_: Exception) {
-            frame.replace(SECRET_PATTERN, "$1$2<redacted>")
+            redactSecrets(frame)
         }
     }
 
+    private fun redactSecrets(text: String): String = SECRET_PATTERN.replace(text, "$1<redacted>")
+
     private companion object {
         const val MAX_MESSAGE_CHARS = 2048
-        val SECRET_PATTERN = Regex("(token|deviceToken|Authorization)(\\s*[=:]\\s*)[^,\\s}]+")
+        val SECRET_KEYS = setOf(
+            "token", "devicetoken", "readtoken", "grant", "authorization", "privatekey",
+            "privatescalar", "ephemeralprivatescalar", "secret", "leasesecret", "prk",
+            "kc2s", "ks2c", "kconfirmc", "kconfirms", "sharedsecret",
+        )
+        val SECRET_PATTERN = Regex(
+            "(\"?(?:token|deviceToken|readToken|grant|Authorization|privateKey|privateScalar|ephemeralPrivateScalar|leaseSecret|secret|prk|kC2S|kS2C|kConfirmC|kConfirmS|sharedSecret)\"?\\s*[=:]\\s*\"?(?:bearer\\s+)?)([^\",\\s}]+)",
+            RegexOption.IGNORE_CASE,
+        )
     }
 
     private fun sanitize(element: JsonElement): JsonElement = when (element) {
         is JsonObject -> JsonObject(element.mapValues { (key, value) ->
-            if (key.equals("token", true) || key.equals("deviceToken", true) || key.equals("authorization", true)) {
+            if (key.lowercase() in SECRET_KEYS) {
                 JsonPrimitive("<redacted>")
             } else sanitize(value)
         })

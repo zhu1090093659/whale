@@ -21,15 +21,12 @@ struct ToolCardView: View {
         isExpanded
           ? String(localized: "Collapses this tool call")
           : String(localized: "Expands this tool call"))
-      ForEach(Array(summaryBlocks.enumerated()), id: \.offset) { _, block in
-        ToolBlockView(block: block, isExpanded: isExpanded)
-      }
       imageSentence
       reopenControl
-      if isExpanded, !foldedBlocks.isEmpty {
+      if isExpanded, !card.blocks.isEmpty {
         VStack(alignment: .leading, spacing: DS.Space.s) {
-          ForEach(Array(foldedBlocks.enumerated()), id: \.offset) { _, block in
-            ToolBlockView(block: block, sessionID: sessionID)
+          ForEach(Array(card.blocks.enumerated()), id: \.offset) { _, block in
+            ToolBlockView(block: block, sessionID: sessionID, isExpanded: true)
           }
         }
       }
@@ -73,18 +70,6 @@ struct ToolCardView: View {
         }
         .buttonStyle(.plain).disabled(!retryable).accessibilityHint(retryable ? String(localized: "Tries again") : "")
       }
-    }
-  }
-  private var summaryBlocks: [ToolBlock] {
-    card.blocks.filter { block in
-      guard case .calls(let calls) = block else { return false }
-      return !calls.isEmpty
-    }
-  }
-  private var foldedBlocks: [ToolBlock] {
-    card.blocks.filter { block in
-      if case .calls = block { return false }
-      return true
     }
   }
   @ViewBuilder private var reopenControl: some View {

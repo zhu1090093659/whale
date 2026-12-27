@@ -16,15 +16,19 @@ import dev.dsh.whale.session.model.TranscriptRender
 import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.session.wire.SessionBridge
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
@@ -148,7 +152,14 @@ internal class GatedCacheStore(
     private val delegate: dev.dsh.whale.session.cache.SessionCacheStore,
     private val onReadQuestions: (suspend (List<dev.dsh.whale.session.cache.CachedPendingQuestion>) -> Unit)? = null,
     private val onReadOutbox: (suspend (List<dev.dsh.whale.session.model.OutboxEntry>) -> Unit)? = null,
+    private val onReadTranscript: (suspend () -> Unit)? = null,
 ) : dev.dsh.whale.session.cache.SessionCacheStore by delegate {
+    override suspend fun loadTranscript(sessionId: String): dev.dsh.whale.session.cache.CachedTranscript? {
+        val snapshot = delegate.loadTranscript(sessionId)
+        onReadTranscript?.invoke()
+        return snapshot
+    }
+
     override suspend fun loadPendingQuestions(): List<dev.dsh.whale.session.cache.CachedPendingQuestion> {
         val snapshot = delegate.loadPendingQuestions()
         onReadQuestions?.invoke(snapshot)
@@ -873,6 +884,63 @@ class SessionStoreSyncTest {
         }
     }
 
+    @Test fun reopeningRecentSessionPaintsMemoryImmediatelyAndRefreshesQuietly() = runTest {
+        val backing = dev.dsh.whale.session.cache.InMemorySessionCache()
+        var diskReads = 0
+        val gated = GatedCacheStore(backing, onReadTranscript = { diskReads += 1 })
+        val h = StoreHarness(this, cache = gated)
+        var gate: CompletableDeferred<Unit>? = null
+        var opener: Job? = null
+        try {
+            h.bridge.enqueue(
+                ProtocolV1.Method.SESSION_SNAPSHOT,
+                snapshotPayload(100L, listOf(userEntry(1, "recent prompt"))),
+            )
+            h.goLive(true, setOf(ProtocolV1.Capability.SNAPSHOT_SINCE))
+            h.store.open("recent")
+            h.settle()
+            assertEquals(1, h.store.state.value.transcript.size)
+            assertEquals(1, diskReads)
+            val cachedRow = h.store.state.value.transcript.single()
+
+            h.store.closeSelectedSession()
+            assertEquals(0, h.store.state.value.transcript.size)
+
+            gate = CompletableDeferred()
+            h.bridge.beforeRespond = { method, _ ->
+                if (method == ProtocolV1.Method.SESSION_SNAPSHOT) gate.await()
+            }
+            h.bridge.enqueue(
+                ProtocolV1.Method.SESSION_SNAPSHOT,
+                snapshotPayload(101L, listOf(userEntry(2, "newer host row"))),
+            )
+            opener = h.scope.launch { h.store.open("recent") }
+            h.settle()
+
+            val reopened = h.store.state.value
+            assertEquals("recent", reopened.selectedSessionId)
+            assertEquals(1, reopened.transcript.size)
+            assertEquals(cachedRow.id, reopened.transcript.single().id)
+            assertEquals(HistoryStatus.READY, reopened.historyStatus)
+            assertFalse("cached reopen must not show the blocking refresh indicator", reopened.aligning)
+            assertEquals("memory cache must avoid a disk parse on reopen", 1, diskReads)
+            assertEquals(
+                "reopen must ask only for the delta after the cached baseline",
+                100L,
+                h.bridge.callsTo(ProtocolV1.Method.SESSION_SNAPSHOT).last().payload.long("sinceSeq"),
+            )
+
+            gate.complete(Unit)
+            h.settle()
+            opener.join()
+        } finally {
+            gate?.complete(Unit)
+            h.bridge.beforeRespond = null
+            opener?.cancel()
+            h.close()
+        }
+    }
+
     @Test fun initialRestoreDoesNotReviveRetiredOrExpiredCards() = runTest {
         val backing = dev.dsh.whale.session.cache.InMemorySessionCache()
         val qPayload = buildJsonObject {
@@ -947,6 +1015,69 @@ class SessionStoreSyncTest {
             val m1Restored = h.store.state.value.outbox.first { it.id == "m1-id" }
             assertEquals("req-m1-fixed", m1Restored.requestId)
         } finally {
+            h.close()
+        }
+    }
+
+    @Test fun cancellingOpenCallerDoesNotAbortStoreOwnedSnapshot() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.goLive(true)
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            h.bridge.beforeRespond = { method, _ ->
+                if (method == ProtocolV1.Method.SESSION_SNAPSHOT) {
+                    started.complete(Unit)
+                    release.await()
+                }
+            }
+            val caller = launch { h.store.openSession("s1") }
+            runCurrent()
+            started.await()
+
+            caller.cancel()
+            runCurrent()
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals("s1", h.store.state.value.selectedSessionId)
+            assertEquals(HistoryStatus.READY, h.store.state.value.historyStatus)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test fun closeAndReopenDuringPendingOpenStartsFreshLoad() = runTest {
+        val h = StoreHarness(this)
+        val release = CompletableDeferred<Unit>()
+        try {
+            h.goLive(true)
+            val started = CompletableDeferred<Unit>()
+            var snapshots = 0
+            h.bridge.beforeRespond = { method, _ ->
+                if (method == ProtocolV1.Method.SESSION_SNAPSHOT) {
+                    snapshots += 1
+                    if (snapshots == 1) {
+                        started.complete(Unit)
+                        release.await()
+                    }
+                }
+            }
+            launch { h.store.openSession("s1") }
+            runCurrent()
+            started.await()
+
+            h.store.closeSelectedSession()
+            launch { h.store.openSession("s1") }
+            runCurrent()
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(2, snapshots)
+            assertEquals("s1", h.store.state.value.selectedSessionId)
+            assertEquals(HistoryStatus.READY, h.store.state.value.historyStatus)
+        } finally {
+            release.complete(Unit)
             h.close()
         }
     }

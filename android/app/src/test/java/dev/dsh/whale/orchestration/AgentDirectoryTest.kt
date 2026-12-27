@@ -4,10 +4,13 @@ package dev.dsh.whale.orchestration
 
 import dev.dsh.whale.core.BridgeFailure
 import dev.dsh.whale.core.BridgeRequestFailure
+import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.core.WireJson
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -133,6 +136,33 @@ class AgentDirectoryTest {
         val sEmpty = AgentDirectoryStore(fEmpty, capabilities = ::agentsCap)
         assertTrue(sEmpty.loadPresets())
         assertEquals(OrchestrationText.AGENTS_PRESET_REGISTRY_EMPTY, sEmpty.state.value.errorMessage)
+    }
+
+    @Test fun eachFreshLiveConnectionReloadsThePresetRoster() = runTest {
+        val fake = FakeAgentDirectoryTransport()
+        fake.listSteps.add { j("""{"presets":[{"id":"first"}]}""") }
+        fake.listSteps.add { j("""{"presets":[{"id":"second"}]}""") }
+        val link = MutableStateFlow<LinkState>(LinkState.Connecting)
+        val store = AgentDirectoryStore(fake, capabilities = ::agentsCap)
+        store.start(backgroundScope, link)
+        runCurrent()
+        assertEquals(0, fake.listCalls)
+
+        link.value = LinkState.Live(paired = true)
+        advanceUntilIdle()
+        runCurrent()
+        assertEquals(1, fake.listCalls)
+        assertEquals(listOf("first"), store.state.value.presets.map { it.id })
+
+        link.value = LinkState.Retrying(1, 100, "socket dropped")
+        runCurrent()
+        link.value = LinkState.Live(paired = true)
+        advanceUntilIdle()
+        runCurrent()
+        assertEquals(2, fake.listCalls)
+        assertEquals(listOf("second"), store.state.value.presets.map { it.id })
+        assertNull(store.state.value.errorMessage)
+        store.stop()
     }
 
     @Test fun createSessionUsesHostIdOnlyAndPreservesHostRefusal() = runTest {

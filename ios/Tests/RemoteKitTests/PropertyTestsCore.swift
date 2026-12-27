@@ -176,15 +176,15 @@ struct PropertyTestsPF02 {
       let followed = failover.following(foreign)
       if h1 != h2 && followed.relay != u1 { return "cross-host announcement overwrote relay" }
       var walk = FailoverWalk(failover)
+      guard walk.origin == (lan ?? u1), walk.role == (hasLAN ? .lan : .relay), walk.isAtEpochStart else { return "walk did not start on the direct preferred address" }
       let step1 = walk.step(after: .unreachable)
-      let step2 = walk.step(after: .unreachable)
       if hasLAN {
-        if case .switched(let role, _) = step2 {
-          guard role == .lan else { return "expected switch to LAN on 2nd failure, got \(step2)" }
-        } else if case .switched(let role, _) = step1 {
-          guard role == .relay || role == .lan else { return "unexpected step1 \(step1)" }
-        }
+        guard step1 == .switched(to: .relay, origin: u1) else { return "expected LAN failure to fall back to relay, got \(step1)" }
+        guard walk.step(after: .unreachable) == .newEpoch, walk.origin == lan, walk.isAtEpochStart else { return "expected exhausted epoch to restart on LAN" }
+      } else {
+        guard step1 == .newEpoch, walk.origin == u1, walk.isAtEpochStart else { return "single relay address must restart its epoch, got \(step1)" }
       }
+      guard walk.step(after: .unauthorized) == .held else { return "credential refusal must hold the current address" }
       return nil
     }
   }

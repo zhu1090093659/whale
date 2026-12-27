@@ -29,6 +29,8 @@ public enum ProtocolV1 {
   public static let usageStatsCapability = "usage.stats.v1"
   public static let uiCapability = "ui.v1"
   public static let uiListCapability = "ui.list.v1"
+  public static let secureSessionCapability = "secure.session.v1"
+  public static let transportRendezvousCapability = "transport.rendezvous.v1"
   public static let clientCapabilities = [
     clientCapability, snapshotTrimCapability, snapshotPageCapability, questionCapability,
     boardCapability, subagentThreadCapability, jobsCapability, deltaCapability,
@@ -38,11 +40,14 @@ public enum ProtocolV1 {
     usageCapability, usageStatsCapability, uiCapability, uiListCapability,
   ]
   public static var helloPayload: JSONValue {
+    helloPayload(capabilities: clientCapabilities)
+  }
+  public static func helloPayload(capabilities: [String]) -> JSONValue {
     .object([
       "proto": .int(proto),
       "minor": .int(minor),
       "client": .string(clientName),
-      "cap": .array(clientCapabilities.map { .string($0) }),
+      "cap": .array(capabilities.map { .string($0) }),
     ])
   }
   public static let wsPath = "/ios/v1"
@@ -50,6 +55,7 @@ public enum ProtocolV1 {
   public static let maxFrameBytes = 10 * 1024 * 1024
   public enum Method {
     public static let hello = "hello"
+    public static let transportRendezvous = "transport.rendezvous.v1"
     public static let sessionList = "session.list"
     public static let sessionTitles = "session.titles"
     public static let sessionSnapshot = "session.snapshot"

@@ -3,13 +3,18 @@ package dev.dsh.whale.orchestration
 import dev.dsh.whale.core.BridgeClient
 import dev.dsh.whale.core.BridgeFailure
 import dev.dsh.whale.core.EventLog
+import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.core.emptyPayload
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -174,8 +179,39 @@ class AgentDirectoryStore(
     private val flightLock = Any()
     private var presetFlight: CompletableDeferred<Boolean>? = null
     private val creatingCount = AtomicInteger(0)
+    @Volatile private var observingJob: Job? = null
 
     val isCapable: Boolean get() = capabilities().contains(ProtocolV1.Capability.AGENTS)
+
+    /**
+     * Presets and their capabilities belong to a connection. Reload on every fresh live socket so
+     * a roster read that raced the first handshake is not left as a permanent empty screen.
+     */
+    fun start(scope: CoroutineScope, linkFlow: StateFlow<LinkState>) {
+        if (observingJob?.isActive == true) return
+        val parentJob = scope.coroutineContext[Job]
+        val child = SupervisorJob(parentJob)
+        observingJob = child
+        val observerScope = CoroutineScope(scope.coroutineContext + child)
+        observerScope.launch {
+            var wasLive = linkFlow.value is LinkState.Live
+            linkFlow.collect { link ->
+                val live = link is LinkState.Live
+                if (live && !wasLive) {
+                    observerScope.launch { loadPresets(force = true) }
+                }
+                wasLive = live
+            }
+        }
+        if (linkFlow.value is LinkState.Live) {
+            observerScope.launch { loadPresets(force = true) }
+        }
+    }
+
+    fun stop() {
+        observingJob?.cancel()
+        observingJob = null
+    }
 
     fun clearError() = edit { it.copy(errorMessage = null, createErrorMessage = null, lastHostFailure = null) }
 

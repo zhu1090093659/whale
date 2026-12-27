@@ -252,6 +252,13 @@ object UsageBalanceRefusalCode {
     const val PROBE_FAILED = "probe-failed"
 }
 
+/** Official DeepSeek routes are the only routes whose balance may be requested. */
+object OfficialBalanceRoutes {
+    private val providers = setOf("deepseek", "deepseek-official", "deepseek-account")
+
+    fun supports(provider: String): Boolean = provider in providers
+}
+
 data class UsageBalanceRefusal(val provider: String, val code: String, val reason: String? = null) {
     val isKnownCode: Boolean
         get() = code == UsageBalanceRefusalCode.NO_CREDENTIAL ||

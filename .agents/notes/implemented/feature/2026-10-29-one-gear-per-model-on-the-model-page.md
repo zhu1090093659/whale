@@ -15,6 +15,7 @@ Status: implemented
 一页：`ModelSheet` 顶部一个 `Section` 是滑块，下面就是原来的 provider 分组列表。
 
 - 滑块作用于**在跑的那个模型**：阶梯取 `catalog.currentChoice` 的 `reasoning.efforts`，没有阶梯时整段不画。滑完调 `SessionStore.setEffort`，只写这一档，不切模型。
+- Android 的 [ModelSheet](../../../../android/app/src/main/java/dev/dsh/whale/ui/session/SessionSheets.kt) 在 2026-12-27 对齐同一规则：Material 滑条的离散档数由宿主返回的 `efforts.size` 推导，拖动只改当前档名预览，`onValueChangeFinished` 比较起点与落点后才调用 `setEffort`；起点同时记住 provider 与 model，目录切到别的模型就丢弃这次拖动，避免把档写错对象。
 - 拇指位置与档名由同一个函数决定，优先级是：手指的预览 → `catalog.current.reasoningEffort` → 该模型的 `preferredEffort` → 它的 `defaultEffort` → 第 0 档。**四个来源都没有时只给位置、不给名字**：面板不替宿主编一个它没说的档（第一版截图里 Magpie 那行滑块写着 Low、同一模型在列表里却什么都没有，就是这条缺陷被截图抓住的样子）。
 - 模型行点击只做一件事：`onPick(provider, model, nil)`，**不关 sheet**——勾选跟着换，滑块随之跳到新模型自己的档；关闭只归右上角 X。这是从"下面选哪个模型，滑块就对应哪个"推出来的唯一新增交互。
 - 每模型一份档存在**宿主**上：[protocol-v1 §10.4](../../../../docs/protocol-v1.md) 的 `preferredEffort` 与 `session.setEffort`。宿主实现在 `dsh-web` 的 `packages/dsh-remote-bridge`（commit `b371a258e`）：表落 `$DSH_HOME/remote-bridge/model-efforts.json`，整个宿主一份、按 `provider + model` 键、跨会话共用；`session.setModel` 缺 `effort` 时按表回填——"换到那个模型就带上它自己的档"是宿主给的，不是客户端记的。
@@ -41,3 +42,4 @@ Status: implemented
 - 拖动进行中宿主推来一次目录重读时预览不动（`guard dragOrigin == nil`）：手还在滑块上，拇指不该被弹开。
 - 本条同步更新了 [选择行只留一份](../simplification/2026-10-23-composer-choice-row-two-copies.md) 里的事实：`EffortSheet` 与它的 `trailing` 槽已不存在，`ChoiceRow` 的调用点从五个降到三个（`PermissionSheet` 两处、`ModelSheet` 一处）。
 - 未证明：两条 UI 用例只编译未跑（本机没有 fixture 宿主）；"拖动只改预览、松手才发一次"与"没移动就不写"都只有代码路径，命令行走不出手势、也没有协议抓包；这两条还压着一个未验证的时序假设——SwiftUI 的滑块在开始跟踪时先发 `onEditingChanged(true)` 再改值（底层是 `UISlider`，`touchDown` 早于数值更新，所以点轨道跳位也应当成立，但没有手势证据）。"点一行 → 勾选换、滑块跟着跳"没在真机上点过；`unknown-method` 的禁用态、VoiceOver 实读、深色外观、动态字号、375pt 窄屏均未验。
+- Android 的 Robolectric 截图用例已跑通并检查了三档 `low/high/max` 的滑条语义、模型行和描述缺席；真实手指拖动、TalkBack 实读与真机视觉仍沿用上面的未证明边界，不以渲染测试代替。

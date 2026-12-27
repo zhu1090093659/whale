@@ -19,7 +19,7 @@ Android 与 iOS 共用 [`protocol-v1.md`](protocol-v1.md) 和路径 `/ios/v1`。
 
 | 包 | 责任 |
 |---|---|
-| `core` | 冻结信封、10 MiB 上限、raw DEFLATE、请求关联、每连接 seq、重连、能力与 hello 公告 |
+| `core` | 冻结信封、内层协议帧 10 MiB 上限、公网 AEAD、raw DEFLATE、请求关联、每连接 seq、重连、能力与 hello 公告 |
 | `security` | Keystore P-256、DER 到 raw `r||s`、AES-GCM 凭据包装、origin 绑定 |
 | `session` | 名册、快照/深历史、transcript、composer、审批/提问/UI 卡、outbox、Room 缓存 |
 | `orchestration` | 看板、delta/token、调度、小队、Agent 目录、统一工作项 |
@@ -36,6 +36,8 @@ Android 与 iOS 共用 [`protocol-v1.md`](protocol-v1.md) 和路径 `/ios/v1`。
 - 每连接拥有自己的看门狗与 seq；快照 `lastSeq` 与连接 seq 永不比较。
 - 手动重连立即取消旧 socket；每次只消费一次 skip-backoff；旧连接 finally 不得清理新一代连接。
 - 事件广播有界；慢消费者造成溢出时断开并重新拉基线，不用无界队列累积大帧。
+- 公网链路的每个内层帧都用 AEAD 密封；10 MiB 上限由信封解码器在解开后执行，不套用于膨胀后的 `aead` 外层信封。
+- 连接进入 Live 后，看板快照/选项与预设会自动重拉，不依赖已有启动缓存；应用不可见时保留 socket 并暂停本地空闲过期判定，回前台先进行存活探测，网络实际失效时仍重连。
 - 看板与会话分别有启动缓存。缓存只用于首屏，联网后仍以宿主基线为准。
 
 ## 4. 安全

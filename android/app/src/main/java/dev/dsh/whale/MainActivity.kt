@@ -38,6 +38,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as WhaleApplication).core.bridge.appForegrounded()
+    }
+
+    override fun onStop() {
+        (application as WhaleApplication).core.bridge.appBackgrounded()
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

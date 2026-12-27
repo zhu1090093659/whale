@@ -794,7 +794,7 @@ private fun VaultImportDialog(
                         ) {
                             key(scanGeneration) {
                                 QrScanner(
-                                    onToken = { token -> startImport(token.token) },
+                                    onToken = { scanned -> startImport(scanned.token.token) },
                                     onError = { message ->
                                         dialogScope.launch {
                                             if (scanError != message) scanError = message

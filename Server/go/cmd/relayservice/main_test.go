@@ -3,9 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"dsh/accountservice/internal/obs"
 	"dsh/accountservice/internal/relay"
 )
 
@@ -58,5 +63,44 @@ func TestConfigDefaults(t *testing.T) {
 	withRev, err := relay.Load(lookupFrom(map[string]string{"DATABASE_PATH": "/tmp/relay.db", "BUILD_REV": "relay-rev-7"}))
 	if err != nil || withRev.BuildRev == nil || *withRev.BuildRev != "relay-rev-7" {
 		t.Fatalf("bad build_rev: %+v %v", withRev, err)
+	}
+}
+
+func TestLoadConnectivityOptionsRendezvousSnapshot(t *testing.T) {
+	defOpts, err := loadConnectivityOptions(lookupFrom(map[string]string{}))
+	if err != nil || defOpts.rendezvousSnapshotPath != "" {
+		t.Fatalf("default must keep in-memory rendezvous (empty path), got %+v err=%v", defOpts, err)
+	}
+	absPath := filepath.Join(t.TempDir(), "rendezvous.json")
+	withPath, err := loadConnectivityOptions(lookupFrom(map[string]string{"RELAY_RENDEZVOUS_SNAPSHOT_PATH": "  " + absPath + "  "}))
+	if err != nil || withPath.rendezvousSnapshotPath != absPath {
+		t.Fatalf("explicit absolute snapshot path not applied: %+v err=%v", withPath, err)
+	}
+	if _, err := loadConnectivityOptions(lookupFrom(map[string]string{"RELAY_RENDEZVOUS_SNAPSHOT_PATH": "relative/rendezvous.json"})); err == nil || !strings.Contains(err.Error(), "RELAY_RENDEZVOUS_SNAPSHOT_PATH") {
+		t.Fatalf("relative snapshot path must fail config validation, err=%v", err)
+	}
+}
+
+func TestServeFailsClosedWhenRendezvousSnapshotUnavailable(t *testing.T) {
+	cfg, err := relay.Load(lookupFrom(map[string]string{"DATABASE_PATH": filepath.Join(t.TempDir(), "leases.db")}))
+	if err != nil {
+		t.Fatalf("load relay config: %v", err)
+	}
+	log := obs.New(io.Discard, io.Discard)
+	if code := serve(cfg, log, connectivityOptions{rendezvousSnapshotPath: "relative-snap.json", observedHTTPMode: relay.ObservationHTTPDirect}); code != 1 {
+		t.Fatalf("serve with relative snapshot path must exit 1, code=%d", code)
+	}
+	if _, err := os.Stat("relative-snap.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("serve must not create snapshot for rejected relative path: %v", err)
+	}
+
+	snapPath := filepath.Join(t.TempDir(), "snap.json")
+	lockPath := snapPath + ".lock"
+	if err := os.WriteFile(lockPath, []byte("pid=999999\n"), 0o600); err != nil {
+		t.Fatalf("create conflicting lock file: %v", err)
+	}
+	defer func() { _ = os.Remove(lockPath) }()
+	if code := serve(cfg, log, connectivityOptions{rendezvousSnapshotPath: snapPath, observedHTTPMode: relay.ObservationHTTPDirect}); code != 1 {
+		t.Fatalf("serve with conflicting snapshot lock must exit 1, code=%d", code)
 	}
 }

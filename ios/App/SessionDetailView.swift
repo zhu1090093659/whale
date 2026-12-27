@@ -677,8 +677,9 @@ struct SessionDetailView: View {
       store: model.store,
       sessionID: sessionID,
       rows: model.store.transcript)
+    let trailingCardKeys = trailingCards.map(\.key)
     return ScrollViewReader { proxy in
-      ScrollView {
+      let scrollContent = ScrollView {
         ChromeBanners()
           .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
         LazyVStack(alignment: .leading, spacing: DS.Space.m) {
@@ -804,6 +805,14 @@ struct SessionDetailView: View {
       }
       .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }.defaultScrollAnchor(.bottom)
       .scrollDismissesKeyboard(.interactively).accessibilityIdentifier("transcript")
+      let tracked = applyTranscriptScrollTracking(scrollContent)
+      let observed = applyTranscriptHistoryObservers(tracked, proxy: proxy)
+      let tailObserved = applyTranscriptTailObservers(observed, proxy: proxy, trailingCardKeys: trailingCardKeys)
+      applyTranscriptTurnSheet(tailObserved, proxy: proxy)
+    }
+  }
+  private func applyTranscriptScrollTracking<Content: View>(_ content: Content) -> some View {
+    let anchored = content
       .onChange(of: model.store.transcript.count) { _, _ in refreshAnchorsIfNeeded() }
       .onChange(of: model.store.transcript.first?.id) { _, _ in refreshAnchorsIfNeeded() }
       .task { refreshAnchorsIfNeeded() }
@@ -812,6 +821,7 @@ struct SessionDetailView: View {
         if operatorScrolling != moving { operatorScrolling = moving }
         follow.reconcile(atTail: atTail, operatorMoving: moving)
       }
+    let tailTracked = anchored
       .onScrollGeometryChange(for: Bool.self) { geometry in
         geometry.contentSize.height - geometry.containerSize.height - geometry.contentOffset.y
           <= Self.tailReach
@@ -827,6 +837,7 @@ struct SessionDetailView: View {
       } action: { _, index in
         if scrollTurnIndex != index { scrollTurnIndex = index }
       }
+    return tailTracked
       .onScrollGeometryChange(for: Bool.self) { geometry in
         geometry.contentSize.height > geometry.containerSize.height + 1 && geometry.contentOffset.y <= Self.olderPageReach
       } action: { _, atTop in
@@ -839,6 +850,9 @@ struct SessionDetailView: View {
         transcriptIsScrollable = scrollable
         if !scrollable { autoLoadEarlierIfNeeded() }
       }
+  }
+  private func applyTranscriptHistoryObservers<Content: View>(_ content: Content, proxy: ScrollViewProxy) -> some View {
+    content
       .onChange(of: model.store.historyPrepend) { _, _ in autoLoadEarlierIfNeeded() }
       .onChange(of: model.store.canLoadOlderHistory) { _, _ in autoLoadEarlierIfNeeded() }
       .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -852,16 +866,22 @@ struct SessionDetailView: View {
           restoreAnchor(proxy)
         } else if newCount > oldCount { scrollToTail(proxy) }
       }
+  }
+  private func applyTranscriptTailObservers<Content: View>(
+    _ content: Content, proxy: ScrollViewProxy, trailingCardKeys: [String]
+  ) -> some View {
+    let primary = content
       .onChange(of: tailPinKey) { previous, current in
         pinTail(proxy, animated: previous.row != current.row)
       }
-      .onChange(of: trailingCards.map(\.key)) { previous, current in
+      .onChange(of: trailingCardKeys) { previous, current in
         guard let added = current.last(where: { !previous.contains($0) }) else { return }
         revealTailCard(added, proxy: proxy)
       }
       .onChange(of: model.store.aligning) { _, _ in
         scrollToTail(proxy)
       }
+    return primary
       .onChange(of: approvalPresent) { _, _ in scrollToTail(proxy) }
       .onChange(of: viewportHeight) { _, _ in scrollToTail(proxy) }
       .onChange(of: jumpRequest) { _, _ in scrollToTail(proxy) }
@@ -872,6 +892,9 @@ struct SessionDetailView: View {
           Task { await model.store.loadEntireHistory() }
         }
       }
+  }
+  private func applyTranscriptTurnSheet<Content: View>(_ content: Content, proxy: ScrollViewProxy) -> some View {
+    content
       .sheet(isPresented: $showingTurns) {
         TurnListSheet(
           turns: turnAnchors,
@@ -890,7 +913,6 @@ struct SessionDetailView: View {
           }
         }
       }
-    }
   }
   private func restoreAnchor(_ proxy: ScrollViewProxy) {
     guard let anchor = model.store.historyAnchor else { return }

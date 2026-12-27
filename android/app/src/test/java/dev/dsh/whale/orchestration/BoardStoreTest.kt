@@ -5,6 +5,7 @@ package dev.dsh.whale.orchestration
 import dev.dsh.whale.core.BridgeFailure
 import dev.dsh.whale.core.BridgeRequestFailure
 import dev.dsh.whale.core.BridgeSignal
+import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.core.WireJson
 import kotlinx.coroutines.CompletableDeferred
@@ -365,6 +366,29 @@ class BoardStoreTest {
         assertEquals(OrchestrationText.BOARD_DELTA_NO_REVISION, s.errorMessage)
         assertEquals(3L, s.revision)
         assertEquals(listOf<String?>(null, "t3", null), f.snapshotCalls)
+    }
+
+    @Test fun freshLiveConnectionLoadsSnapshotAndOptionsWithoutLaunchCache() = runTest {
+        val fake = FakeBoardTransport()
+        fake.snapshotSteps.add { resetBody(3, tasks = listOf(task("t1"))) }
+        fake.optionSteps.add { j("""{"meta":{"sessionDefaultPermission":"workspace-write"}}""") }
+        val link = kotlinx.coroutines.flow.MutableStateFlow<LinkState>(LinkState.Connecting)
+        val store = BoardStore(fake, signals = MutableSharedFlow(), linkFlow = link)
+        store.start(backgroundScope)
+        runCurrent()
+        assertEquals(0, fake.snapshotCalls.size)
+        assertEquals(0, fake.optionCalls)
+
+        link.value = LinkState.Live(paired = true)
+        advanceUntilIdle()
+        runCurrent()
+
+        assertEquals(1, fake.snapshotCalls.size)
+        assertEquals(1, fake.optionCalls)
+        assertTrue(store.isLoaded)
+        assertEquals("workspace-write", store.state.value.sessionDefaultPermission)
+        assertNull(store.errorMessage)
+        store.stop()
     }
 
     @Test fun eventBroadcastSupportsMultipleStoresAndIndependentStop() = runTest {

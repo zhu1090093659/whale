@@ -179,5 +179,8 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.bridge.evict(body.ID, "lease-released")
+	if s.rendezvous != nil {
+		s.rendezvous.evictLease(body.ID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

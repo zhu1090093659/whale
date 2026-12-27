@@ -59,7 +59,7 @@ Android app in the dark theme, rendered with sample data by the UI test suite ra
 | --- | --- | --- |
 | [iOS / iPadOS client](ios/README.md) | SwiftUI and the `RemoteKit` Swift package, iOS 26.0+ | Implemented; verified on a physical iPhone |
 | [Android client](android/README.md) | Kotlin, Jetpack Compose and Material 3, Android 12+ (API 31) | Implemented; built, tested and signed by CI; not yet accepted on a physical device |
-| [Protocol v1](docs/protocol-v1.md) | WebSocket at `/ios/v1`, JSON text frames, 10 MiB per frame | Frozen wire specification |
+| [Protocol v1](docs/protocol-v1.md) | WebSocket at `/ios/v1`, JSON text frames, 10 MiB inner-frame limit; AEAD envelope overhead excluded | Frozen wire specification |
 | [Account and relay services](Server/README.md) | Go 1.23, `net/http`, SQLite | Implemented; not needed for direct pairing |
 
 ## Features

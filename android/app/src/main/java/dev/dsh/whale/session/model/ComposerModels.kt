@@ -511,6 +511,7 @@ sealed interface ToolImageOutcome {
             is BridgeRequestFailure.Timeout -> Failed(ToolImageFailureCode.TIMEOUT)
             is BridgeRequestFailure.Disconnected -> Failed(ToolImageFailureCode.DISCONNECTED)
             is BridgeRequestFailure.NotConnected -> Failed(ToolImageFailureCode.NOT_CONNECTED)
+            is BridgeRequestFailure.NotSent -> Failed(ToolImageFailureCode.NOT_CONNECTED)
             else -> Failed(ToolImageFailureCode.DISCONNECTED)
         }
     }

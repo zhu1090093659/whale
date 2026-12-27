@@ -39,7 +39,7 @@ enum class ToolKind(val label: String) {
     companion object {
         fun of(toolName: String): ToolKind = when (toolName) {
             "bash", "bash_persistent", "pwsh", "pwsh_persistent" -> COMMAND
-            "run_code" -> CODE
+            "run_code", "code_run" -> CODE
             "read" -> READ
             "read_image" -> READ_IMAGE
             "edit", "str_replace_editor" -> EDIT
@@ -273,7 +273,7 @@ data class ToolCallInput(
 
 object ToolPresenters {
     private val registryNames = listOf(
-        "bash", "bash_persistent", "pwsh", "pwsh_persistent", "run_code",
+        "bash", "bash_persistent", "pwsh", "pwsh_persistent", "run_code", "code_run",
         "read", "read_image", "edit", "write", "str_replace_editor",
         "grep", "glob", "web_search", "advanced_search", "multi_search", "research",
         "ask_user_question", "todo_write", "skill", "subagent",
@@ -284,7 +284,7 @@ object ToolPresenters {
 
     fun card(input: ToolCallInput): ToolCard {
         val base = when (input.name) {
-            "bash", "bash_persistent", "pwsh", "pwsh_persistent", "run_code" -> shell(input)
+            "bash", "bash_persistent", "pwsh", "pwsh_persistent", "run_code", "code_run" -> shell(input)
             "read" -> read(input)
             "read_image" -> readImage(input)
             "edit" -> edit(input)
@@ -307,21 +307,33 @@ object ToolPresenters {
 
     private fun shell(input: ToolCallInput): ToolCard {
         val args = input.args
-        val command = args?.string("command") ?: args?.string("code") ?: ""
+        val command = args?.string("command") ?: args?.string("code") ?: args?.string("script") ?: ""
         val description = args?.string("description") ?: ""
+        val program = input.name == "run_code" || input.name == "code_run"
+        val calls = if (program) innerCalls(command) else emptyList()
         val language = when {
-            input.name == "run_code" -> "typescript"
+            program -> "typescript"
             input.name.startsWith("pwsh") -> "powershell"
             else -> "bash"
         }
         val blocks = ArrayList<ToolBlock>()
-        if (input.name == "run_code") {
-            val calls = innerCalls(command)
+        if (program) {
             if (calls.isNotEmpty()) blocks.add(ToolBlock.Calls(calls))
+        } else if (command.isNotEmpty()) {
+            blocks.add(ToolBlock.Code(language, trimTrailingNewlines(command)))
         }
-        if (command.isNotEmpty()) blocks.add(ToolBlock.Code(language, trimTrailingNewlines(command)))
-        if (input.result.isNotEmpty()) blocks.add(ToolBlock.Code(null, trimTrailingNewlines(input.result)))
-        return ToolCard(input.name, firstLine(if (description.isEmpty()) command else description), exitNote(input.result), blocks)
+        if (input.result.isNotEmpty()) {
+            val result = trimTrailingNewlines(input.result)
+            blocks.add(if (program) ToolBlock.Text(result) else ToolBlock.Code(null, result))
+        }
+        val summary = when {
+            description.isNotEmpty() -> description
+            program && calls.isNotEmpty() -> calls.take(3).joinToString(" · ") { it.kind.label } +
+                if (calls.size > 3) " +${calls.size - 3}" else ""
+            program -> "Runs code"
+            else -> firstLine(command)
+        }
+        return ToolCard(input.name, summary, exitNote(input.result), blocks)
     }
 
     internal fun innerCalls(code: String): List<ToolCallLine> {

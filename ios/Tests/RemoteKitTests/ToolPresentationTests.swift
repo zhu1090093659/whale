@@ -68,10 +68,10 @@ import Testing
     guard case .code(let block) = presented.blocks[0] else { Issue.record("no code block"); return }
     #expect(block.language == "bash")
   }
-  @Test("run_code is labelled as the sandbox language it is") func runCodeLanguage() {
+  @Test("run_code hides its program source and keeps only the result as text") func runCodeLanguage() {
     let presented = card("run_code", args: #"{"code":"const a = 1"}"#, result: "1")
-    guard case .code(let block) = presented.blocks[0] else { Issue.record("no code block"); return }
-    #expect(block.language == "typescript")
+    #expect(presented.summary == "Runs code")
+    #expect(presented.blocks == [.text("1")])
   }
   @Test("a question card pairs each question with its answer") func askUserPairsAnswers() {
     let args = #"{"questions":[{"id":"q1","header":"Start","question":"Which way?","options":[{"label":"a"}]}]}"#
@@ -96,8 +96,10 @@ import Testing
   @Test("a shell row wears the model's own description, and the command when it wrote none") func shellPrefersDescription() {
     let described = card("bash", args: #"{"description":"Show edited test tail","command":"tail -40 x.log"}"#, result: "…")
     #expect(described.summary == "Show edited test tail")
-    let bare = card("run_code", args: #"{"code":"const a = 1"}"#, result: "1")
-    #expect(bare.summary == "const a = 1")
+    let bare = card("bash", args: #"{"command":"tail -40 x.log"}"#, result: "…")
+    #expect(bare.summary == "tail -40 x.log")
+    let program = card("run_code", args: #"{"code":"const a = 1"}"#, result: "1")
+    #expect(program.summary == "Runs code")
   }
   @Test("a row names its tool's family, never the identifier the harness used") func rowsWearFamilyNames() {
     let named: [(String, String)] = [
@@ -114,7 +116,7 @@ import Testing
   @Test("every tool with a presenter also has a family, so no row reads 'Tool'") func presentersHaveFamilies() {
     for name in ToolPresenters.covered { #expect(ToolKind(toolName: name) != .other) }
   }
-  @Test("a run_code row lists the calls its program makes, each with its family, above the code") func runCodeListsInnerCalls() {
+  @Test("a run_code row lists the calls its program makes and presents the result as text") func runCodeListsInnerCalls() {
     let code = """
     const out = await tools.bash({ description: 'Build the app (debug)', command: 'make build' })
     const log = await tools.job_output({ description: "Collect the \\"build\\" log", job_id: out.jobId })
@@ -127,9 +129,8 @@ import Testing
     guard case .calls(let calls) = presented.blocks.first else { Issue.record("no calls block"); return }
     #expect(calls == [ToolCallLine(kind: .command, detail: "Build the app (debug)"), ToolCallLine(kind: .jobOutput, detail: #"Collect the "build" log"#), ToolCallLine(kind: .todos, detail: "3 items")])
     #expect(calls.map(\.kind.label) == ["Run command", "Read output", "Todo list"])
-    guard presented.blocks.count == 3, case .code(let program) = presented.blocks[1] else { Issue.record("the program's code block moved"); return }
-    #expect(program.language == "typescript")
-    #expect(program.text == code)
+    #expect(presented.blocks.count == 2)
+    #expect(presented.blocks[1] == .text("done"))
   }
   @Test("a dynamic name, a call inside a string, or a comment is not a call") func runCodeSkipsWhatIsNotACall() {
     let dynamic = ToolPresenters.innerCalls(in: """
@@ -143,7 +144,7 @@ import Testing
     """)
     #expect(dynamic.isEmpty)
     let bare = card("run_code", args: #"{"code":"const a = 'tools.bash('"}"#, result: "1")
-    #expect(bare.blocks == [.code(CodeBlock(language: "typescript", text: "const a = 'tools.bash('")),.code(CodeBlock(language: nil, text: "1"))])
+    #expect(bare.blocks == [.text("1")])
     let mixed = ToolPresenters.innerCalls(in: """
     await tools[name]({ command: 'ls' })
     await tools.read({ file_path: "/tmp/a (1).txt" })
@@ -168,6 +169,6 @@ import Testing
   }
   @Test("the tools this machine actually runs are all covered") func coverage() {
     let covered = Set(ToolPresenters.covered)
-    for name in ["bash", "read", "run_code", "edit", "write", "grep", "glob"] { #expect(covered.contains(name)) }
+    for name in ["bash", "read", "run_code", "code_run", "edit", "write", "grep", "glob"] { #expect(covered.contains(name)) }
   }
 }

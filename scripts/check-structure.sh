@@ -14,6 +14,11 @@
 
 set -uo pipefail
 
+if ((BASH_VERSINFO[0] < 4)); then
+  printf '结构校验需要 Bash 4 或更高版本（当前 %s），请使用支持 globstar/mapfile 的 Bash。\n' "$BASH_VERSION" >&2
+  exit 2
+fi
+
 cd "$(dirname "$0")/.." || exit 2
 
 fail=0
@@ -59,19 +64,24 @@ CLASS_RE='(feature|bug-fix|simplification|architecture|process|testing)'
 NOTE_PATH_RE="^\.agents/notes/${LIFECYCLE_RE}/${CLASS_RE}/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*\.md$"
 
 notes=0
-while read -r note; do
-  [ -n "$note" ] || continue
+nl=$'\n'
+shopt -s globstar nullglob
+note_files=(.agents/notes/**/*.md)
+for note in "${note_files[@]}"; do
+  [[ $note == */README.md ]] && continue
   notes=$((notes + 1))
 
   if [[ ! $note =~ $NOTE_PATH_RE ]]; then
     bad "记录路径不符合 {lifecycle}/{class}/yyyy-mm-dd-topic-title.md：$note"
     continue
   fi
-  life=$(printf '%s' "$note" | cut -d/ -f3)
+  relative=${note#.agents/notes/}
+  life=${relative%%/*}
 
-  first=$(sed -n '1p' "$note")
-  second=$(sed -n '2p' "$note")
-  third=$(sed -n '3p' "$note")
+  mapfile -t -n 3 header < "$note"
+  first=${header[0]-}
+  second=${header[1]-}
+  third=${header[2]-}
 
   case "$first" in
     "# Agent Note: "*) ;;
@@ -93,12 +103,14 @@ while read -r note; do
     bad "Status 行与生命周期目录不一致（应为 '$want'）：$note"
   fi
 
-  grep -q '^## Problem' "$note" || bad "正文缺 '## Problem'：$note"
-  if ! grep -q '^## Alternatives considered' "$note" \
-    && ! grep -q 'agent-note-format: alternatives-not-recorded' "$note"; then
+  content=$(<"$note")
+  with_leading_nl=$nl"$content"
+  [[ $with_leading_nl == *$nl"## Problem"* ]] || bad "正文缺 '## Problem'：$note"
+  if [[ $with_leading_nl != *$nl"## Alternatives considered"* \
+    && $content != *"agent-note-format: alternatives-not-recorded"* ]]; then
     bad "缺 '## Alternatives considered'（或 alternatives-not-recorded 占位注释）：$note"
   fi
-done < <(find .agents/notes -type f -name '*.md' ! -name 'README.md' | sort)
+done
 
 ok "Agent Notes：已扫描 $notes 条记录（逐条判定见上方 FAIL 行）"
 
@@ -107,30 +119,33 @@ ok "Agent Notes：已扫描 $notes 条记录（逐条判定见上方 FAIL 行）
 links=0
 broken_links=0
 check_links() {
-  local file="$1" dir link target
-  dir=$(dirname "$file")
-  while read -r link; do
-    [ -n "$link" ] || continue
-    case "$link" in
-      http://*|https://*|mailto:*|\#*) continue ;;
-    esac
-    target="${link%%#*}"
-    [ -n "$target" ] || continue
-    links=$((links + 1))
-    if [ ! -e "$dir/$target" ]; then
-      broken_links=$((broken_links + 1))
-      bad "${file} 里的链接指向不存在的路径：${link}"
-    fi
-  done < <(grep -o '](\([^)]*\))' "$file" 2>/dev/null | sed -e 's/^](//' -e 's/)$//')
+  local file="$1" dir line link target link_re
+  link_re='\]\(([^)]+)\)'
+  if [[ $file == */* ]]; then dir=${file%/*}; else dir=.; fi
+  while IFS= read -r line || [[ -n $line ]]; do
+    while [[ $line =~ $link_re ]]; do
+      link=${BASH_REMATCH[1]}
+      line=${line#*"${BASH_REMATCH[0]}"}
+      case "$link" in
+        http://*|https://*|mailto:*|\#*) continue ;;
+      esac
+      target="${link%%#*}"
+      [ -n "$target" ] || continue
+      links=$((links + 1))
+      if [ ! -e "$dir/$target" ]; then
+        broken_links=$((broken_links + 1))
+        bad "${file} 里的链接指向不存在的路径：${link}"
+      fi
+    done
+  done < "$file"
 }
 
-doc_files="README.md README.zh-CN.md AGENTS.md ios/README.md android/README.md .agents/notes/README.md"
-for f in docs/*.md; do doc_files="$doc_files $f"; done
-while read -r note; do
-  [ -n "$note" ] && doc_files="$doc_files $note"
-done < <(find .agents/notes -type f -name '*.md' ! -name 'README.md' | sort)
+doc_files=(README.md README.zh-CN.md AGENTS.md ios/README.md android/README.md .agents/notes/README.md docs/*.md)
+for note in "${note_files[@]}"; do
+  [[ $note == */README.md ]] || doc_files+=("$note")
+done
 
-for f in $doc_files; do
+for f in "${doc_files[@]}"; do
   [ -f "$f" ] && check_links "$f"
 done
 

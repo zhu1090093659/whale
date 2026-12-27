@@ -6,7 +6,7 @@ public enum ToolKind: String, Codable, Sendable, CaseIterable {
   public init(toolName: String) {
     switch toolName {
     case "bash", "bash_persistent", "pwsh", "pwsh_persistent": self = .command
-    case "run_code": self = .code
+    case "run_code", "code_run": self = .code
     case "read": self = .read
     case "read_image": self = .readImage
     case "edit", "str_replace_editor": self = .edit

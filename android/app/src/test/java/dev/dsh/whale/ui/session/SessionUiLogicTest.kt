@@ -32,6 +32,9 @@ import dev.dsh.whale.session.model.TranscriptGap
 import dev.dsh.whale.session.model.TranscriptItem
 import dev.dsh.whale.session.model.UISurface
 import dev.dsh.whale.session.model.UsageTotals
+import dev.dsh.whale.session.model.UsageBalance
+import dev.dsh.whale.session.model.UsageBalanceRefusal
+import dev.dsh.whale.session.model.UsageBalanceRefusalCode
 import dev.dsh.whale.session.model.Workspace
 import dev.dsh.whale.session.store.SessionState
 import kotlinx.serialization.json.jsonArray
@@ -688,5 +691,37 @@ class SessionUiLogicTest {
         assertEquals("An approval is waiting", approvalHeadline(listOf(ApprovalPrompt("1", "s", "sum", "bash"))))
         val twoApprovals = listOf(ApprovalPrompt("1", "s", "a", "bash"), ApprovalPrompt("2", "s", "b", "read"))
         assertEquals("2 approvals are waiting", approvalHeadline(twoApprovals))
+    }
+
+    @Test
+    fun toolCardsAcrossReasoningFormOneAutoRunningGroup() {
+        fun tool(id: String, running: Boolean = false) = TimelineItem.Row(
+            TranscriptItem(
+                TranscriptItem.Kind.TOOL_CALL, "", id = id,
+                card = dev.dsh.whale.session.model.ToolCard(
+                    "bash", "ls", status = if (running) dev.dsh.whale.session.model.ToolCard.Status.RUNNING else dev.dsh.whale.session.model.ToolCard.Status.OK,
+                ),
+            ),
+        )
+        val assistant = { id: String -> TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.ASSISTANT, "reply", id = id)) }
+        val thought = { id: String -> TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.REASONING, "thinking", id = id)) }
+        val entries = listOf(assistant("a1"), tool("t1", running = true), thought("r1"), tool("t2"), assistant("a2"), tool("t3"))
+        val groups = toolRunGroups(entries)
+        assertEquals(1, groups.size)
+        assertEquals("row/t1", groups[0].key)
+        assertEquals(listOf("row/t1", "row/r1", "row/t2"), groups[0].members.map { it.key })
+        assertEquals(2, groups[0].toolCount)
+        assertTrue(groups[0].running)
+        assertTrue(toolRunGroups(listOf(thought("r2"), tool("solo"))).isEmpty())
+        assertEquals(1, toolRunGroups(listOf(tool("a"), tool("b"))).size)
+    }
+
+    @Test
+    fun nonDeepSeekBalanceRefusalIsNotAnError() {
+        fun refusal(code: String) = UsageBalance.Unsupported(UsageBalanceRefusal("p1", code))
+        assertFalse(showsUsageBalanceError(refusal(UsageBalanceRefusalCode.NOT_DEEPSEEK_ROUTE)))
+        assertTrue(showsUsageBalanceError(refusal(UsageBalanceRefusalCode.NO_CREDENTIAL)))
+        assertTrue(showsUsageBalanceError(refusal(UsageBalanceRefusalCode.PROBE_FAILED)))
+        assertFalse(showsUsageBalanceError(null))
     }
 }

@@ -34,6 +34,8 @@ import dev.dsh.whale.session.model.SubagentThread
 import dev.dsh.whale.session.model.TokenUsage
 import dev.dsh.whale.session.model.TopicThreadAnchors
 import dev.dsh.whale.session.model.TopicThreadPlacement
+import dev.dsh.whale.session.model.UsageBalance
+import dev.dsh.whale.session.model.UsageBalanceRefusalCode
 import dev.dsh.whale.session.model.TranscriptGap
 import dev.dsh.whale.session.model.TranscriptItem
 import dev.dsh.whale.session.model.UISurface
@@ -409,6 +411,10 @@ fun planShareAttachments(files: List<ShareFileInput>, text: String = ""): ShareA
 
 // ---------- Transcript timeline, turns, and usage ----------
 
+/** A refused balance is only an error when it is not merely the route's normal unsupported state. */
+fun showsUsageBalanceError(balance: UsageBalance?): Boolean =
+    balance is UsageBalance.Unsupported && balance.refusal.code != UsageBalanceRefusalCode.NOT_DEEPSEEK_ROUTE
+
 sealed interface TimelineItem {
     val key: String
 
@@ -551,6 +557,36 @@ fun runEdges(entries: List<TimelineItem>): List<RunEdge?> {
         val closes = index == entries.lastIndex || !process[index + 1] || (entries[index] as? TimelineItem.Row)?.thread != null
         RunEdge.entries.first { it.opens == opens && it.closes == closes }
     }
+}
+
+/** A contiguous process block that contains more than one tool card, between assistant-facing boundaries. */
+data class ToolRunGroup(val key: String, val members: List<TimelineItem>) {
+    val toolCount: Int get() = members.count(::isToolCardRow)
+    val running: Boolean get() = members.any { member ->
+        (member as? TimelineItem.Row)?.item?.card?.status == dev.dsh.whale.session.model.ToolCard.Status.RUNNING
+    }
+}
+
+private fun isToolCardRow(entry: TimelineItem): Boolean =
+    (entry as? TimelineItem.Row)?.item?.card != null
+
+fun toolRunGroups(entries: List<TimelineItem>): List<ToolRunGroup> {
+    val groups = ArrayList<ToolRunGroup>()
+    val current = ArrayList<TimelineItem>()
+    fun flush() {
+        if (current.count(::isToolCardRow) > 1) groups += ToolRunGroup(current.first().key, current.toList())
+        current.clear()
+    }
+    for (entry in entries) {
+        if (!isProcessRow(entry)) {
+            flush()
+            continue
+        }
+        current += entry
+        if ((entry as? TimelineItem.Row)?.thread != null) flush()
+    }
+    flush()
+    return groups
 }
 
 /** The last reply of each turn. Only these keep their action row in view; every other message reveals it on a tap. */

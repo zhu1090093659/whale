@@ -163,6 +163,19 @@ class SquadsStoreTest {
         assertNull(s.lastRun)
     }
 
+    @Test fun runningCountIgnoresRunsWhoseSquadNoLongerExists() {
+        val squad = Squad("known", "Known")
+        val runs = listOf(
+            SquadRun("kept", "known", SquadRunKind.MEMBER, createdAt = 1, status = SquadRunStatus.Running),
+            SquadRun("orphan-1", "gone-1", SquadRunKind.SQUAD, createdAt = 2, status = SquadRunStatus.Running),
+            SquadRun("orphan-2", "gone-2", SquadRunKind.MEMBER, createdAt = 3, status = SquadRunStatus.Running),
+        )
+        val state = SquadsUiState(squads = listOf(squad), runs = runs)
+        assertEquals(listOf("kept"), state.attachedRuns.map { it.id })
+        assertEquals(1, state.attachedRuns.count { it.status.isRunning })
+        assertTrue(SquadsUiState(squads = emptyList(), runs = runs).attachedRuns.isEmpty())
+    }
+
     @Test fun unavailableCodesClearStateWhileInternalPreservesRefusal() = runTest {
         for (code in listOf("unknown-method", "squads-unavailable")) {
             val fake = FakeSquadsTransport()

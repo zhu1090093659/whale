@@ -103,14 +103,31 @@ public struct OriginFailover: Sendable, Equatable {
   public let relay: URL
   public let secondaryRelay: URL?
   public let lan: URL?
-  public init(relay: URL, secondaryRelay: URL? = nil, lan: URL? = nil) {
+  public let pinned: Bool
+  public init(relay: URL, secondaryRelay: URL? = nil, lan: URL? = nil, pinned: Bool = false) {
     self.relay = relay
     let second = secondaryRelay.flatMap { $0 == relay ? nil : $0 }
     self.secondaryRelay = second
     self.lan = lan.flatMap { $0 == relay || $0 == second ? nil : $0 }
+    self.pinned = pinned
   }
   public var hasLAN: Bool { lan != nil }
   public var relayCandidates: [URL] { [relay] + (secondaryRelay.map { [$0] } ?? []) }
+  public struct Target: Sendable, Equatable {
+    public let role: BridgeAddressRole
+    public let origin: URL
+    public init(role: BridgeAddressRole, origin: URL) { self.role = role; self.origin = origin }
+  }
+  public var orderedTargets: [Target] {
+    var targets: [Target] = []
+    if let lan { targets.append(Target(role: .lan, origin: lan)) }
+    let relays = [relay] + (secondaryRelay.map { [$0] } ?? [])
+    for (index, url) in relays.enumerated() where !targets.contains(where: { $0.origin == url }) {
+      let directPrimary = index == 0 && lan == nil && RouteCandidate.isLocalDirectHost(url)
+      targets.append(Target(role: directPrimary ? .lan : .relay, origin: url))
+    }
+    return targets
+  }
   public func origin(for role: BridgeAddressRole) -> URL? {
     switch role {
     case .relay: return relay
@@ -123,13 +140,13 @@ public struct OriginFailover: Sendable, Equatable {
           let announcedHostID = RelayAnnouncement.hostID(in: announcement.origin),
           baseHostID == announcedHostID
     else { return self }
-    return OriginFailover(relay: announcement.origin, secondaryRelay: announcement.secondary, lan: lan)
+    return OriginFailover(relay: announcement.origin, secondaryRelay: announcement.secondary, lan: lan, pinned: pinned)
   }
 }
 
 extension OriginFailover {
   public static func standard(stored: URL, relay: URL?, launched: URL? = nil) -> OriginFailover {
-    if let launched { return OriginFailover(relay: launched) }
+    if let launched { return OriginFailover(relay: launched, pinned: true) }
     guard let relay else { return OriginFailover(relay: stored) }
     guard stored != relay else { return OriginFailover(relay: relay) }
     guard RelayAnnouncement.namesSameHost(stored, relay) else { return OriginFailover(relay: stored) }
@@ -138,34 +155,27 @@ extension OriginFailover {
 }
 
 public struct FailoverWalk: Sendable, Equatable {
-  public private(set) var role: BridgeAddressRole
   private let failover: OriginFailover
-  private var relayIndex: Int
-  public init(_ failover: OriginFailover) { self.failover = failover; self.role = .relay; self.relayIndex = 0 }
+  private var position: Int
+  public init(_ failover: OriginFailover) { self.failover = failover; self.position = 0 }
   public var pair: OriginFailover { failover }
-  public var isAtEpochStart: Bool { role == .relay && relayIndex == 0 }
+  public var isAtEpochStart: Bool { position == 0 }
+  private var targets: [OriginFailover.Target] { failover.orderedTargets }
+  public var role: BridgeAddressRole {
+    let list = targets
+    return list[min(position, list.count - 1)].role
+  }
   public var origin: URL? {
-    switch role {
-    case .relay:
-      let candidates = failover.relayCandidates
-      return candidates[min(relayIndex, candidates.count - 1)]
-    case .lan: return failover.lan
-    }
+    let list = targets
+    return list[min(position, list.count - 1)].origin
   }
   @discardableResult
   public mutating func fail(_ failure: LinkFailure.Kind) -> Bool {
-    guard failure.isAddressFault, role == .relay else { return false }
-    if relayIndex + 1 < failover.relayCandidates.count {
-      relayIndex += 1
-      return true
-    }
-    guard failover.lan != nil else { return false }
-    role = .lan
+    guard failure.isAddressFault, position + 1 < targets.count else { return false }
+    position += 1
     return true
   }
-  public mutating func beginEpoch() {
-    role = .relay; relayIndex = 0
-  }
+  public mutating func beginEpoch() { position = 0 }
   public enum Step: Sendable, Equatable {
     case switched(to: BridgeAddressRole, origin: URL)
     case newEpoch, held
@@ -189,20 +199,21 @@ extension OriginFailover {
     switch role {
     case .relay: return failure?.sentence
     case .lan:
-      let lead = live
-        ? "The relay didn't answer; using the LAN"
-        : "The relay didn't answer; trying the LAN"
-      return lead + ". Scan a fresh pairing code after the host restarts."
+      if !live, let failure { return failure.sentence }
+      return live
+        ? "Using a direct address, which is tried before the relay."
+        : "Trying a direct address first; the relay is the fallback if direct addresses cannot be reached."
     }
   }
   public func diagnostic(role: BridgeAddressRole, failure: LinkFailure?, live: Bool = true) -> String? {
     switch role {
     case .relay: return failure?.summary
     case .lan:
-      let lanText = lan?.absoluteString ?? "unknown"
+      let directURL = lan ?? orderedTargets.first(where: { $0.role == .lan })?.origin
+      let lanText = directURL?.absoluteString ?? "unknown"
       let state = live ? "live" : "dialling"
       let cause = failure?.summary ?? "no failure recorded"
-      return "lan=\(lanText) (\(state)) relay=\(relay.absoluteString); relay failure: \(cause)"
+      return "lan=\(lanText) (\(state)) relay=\(relay.absoluteString); last failure: \(cause)"
     }
   }
   public var lanNote: AddressNote? {

@@ -30,10 +30,12 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
 
+data class QrScanResult(val raw: String, val token: BootstrapToken)
+
 @OptIn(ExperimentalGetImage::class)
 @SuppressLint("UnsafeOptInUsageError")
 @Composable
-fun QrScanner(onToken: (BootstrapToken) -> Unit, onError: (String) -> Unit, modifier: Modifier = Modifier) {
+fun QrScanner(onToken: (QrScanResult) -> Unit, onError: (String) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember { PreviewView(context) }
@@ -65,7 +67,7 @@ fun QrScanner(onToken: (BootstrapToken) -> Unit, onError: (String) -> Unit, modi
                         .addOnSuccessListener { codes ->
                             val raw = codes.firstNotNullOfOrNull { it.rawValue } ?: return@addOnSuccessListener
                             val token = BootstrapToken.parse(raw)
-                            if (token != null && accepted.compareAndSet(false, true)) onToken(token)
+                            if (token != null && accepted.compareAndSet(false, true)) onToken(QrScanResult(raw, token))
                         }
                         .addOnFailureListener { onError(it.message ?: "QR scanning failed") }
                         .addOnCompleteListener { proxy.close() }

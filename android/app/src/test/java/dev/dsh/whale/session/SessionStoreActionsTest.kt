@@ -1,6 +1,7 @@
 package dev.dsh.whale.session
 
 import dev.dsh.whale.core.BridgeRequestFailure
+import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.core.array
 import dev.dsh.whale.core.bool
@@ -44,12 +45,12 @@ private fun permBody(id: String): JsonObject = buildJsonObject {
     put("custom", id == "custom")
 }
 
-private fun modelBody(effort: String = "low", preferredM1: String? = null): JsonObject = buildJsonObject {
-    put("current", buildJsonObject { put("provider", "p1"); put("model", "m1"); put("reasoningEffort", effort) })
-    put("default", buildJsonObject { put("provider", "p1"); put("model", "m1") })
+private fun modelBody(effort: String = "low", preferredM1: String? = null, provider: String = "p1"): JsonObject = buildJsonObject {
+    put("current", buildJsonObject { put("provider", provider); put("model", "m1"); put("reasoningEffort", effort) })
+    put("default", buildJsonObject { put("provider", provider); put("model", "m1") })
     put("groups", JsonArray(listOf(
         buildJsonObject {
-            put("id", "p1"); put("name", "Provider One")
+            put("id", provider); put("name", "Provider One")
             put("models", JsonArray(listOf(
                 buildJsonObject {
                     put("id", "m1"); put("name", "Model One")
@@ -230,6 +231,61 @@ class SessionStoreActionsTest {
         }
     }
 
+    @Test fun midTurnSteerLandsBetweenAnswerParts() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.goLive(true, emptySet())
+            h.store.open("s1")
+            h.settle()
+            assertTrue(h.store.send("start"))
+            h.settle()
+
+            suspend fun assistantText(seq: Long, text: String) {
+                h.bridge.emitEvent(seq, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                    put("sessionId", "s1"); put("kind", "text"); put("text", text)
+                })
+            }
+            assistantText(1L, "before steer.")
+            h.settle()
+            assertTrue(h.store.send("change course"))
+            h.settle()
+            assertEquals(listOf("change course"), h.store.state.value.queuedBehindTurn.map { it.text })
+
+            h.bridge.emitEvent(2L, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                put("sessionId", "s1"); put("kind", "user-message"); put("messageId", "m-steer"); put("text", "change course")
+            })
+            h.settle()
+            assertTrue(h.store.state.value.queuedBehindTurn.isEmpty())
+            assertEquals(
+                listOf("start", "before steer.", "change course"),
+                h.store.state.value.transcript.filter { it.text.isNotEmpty() }.map { it.text },
+            )
+
+            assistantText(3L, "after steer.")
+            h.settle()
+            assertEquals(
+                listOf("start", "before steer.", "change course", "after steer."),
+                h.store.state.value.transcript.filter { it.text.isNotEmpty() }.map { it.text },
+            )
+            assertTrue(h.store.send("later"))
+            h.settle()
+            assertEquals(listOf("later"), h.store.state.value.queuedBehindTurn.map { it.text })
+            h.bridge.emitEvent(4L, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                put("sessionId", "s1"); put("kind", "turn-end"); put("reason", "end_turn")
+            })
+            h.settle()
+            assertEquals(1, h.store.state.value.transcript.count { it.text == "change course" })
+            assertTrue(h.store.state.value.queuedBehindTurn.isEmpty())
+            assertEquals(
+                listOf("start", "before steer.", "change course", "after steer.", "later"),
+                h.store.state.value.transcript.filter { it.text.isNotEmpty() }.map { it.text },
+            )
+            assertTrue(h.store.state.value.turnRunning)
+        } finally {
+            h.close()
+        }
+    }
+
     @Test fun offlineOutboxPersistsRetriesWithSameRequestIdAndSurvivesRestart() = runTest {
         val h = StoreHarness(this)
         try {
@@ -258,27 +314,136 @@ class SessionStoreActionsTest {
                 restarted.close()
             }
 
-            h.bridge.enqueueError(ProtocolV1.Method.SESSION_PROMPT, BridgeRequestFailure.Timeout("session.prompt"))
+            h.bridge.enqueueError(ProtocolV1.Method.SESSION_PROMPT, BridgeRequestFailure.NotConnected)
             h.goLive(true, emptySet())
             h.settle()
             assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
             assertEquals(2, h.store.state.value.outbox.size)
             assertNull(h.store.state.value.outbox[0].failure)
 
-            // Automatic pump kick on the same socket inside cooldown must not immediately retry the head.
+            // Automatic pump kick inside not_sent cooldown must not immediately retry the head.
             h.store.launchOutboxPump()
             h.settle()
             assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
             assertEquals(2, h.store.state.value.outbox.size)
 
-            // Explicit flushOutbox bypasses cooldown and reuses the original requestIds.
-            h.store.flushOutbox()
+            // Once not_sent backoff expires, queued prompts pump with the original requestIds.
+            h.clockMs += 2_001L
+            h.store.launchOutboxPump()
             h.settle()
             assertTrue(h.store.state.value.outbox.isEmpty())
             assertTrue(h.cache.loadPendingOutbox().isEmpty())
             val rids = h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).map { it.payload.string("requestId") }
             assertEquals(listOf(first.requestId, first.requestId, second.requestId), rids)
             assertFalse(h.store.state.value.transcript.any { it.delivery != null })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test fun outboxNotSentGateRejectionStaysQueuedAndSurvivesReconnect() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.store.open("s1")
+            h.settle()
+            assertTrue(h.store.send("retry me once transport accepts"))
+            h.bridge.enqueueError(ProtocolV1.Method.SESSION_PROMPT, BridgeRequestFailure.NotSent("session.prompt", "writer gate closed"))
+            h.goLive(true, emptySet())
+            h.settle()
+            assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+            assertEquals(1, h.store.state.value.outbox.size)
+            assertNull(h.store.state.value.outbox[0].failure)
+            assertTrue(h.store.state.value.transcript.any { it.text == "retry me once transport accepts" && it.delivery == TranscriptItem.Delivery.QUEUED })
+
+            h.bridge.linkFlow.value = LinkState.Retrying(1, 10L, "drop")
+            h.settle()
+            h.clockMs += 2_001L
+            h.goLive(true, emptySet())
+            h.store.launchOutboxPump()
+            h.settle()
+            assertTrue(h.store.state.value.outbox.isEmpty())
+            val calls = h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT)
+            assertEquals(2, calls.size)
+            assertEquals(1, calls.map { it.payload.string("requestId") }.distinct().size)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test fun outboxPostSendTimeoutDisconnectedAndIoFailureSettleUnknownAndNeverAutoResend() = runTest {
+        val failures = listOf(
+            BridgeRequestFailure.Timeout("session.prompt"),
+            BridgeRequestFailure.Disconnected("session.prompt"),
+            java.io.IOException("connection reset while writing"),
+        )
+        for (failure in failures) {
+            val h = StoreHarness(this)
+            try {
+                h.store.open("s1")
+                h.settle()
+                val text = "unknown outcome " + failure.javaClass.simpleName
+                assertTrue(h.store.send(text))
+                val entryId = h.store.state.value.outbox.single().id
+                h.bridge.enqueueError(ProtocolV1.Method.SESSION_PROMPT, failure)
+                h.goLive(true, emptySet())
+                h.settle()
+
+                assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+                val settled = h.store.state.value.outbox.single()
+                assertNotNull(settled.failure)
+                assertEquals(SessionStrings.QUEUED_MESSAGE_UNKNOWN, h.store.state.value.composerError)
+                assertEquals(entryId, settled.id)
+                assertEquals(1, h.cache.loadPendingOutbox().size)
+                assertNotNull(h.cache.loadPendingOutbox().single().failure)
+                assertTrue(h.store.state.value.transcript.any { it.text == text && it.delivery == TranscriptItem.Delivery.FAILED })
+
+                h.bridge.linkFlow.value = LinkState.Retrying(1, 10L, "dropped")
+                h.settle()
+                h.goLive(true, emptySet())
+                h.store.launchOutboxPump(bypassCooldown = true)
+                h.store.flushOutbox()
+                h.settle()
+                assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+                assertEquals(1, h.store.state.value.outbox.size)
+
+                // Only an explicit per-entry user retry may resend after an unknown outcome.
+                h.store.retryOutboxEntry(entryId)
+                h.settle()
+                assertTrue(h.store.state.value.outbox.isEmpty())
+                assertEquals(2, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+            } finally {
+                h.close()
+            }
+        }
+    }
+
+    @Test fun outboxPromptCancelledAfterDispatchSettlesUnknownAndNeverAutoResends() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.store.open("s1")
+            h.settle()
+            assertTrue(h.store.send("cancel during prompt"))
+            val entryId = h.store.state.value.outbox.single().id
+            h.bridge.beforeRespond = { method, _ ->
+                if (method == ProtocolV1.Method.SESSION_PROMPT) {
+                    h.bridge.linkFlow.value = LinkState.Closed
+                    throw kotlinx.coroutines.CancellationException("link closed")
+                }
+            }
+            h.goLive(true, emptySet())
+            h.settle()
+
+            assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+            assertNotNull(h.store.state.value.outbox.singleOrNull()?.failure)
+            assertNotNull(h.cache.loadPendingOutbox().singleOrNull()?.failure)
+
+            h.bridge.beforeRespond = null
+            h.goLive(true, emptySet())
+            h.store.flushOutbox()
+            h.settle()
+            assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).size)
+            assertEquals(1, h.store.state.value.outbox.size)
+            assertEquals(entryId, h.store.state.value.outbox.single().id)
         } finally {
             h.close()
         }
@@ -522,7 +687,7 @@ class SessionStoreActionsTest {
             h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, buildJsonObject {})
             h.bridge.enqueue(ProtocolV1.Method.USAGE_SESSION, buildJsonObject { put("modelContextWindow", 1_000_000) })
             h.bridge.enqueue(ProtocolV1.Method.USAGE_BALANCE, buildJsonObject {
-                put("provider", "p1"); put("currency", "CNY"); put("total", 3.5); put("toppedUp", 3.0); put("granted", 0.5)
+                put("provider", "deepseek"); put("currency", "CNY"); put("total", 3.5); put("toppedUp", 3.0); put("granted", 0.5)
             })
             h.goLive(true, setOf(ProtocolV1.Capability.USAGE))
             h.store.open("s1")
@@ -541,12 +706,12 @@ class SessionStoreActionsTest {
                 put("usage", buildJsonObject { put("inputTokens", 100); put("outputTokens", 40) })
                 put("turn", 1); put("step", 1)
             })
-            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low"))
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low", provider = "deepseek"))
             h.store.loadModels()
             h.settle()
             assertNotNull(h.store.state.value.models)
             h.settle()
-            assertEquals("p1", h.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).single().payload.string("provider"))
+            assertEquals("deepseek", h.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).single().payload.string("provider"))
             assertEquals(0, h.bridge.callsTo(ProtocolV1.Method.USAGE_STATS).size)
             val card = h.store.usageCard()
             assertNotNull(card.context)
@@ -580,6 +745,56 @@ class SessionStoreActionsTest {
             assertEquals(0, h2.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).size)
         } finally {
             h2.close()
+        }
+    }
+
+    @Test fun nonOfficialProviderNeverRequestsBalance() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low"))
+            h.goLive(true, setOf(ProtocolV1.Capability.USAGE))
+            h.store.open("s1")
+            h.settle()
+            assertEquals("p1", h.store.state.value.models!!.current.provider)
+            h.bridge.clearCalls()
+
+            h.bridge.enqueue(ProtocolV1.Method.USAGE_SESSION, buildJsonObject { put("modelContextWindow", 200_000) })
+            h.store.loadUsageDetail("s1")
+            h.settle()
+
+            assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.USAGE_SESSION).size)
+            assertEquals(0, h.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).size)
+            assertNull(h.store.state.value.usageBalance)
+            assertNotNull(h.store.state.value.usageContext)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test fun nonOfficialOwedBalanceIsDroppedWhenCatalogLands() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, buildJsonObject {})
+            h.goLive(true, setOf(ProtocolV1.Capability.USAGE))
+            h.store.open("s1")
+            h.settle()
+            assertNull(h.store.state.value.models)
+
+            h.bridge.enqueue(ProtocolV1.Method.USAGE_SESSION, buildJsonObject { put("modelContextWindow", 200_000) })
+            h.store.loadUsageDetail("s1")
+            h.settle()
+            assertEquals(0, h.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).size)
+            h.bridge.clearCalls()
+
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low"))
+            h.store.loadModels()
+            h.settle()
+
+            assertEquals("p1", h.store.state.value.models!!.current.provider)
+            assertEquals(0, h.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).size)
+            assertNull(h.store.state.value.usageBalance)
+        } finally {
+            h.close()
         }
     }
 
@@ -1021,17 +1236,17 @@ class SessionStoreActionsTest {
     @Test fun lateUsageBalanceAndToolImagesInvalidatedAfterSessionSwitch() = runTest {
         val h = StoreHarness(this)
         try {
-            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low"))
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low", provider = "deepseek"))
             h.goLive(true, setOf(ProtocolV1.Capability.ATTACHMENT_PATH, ProtocolV1.Capability.USAGE))
             h.store.open("s1")
             h.settle()
             assertNotNull(h.store.state.value.models)
-            assertEquals("p1", h.store.state.value.models!!.current.provider)
+            assertEquals("deepseek", h.store.state.value.models!!.current.provider)
 
             val genBefore = h.store.state.value.toolImages.generation
             h.bridge.enqueue(ProtocolV1.Method.USAGE_SESSION, buildJsonObject { put("modelContextWindow", 200_000) })
             h.bridge.enqueue(ProtocolV1.Method.USAGE_BALANCE, buildJsonObject {
-                put("provider", "p1"); put("currency", "USD"); put("total", 5.0); put("toppedUp", 5.0); put("granted", 0.0)
+                put("provider", "deepseek"); put("currency", "USD"); put("total", 5.0); put("toppedUp", 5.0); put("granted", 0.0)
             })
             var switched = false
             h.bridge.beforeRespond = { method, _ ->

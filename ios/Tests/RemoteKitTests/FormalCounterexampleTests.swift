@@ -303,14 +303,13 @@ struct FormalCounterexampleTests {
     #expect(store.aligning == false)
   }
 
-  // MARK: CE-05 / RK-09 (Outbox transient failures, session switch, entry.id matching)
+  // MARK: CE-05 / RK-09 (Outbox unsent-only retry, post-send unknown failure, session switch, entry.id matching)
 
-  @Test("CE-05 (RK-09): transient disconnect/timeout does not poison outbox entry and reconnect delivers it")
+  @Test("CE-05 (RK-09): unsent notConnected failure keeps outbox entry queued and reconnect retries it once")
   @MainActor
-  func ce05TransientFailureDoesNotPoisonOutbox() async {
+  func ce05NotSentFailureStaysQueuedAndRetries() async {
     let spy = ScriptedPromptTransport(steps: [
-      .fail(.disconnected(method: ProtocolV1.Method.sessionPrompt)),
-      .fail(.timeout(method: ProtocolV1.Method.sessionPrompt)),
+      .fail(.notConnected),
       .succeed,
     ])
     let store = makeTestSessionStore(prompt: spy)
@@ -318,22 +317,80 @@ struct FormalCounterexampleTests {
     #expect(await store.send("retry me") == true)
     #expect(store.outbox.count == 1)
 
-    await store.adoptLink(.live(paired: true))
+    await store.adoptLink(.live(paired: false))
     await store.flushOutboxPump()
     #expect(store.outbox.count == 1)
-    #expect(store.outbox.first?.failure == nil)
+    #expect(await spy.sentTexts.isEmpty)
+    #expect(store.turnRunning == false)
+    #expect(store.busy == false)
 
-    await store.adoptLink(.retrying(attempt: 1, delaySeconds: 1, reason: "lost"))
     await store.adoptLink(.live(paired: true))
     await store.flushOutboxPump()
     #expect(store.outbox.count == 1)
     #expect(store.outbox.first?.failure == nil)
+    #expect(store.transcript.first(where: { $0.text == "retry me" })?.delivery == .queued)
+    #expect(store.turnRunning == false)
+    #expect(store.busy == false)
+    #expect(store.queuedBehindTurn.isEmpty)
+    #expect(store.transcript.filter { $0.text == "retry me" && $0.kind == .user }.count == 1)
+    #expect(await spy.sentTexts == ["retry me"])
 
     await store.adoptLink(.retrying(attempt: 1, delaySeconds: 1, reason: "lost"))
     await store.adoptLink(.live(paired: true))
     await store.flushOutboxPump()
     #expect(store.outbox.isEmpty)
-    #expect(await spy.sentTexts == ["retry me", "retry me", "retry me"])
+    #expect(await spy.sentTexts == ["retry me", "retry me"])
+    let promoted = store.transcript.filter { $0.text == "retry me" && $0.kind == .user }
+    #expect(promoted.count == 1)
+    #expect(promoted.first?.delivery == nil)
+    #expect(promoted.first?.deliveryFailure == nil)
+    #expect(promoted.first?.isError == false)
+    #expect(promoted.first?.turn != nil)
+    #expect(store.queuedBehindTurn.isEmpty)
+  }
+
+  @Test("CE-05: post-send disconnect/timeout marks unknown failure, persists, and never auto-replays")
+  @MainActor
+  func ce05PostSendUnknownFailurePersistsAndNeverReplays() async throws {
+    let failures: [BridgeRequestFailure] = [
+      .disconnected(method: ProtocolV1.Method.sessionPrompt),
+      .timeout(method: ProtocolV1.Method.sessionPrompt),
+    ]
+    for failure in failures {
+      let spy = ScriptedPromptTransport(steps: [.fail(failure), .succeed])
+      let cache = try TranscriptCache(inMemory: true)
+      let store = makeTestSessionStore(prompt: spy, cache: cache)
+      await store.open(sessionID: "s1")
+      #expect(await store.send("maybe delivered") == true)
+      let entryID = try #require(store.outbox.first?.id)
+
+      await store.adoptLink(.live(paired: true))
+      await store.flushOutboxPump()
+      await store.flushCardWrites()
+
+      #expect(store.outbox.count == 1)
+      #expect(store.outbox.first?.failure?.contains("outcome unknown") == true)
+      let row = store.transcript.first(where: { $0.text == "maybe delivered" })
+      #expect(row?.delivery == .failed)
+      #expect(row?.isError == true)
+      #expect(row?.deliveryFailure != nil)
+      #expect(store.composerError != nil)
+      let persisted = try #require(try cache.loadPendingOutbox().first { $0.id == entryID })
+      #expect(persisted.failure != nil)
+
+      await store.adoptLink(.retrying(attempt: 1, delaySeconds: 1, reason: "lost"))
+      await store.adoptLink(.live(paired: true))
+      await store.flushOutboxPump()
+      await store.restoreOutbox()
+      #expect(store.outbox.count == 1)
+      #expect(store.outbox.first?.failure != nil)
+      #expect(await spy.sentTexts == ["maybe delivered"])
+
+      let restored = makeTestSessionStore(prompt: spy, cache: cache)
+      await restored.restoreOutbox()
+      #expect(restored.outbox.count == 1)
+      #expect(restored.outbox.first?.failure != nil)
+    }
   }
 
   @Test("CE-05: duplicate-text queued prompts match by entry.id and session switch mid-send does not corrupt new session")

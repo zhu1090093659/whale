@@ -5,16 +5,18 @@ struct ConnectionDescriptor: Sendable, Equatable {
   static let environmentKey = "DSH_REMOTE_ORIGIN"
   let origin: URL
   let lan: URL?
-  init(origin: URL, lan: URL? = nil) {
+  let pinned: Bool
+  init(origin: URL, lan: URL? = nil, pinned: Bool = false) {
     self.origin = origin
     self.lan = lan
+    self.pinned = pinned
   }
   @MainActor
   static func current() -> ConnectionDescriptor {
     let stored = resolveStored()
     let launched = ProcessInfo.processInfo.environment[environmentKey].flatMap(normalise)
     let pair = OriginFailover.standard(stored: stored, relay: recordedRelay(), launched: launched)
-    return ConnectionDescriptor(origin: pair.relay, lan: pair.lan)
+    return ConnectionDescriptor(origin: pair.relay, lan: pair.lan, pinned: pair.pinned)
   }
   @MainActor
   private static func recordedRelay() -> URL? {

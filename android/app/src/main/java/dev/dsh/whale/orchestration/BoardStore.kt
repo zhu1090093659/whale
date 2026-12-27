@@ -483,9 +483,21 @@ class BoardStore(
                         adoptedToken = null
                     } else if (!wasLive) {
                         adoptedToken = null
-                        if (_state.value.snapshot != null) observerScope.launch { load() }
+                        // A cold launch asks before the socket is live. That first refusal must not
+                        // poison the board forever: every new live connection refreshes both read
+                        // surfaces, including when no launch cache has painted a snapshot yet.
+                        observerScope.launch {
+                            loadOptions()
+                            load()
+                        }
                     }
                     wasLive = isLive
+                }
+            }
+            if (flow.value is LinkState.Live) {
+                observerScope.launch {
+                    loadOptions()
+                    load()
                 }
             }
         }

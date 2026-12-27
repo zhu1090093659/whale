@@ -59,7 +59,7 @@ Whale 是 DSH 的遥控器，由两个使用同一套协议的原生 App 组成�
 | --- | --- | --- |
 | [iOS / iPadOS 客户端](ios/README.md) | SwiftUI 与 `RemoteKit` Swift 包，iOS 26.0+ | 已实现；已在 iPhone 真机验证 |
 | [Android 客户端](android/README.md) | Kotlin、Jetpack Compose 与 Material 3，Android 12+（API 31） | 已实现；由 CI 构建、测试并签名；尚未通过真机验收 |
-| [协议 v1](docs/protocol-v1.md) | `/ios/v1` 上的 WebSocket，JSON 文本帧，单帧上限 10 MiB | 线路规格已冻结 |
+| [协议 v1](docs/protocol-v1.md) | `/ios/v1` 上的 WebSocket，JSON 文本帧，内层帧上限 10 MiB，不计 AEAD 信封膨胀 | 线路规格已冻结 |
 | [账号与中继服务](Server/README.md) | Go 1.23、`net/http`、SQLite | 已实现；直连配对不需要它 |
 
 ## 功能

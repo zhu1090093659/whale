@@ -61,15 +61,19 @@ private func toolCall(_ sessionID: String, callID: String) -> JSONValue {
     #expect(store.turnRunning == false)
     #expect(store.transcript.suffix(2).map(\.text) == ["second", "third"])
   }
-  @Test("the host's echo of a waiting prompt draws no second row") func echoOfAWaitingPromptDoesNotDuplicate() async {
+  @Test("the host's echo of a mid-turn prompt lands in the running turn without a second row") func echoOfAWaitingPromptDoesNotDuplicate() async {
     let spy = PromptRecorder()
     let store = await runningTurn(spy)
     #expect(await store.send("second") == true)
     let rows = store.transcript.count
     store.apply(seq: 2, topic: ProtocolV1.Topic.sessionDelta, payload: echo("s1", text: "second", messageID: "m1"))
-    #expect(store.transcript.count == rows)
-    #expect(store.queuedBehindTurn.map(\.text) == ["second"])
-    store.apply(seq: 3, topic: ProtocolV1.Topic.sessionDelta, payload: turnEnd("s1"))
+    #expect(store.transcript.count == rows + 1)
+    #expect(store.transcript.last?.text == "second")
+    #expect(store.queuedBehindTurn.isEmpty)
+    store.apply(seq: 3, topic: ProtocolV1.Topic.sessionDelta, payload: toolCall("s1", callID: "c2"))
+    #expect(store.transcript.suffix(2).map(\.kind) == [.user, .toolCall])
+    store.apply(seq: 4, topic: ProtocolV1.Topic.sessionDelta, payload: turnEnd("s1"))
+    #expect(store.turnRunning == false)
     #expect(store.transcript.filter { $0.text == "second" }.count == 1)
   }
   @Test("a refused follow-up leaves the turn it was queued behind running") func refusedFollowUpKeepsTheTurn() async {

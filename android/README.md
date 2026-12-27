@@ -127,7 +127,7 @@ To sign locally, set `WHALE_KEYSTORE_FILE`, `WHALE_KEYSTORE_PASSWORD` and `WHALE
 ## Security Model
 
 - **Device identity**: the P-256 key is generated in the Android Keystore and never exported. The device token is wrapped with AES-GCM and bound to the normalized origin, so switching hosts never sends one host's token to another.
-- **Transport**: cleartext `ws://` is accepted only for loopback, private LAN and `.local` hosts. Public origins must use `wss://`.
+- **Transport**: cleartext `ws://` is accepted only for loopback, private LAN and `.local` hosts. Public origins must use `wss://` and per-frame AEAD. The protocol's 10 MiB ceiling applies to the inner JSON frame after opening, not to the larger base64url AEAD envelope.
 - **Agent pages**: `ui.v1` content runs in a WebView with a content security policy and native checks that refuse navigation, frames, file access and device permissions.
 - **In-app updates**: checks read `/releases?per_page=100` (not `/releases/latest`, which skips our pre-releases), include only non-draft `android-v*` releases with an APK asset, and compare SemVer numerically with `-build.N` as tie-breaker. APK downloads accept HTTPS URLs (plain HTTP only for loopback test servers), require a matching SHA-256 (asset digest, checksum line in the release body, or `.sha256` asset) before install, and verify package name, non-downgrade `versionCode` and overlap with the installed signing certificates. Installation uses `FileProvider` content URIs, never `file://`, and keeps checksum files and certificates out of the displayed release notes.
 - **Repository**: never commit pairing tokens, service-account keys, signing keys or Firebase configuration.
