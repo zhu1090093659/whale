@@ -177,7 +177,7 @@ fun SquadsRoute(
             Column(Modifier.fillMaxSize().background(WhaleTheme.colors.canvas)) {
                 PageHeader(
                     title = stringResource(R.string.orch_agents_tab_title),
-                    status = state.runs.count { it.status.isRunning }.takeIf { it > 0 }?.let { running ->
+                    status = state.attachedRuns.count { it.status.isRunning }.takeIf { it > 0 }?.let { running ->
                         { StatusPill(stringResource(R.string.orch_run_count_running, running), WhaleTheme.colors.running, live = true) }
                     },
                     actions = {
@@ -631,7 +631,7 @@ private fun RunsListPane(
     var query by remember { mutableStateOf("") }
     var selectedRun by remember { mutableStateOf<SquadRun?>(null) }
 
-    val filtered = state.runs.filter { run ->
+    val filtered = state.attachedRuns.filter { run ->
         val statusOk = when (statusFilter) {
             "running" -> run.status.isRunning
             "settled" -> run.status.wireValue == "settled"
@@ -653,7 +653,7 @@ private fun RunsListPane(
             run.failure.orEmpty().contains(needle, ignoreCase = true)
         statusOk && kindOk && queryOk
     }.sortedByDescending { it.createdAt }
-    val runningCount = state.runs.count { it.status.isRunning }
+    val runningCount = state.attachedRuns.count { it.status.isRunning }
 
     Column(Modifier.fillMaxSize()) {
         if (state.runs.size > SEARCH_THRESHOLD || query.isNotEmpty()) {

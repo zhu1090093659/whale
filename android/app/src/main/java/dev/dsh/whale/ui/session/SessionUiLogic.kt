@@ -34,6 +34,8 @@ import dev.dsh.whale.session.model.SubagentThread
 import dev.dsh.whale.session.model.TokenUsage
 import dev.dsh.whale.session.model.TopicThreadAnchors
 import dev.dsh.whale.session.model.TopicThreadPlacement
+import dev.dsh.whale.session.model.UsageBalance
+import dev.dsh.whale.session.model.UsageBalanceRefusalCode
 import dev.dsh.whale.session.model.TranscriptGap
 import dev.dsh.whale.session.model.TranscriptItem
 import dev.dsh.whale.session.model.UISurface
@@ -409,6 +411,10 @@ fun planShareAttachments(files: List<ShareFileInput>, text: String = ""): ShareA
 
 // ---------- Transcript timeline, turns, and usage ----------
 
+/** A refused balance is only an error when it is not merely the route's normal unsupported state. */
+fun showsUsageBalanceError(balance: UsageBalance?): Boolean =
+    balance is UsageBalance.Unsupported && balance.refusal.code != UsageBalanceRefusalCode.NOT_DEEPSEEK_ROUTE
+
 sealed interface TimelineItem {
     val key: String
 
@@ -551,6 +557,29 @@ fun runEdges(entries: List<TimelineItem>): List<RunEdge?> {
         val closes = index == entries.lastIndex || !process[index + 1] || (entries[index] as? TimelineItem.Row)?.thread != null
         RunEdge.entries.first { it.opens == opens && it.closes == closes }
     }
+}
+
+/** A consecutive batch of tool cards between non-tool rows (normally two assistant messages). */
+data class ToolRunGroup(val key: String, val members: List<TimelineItem>) {
+    val running: Boolean get() = members.any { member ->
+        (member as? TimelineItem.Row)?.item?.card?.status == dev.dsh.whale.session.model.ToolCard.Status.RUNNING
+    }
+}
+
+fun toolRunGroups(entries: List<TimelineItem>): List<ToolRunGroup> {
+    val groups = ArrayList<ToolRunGroup>()
+    val current = ArrayList<TimelineItem>()
+    fun flush() {
+        if (current.size > 1) groups += ToolRunGroup(current.first().key, current.toList())
+        current.clear()
+    }
+    for (entry in entries) {
+        val row = entry as? TimelineItem.Row
+        val member = row != null && !row.waitsForTurn && row.item.card != null && row.item.card.name != "ui.present"
+        if (member) current += entry else flush()
+    }
+    flush()
+    return groups
 }
 
 /** The last reply of each turn. Only these keep their action row in view; every other message reveals it on a tap. */

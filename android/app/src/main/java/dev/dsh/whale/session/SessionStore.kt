@@ -73,6 +73,7 @@ import dev.dsh.whale.session.model.TranscriptItem
 import dev.dsh.whale.session.model.UISurface
 import dev.dsh.whale.session.model.UISurfaces
 import dev.dsh.whale.session.model.UsageBalance
+import dev.dsh.whale.session.model.OfficialBalanceRoutes
 import dev.dsh.whale.session.model.UsageCard
 import dev.dsh.whale.session.model.UsageContext
 import dev.dsh.whale.session.model.UsageReminderThreshold
@@ -1125,8 +1126,18 @@ class SessionStore(
         val owed = synchronized(attachmentLock) {
             if (pendingBalanceSession == sessionId) { pendingBalanceSession = null; true } else false
         }
-        if (owed && catalog.current.provider.isNotEmpty() && usageDetailSession == sessionId) {
-            loadBalance(sessionId, catalog.current.provider)
+        val provider = catalog.current.provider
+        if (!OfficialBalanceRoutes.supports(provider)) {
+            _state.update { it.copy(usageBalance = null) }
+            if (provider.isNotEmpty()) {
+                log.write("ACTION", "usage.balance: non-DeepSeek provider $provider; not requested")
+            } else if (owed) {
+                log.write("ACTION", "usage.balance: the catalog names no route; the owed read is dropped")
+            }
+            return
+        }
+        if (owed && usageDetailSession == sessionId) {
+            loadBalance(sessionId, provider)
         }
     }
 
@@ -1283,6 +1294,11 @@ class SessionStore(
                 return
             }
             synchronized(attachmentLock) { pendingBalanceSession = null }
+            if (!OfficialBalanceRoutes.supports(route)) {
+                _state.update { it.copy(usageBalance = null) }
+                log.write("ACTION", "usage.balance: non-DeepSeek provider $route; not requested")
+                return
+            }
             loadBalance(sid, route)
         } finally {
             if (usageDetailSession == sid) _state.update { it.copy(usageDetailLoading = false) }

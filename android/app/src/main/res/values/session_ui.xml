@@ -306,7 +306,9 @@
     <string name="session_role_notice">notice</string>
     <string name="session_message_actions">Message actions</string>
     <string name="session_copy_text">Copy text</string>
-    <string name="session_queued_after_turn">Queued. It goes after this turn.</string>
+    <string name="session_queued_after_turn">Sending. Waiting for the host to accept it.</string>
+    <string name="session_tools_started">Started %1$d tools</string>
+    <string name="session_tool_group_count">Tool calls · %1$d</string>
     <string name="session_prompt_refused_by_host">The host refused this prompt.</string>
     <string name="session_queued_until_link_back">Queued. It goes out when the link comes back.</string>
     <string name="session_retry_now">Retry now</string>

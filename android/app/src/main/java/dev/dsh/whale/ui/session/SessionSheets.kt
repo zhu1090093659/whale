@@ -42,6 +42,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,6 +56,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,6 +89,7 @@ import dev.dsh.whale.ui.components.WhaleTextField
 import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 internal fun SheetErrorBanners(
@@ -111,6 +116,8 @@ private enum class CreateSheetPage { MAIN, WORKSPACE, PRESET }
 private const val CREATE_DEFAULTS_PREFS = "whale.create.defaults.v1"
 private const val KEY_LAST_CREATE_WORKSPACE = "last_workspace"
 private const val KEY_LAST_CREATE_PRESET = "last_preset"
+
+private data class EffortDragOrigin(val provider: String, val model: String, val index: Int)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -706,6 +713,8 @@ internal fun ModelSheet(
     var savingModel by remember { mutableStateOf(false) }
     var savingEffort by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
+    var effortPreview by remember { mutableStateOf<Int?>(null) }
+    var effortDragOrigin by remember { mutableStateOf<EffortDragOrigin?>(null) }
     val scope = rememberCoroutineScope()
 
     WhaleSheet(onDismissRequest = onDismiss) {
@@ -735,37 +744,56 @@ internal fun ModelSheet(
                 val efforts = choice?.reasoning?.efforts.orEmpty()
                 if (choice != null && efforts.isNotEmpty()) {
                     item(key = "efforts") {
+                        LaunchedEffect(catalog.current.provider, catalog.current.model) {
+                            if (effortDragOrigin == null) effortPreview = null
+                        }
                         val selectedId = selectedEffortId(catalog)
-                        val gear = efforts.firstOrNull { it.id == selectedId }
+                        val selectedIndex = efforts.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+                        val shownIndex = (effortPreview ?: selectedIndex).coerceIn(efforts.indices)
+                        val gear = efforts[shownIndex]
+                        val effortLabel = stringResource(R.string.session_thinking_effort)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SectionLabel(stringResource(R.string.session_thinking_effort))
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                efforts.forEach { effort ->
-                                    FilterPill(
-                                        selected = effort.id == selectedId,
-                                        onClick = {
-                                            if (savingEffort) return@FilterPill
-                                            savingEffort = true
-                                            localError = null
-                                            scope.launch {
-                                                val ok = sessionStore.setEffort(catalog.current.provider, catalog.current.model, effort.id)
-                                                savingEffort = false
-                                                if (!ok) localError = sessionStore.state.value.composerError ?: SessionStrings.EFFORT_UNCONFIRMED
-                                            }
-                                        },
-                                        label = { Text(effort.name) },
-                                        enabled = ComposerControlRules.effortWritable(state, savingEffort),
-                                    )
+                            SectionLabel(effortLabel)
+                            Slider(
+                                value = shownIndex.toFloat(),
+                                onValueChange = { raw ->
+                                    if (effortDragOrigin == null) {
+                                        effortDragOrigin = EffortDragOrigin(catalog.current.provider, catalog.current.model, selectedIndex)
+                                    }
+                                    effortPreview = raw.roundToInt().coerceIn(efforts.indices)
+                                },
+                                modifier = Modifier.fillMaxWidth().semantics {
+                                    contentDescription = effortLabel
+                                    stateDescription = gear.name
+                                },
+                                enabled = ComposerControlRules.effortWritable(state, savingEffort) && efforts.size > 1,
+                                valueRange = 0f..maxOf(1, efforts.lastIndex).toFloat(),
+                                steps = (efforts.size - 2).coerceAtLeast(0),
+                                onValueChangeFinished = {
+                                    val origin = effortDragOrigin
+                                    val target = effortPreview ?: selectedIndex
+                                    effortDragOrigin = null
+                                    val sameChoice = origin == null ||
+                                        (origin.provider == catalog.current.provider && origin.model == catalog.current.model)
+                                    if (!sameChoice || origin?.index == target) {
+                                        effortPreview = null
+                                    } else if (!savingEffort) {
+                                        savingEffort = true
+                                        localError = null
+                                        scope.launch {
+                                            val ok = sessionStore.setEffort(
+                                                catalog.current.provider, catalog.current.model, efforts[target].id,
+                                            )
+                                            savingEffort = false
+                                            effortPreview = null
+                                            if (!ok) localError = sessionStore.state.value.composerError ?: SessionStrings.EFFORT_UNCONFIRMED
+                                        }
+                                    }
                                 }
-                            }
-                            if (gear != null) {
-                                Text(gear.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                if (!gear.description.isNullOrBlank()) {
-                                    Text(gear.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                            )
+                            Text(gear.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            if (!gear.description.isNullOrBlank()) {
+                                Text(gear.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (savingEffort) BusyInline(stringResource(R.string.session_saving_effort))
                             Text(
@@ -781,9 +809,8 @@ internal fun ModelSheet(
                     items(items = group.models, key = { "${group.id}/${it.id}" }) { model ->
                         val defaultEffortName = model.reasoning?.defaultEffort?.let { def -> model.reasoning?.nameOf(def) }
                         val detail = if (model.reasoning?.efforts.isNullOrEmpty()) {
-                            listOfNotNull(model.description?.takeIf { it.isNotBlank() }, if (defaultEffortName != null) stringResource(R.string.session_effort_value_label, defaultEffortName) else null)
-                                .joinToString(" · ").ifEmpty { null }
-                        } else model.description
+                            defaultEffortName?.let { stringResource(R.string.session_effort_value_label, it) }
+                        } else null
                         ChoiceRow(
                             title = model.name,
                             detail = detail,
@@ -1036,12 +1063,14 @@ internal fun UsageSheet(
                         }
                     }
                 }
-                is UsageBalance.Unsupported -> SessionBanner(
-                    text = stringResource(R.string.session_balance_unavailable, balance.refusal.provider, balance.refusal.reason ?: balance.refusal.code),
-                    isError = true,
-                    actionLabel = stringResource(R.string.session_try_again),
-                    onAction = { scope.launch { sessionStore.loadUsageDetail(sessionId = sessionId) } },
-                )
+                is UsageBalance.Unsupported -> if (showsUsageBalanceError(balance)) {
+                    SessionBanner(
+                        text = stringResource(R.string.session_balance_unavailable, balance.refusal.provider, balance.refusal.reason ?: balance.refusal.code),
+                        isError = true,
+                        actionLabel = stringResource(R.string.session_try_again),
+                        onAction = { scope.launch { sessionStore.loadUsageDetail(sessionId = sessionId) } },
+                    )
+                }
                 null -> Unit
             }
 

@@ -875,13 +875,9 @@ struct ModelSheet: View {
     return effortDetail(choice: choice)
   }
   private func effortDetail(choice: ModelChoice) -> String? {
-    var parts: [String] = []
-    if let description = choice.description, !description.isEmpty { parts.append(description) }
-    if let defaultEffort = choice.reasoning?.defaultEffort,
-       let name = choice.reasoning?.name(of: defaultEffort) {
-      parts.append(String(format: NSLocalizedString("effort %@", comment: ""), name))
-    }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    guard let defaultEffort = choice.reasoning?.defaultEffort,
+          let name = choice.reasoning?.name(of: defaultEffort) else { return nil }
+    return String(format: NSLocalizedString("effort %@", comment: ""), name)
   }
 }
 private struct EffortPreview: Equatable {

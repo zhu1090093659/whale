@@ -160,6 +160,15 @@ class SessionModelAndWireTest {
         assertEquals(2, calls.size)
         assertEquals("ls -la", calls[0].detail)
         assertEquals("/tmp/a.kt", calls[1].detail)
+        assertTrue(codeCard.blocks.none { it is ToolBlock.Code })
+        assertEquals("Run command · Read", codeCard.summary)
+        val codeRunCard = ToolPresenters.card(
+            ToolCallInput("code_run", buildJsonObject { put("code", codeSource) }.toString(), result = "finished", hasResult = true),
+        )
+        assertEquals(ToolKind.CODE, codeRunCard.kind)
+        assertEquals(2, codeRunCard.blocks.filterIsInstance<ToolBlock.Calls>().single().calls.size)
+        assertTrue(codeRunCard.blocks.none { it is ToolBlock.Code })
+        assertEquals("finished", (codeRunCard.blocks.filterIsInstance<ToolBlock.Text>().single()).text)
 
         val readMeta = buildJsonObject {
             put("path", "/a/b.kt"); put("totalLines", 99)
@@ -321,6 +330,11 @@ class SessionModelAndWireTest {
         assertTrue(unsupportedStats is UsageStatsAnswer.Unsupported)
 
         assertTrue(UsageBalance.parse(buildJsonObject { put("provider", "p"); put("unsupported", "not-deepseek-route") }) is UsageBalance.Unsupported)
+        val officialRoutes = dev.dsh.whale.session.model.OfficialBalanceRoutes
+        assertTrue(officialRoutes.supports("deepseek"))
+        assertTrue(officialRoutes.supports("deepseek-official"))
+        assertTrue(officialRoutes.supports("deepseek-account"))
+        assertFalse(officialRoutes.supports("magpie"))
         assertNull(UsageBalance.parse(buildJsonObject { put("other", 1) }))
 
         val totals = UsageTotals().fold(dev.dsh.whale.session.model.UsageUpdate(TokenUsage(inputTokens = 1_000, outputTokens = 200, cacheReadTokens = 500), turn = 1, step = 1))

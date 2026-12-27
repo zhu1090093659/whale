@@ -12,6 +12,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -47,14 +49,19 @@ import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.session.FakeSessionBridge
 import dev.dsh.whale.session.SessionStore
 import dev.dsh.whale.session.model.ApprovalPrompt
+import dev.dsh.whale.session.model.ComposerSupport
 import dev.dsh.whale.session.model.HistoryStatus
+import dev.dsh.whale.session.model.ModelChoice
 import dev.dsh.whale.session.model.ModelCatalog
+import dev.dsh.whale.session.model.ModelProviderGroup
+import dev.dsh.whale.session.model.ModelReasoning
 import dev.dsh.whale.session.model.ModelSelection
 import dev.dsh.whale.session.model.PermissionCurrent
 import dev.dsh.whale.session.model.QuestionOption
 import dev.dsh.whale.session.model.QuestionRequest
 import dev.dsh.whale.session.model.RemoteQuestion
 import dev.dsh.whale.session.model.RemoteSession
+import dev.dsh.whale.session.model.ReasoningEffort
 import dev.dsh.whale.team.TeamHubAccount
 import dev.dsh.whale.team.TeamHubCredentialVault
 import dev.dsh.whale.team.TeamHubStore
@@ -85,6 +92,7 @@ import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.orchestration.BoardRoute
 import dev.dsh.whale.ui.orchestration.SquadsRoute
 import dev.dsh.whale.ui.session.ContextBlockMode
+import dev.dsh.whale.ui.session.ModelSheet
 import dev.dsh.whale.ui.session.SessionDetailPane
 import dev.dsh.whale.ui.session.SessionRosterFilter
 import dev.dsh.whale.ui.session.SessionRosterPane
@@ -101,6 +109,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -288,6 +297,47 @@ class ScreenRenderTest(private val dark: Boolean) {
     }
 
     @Test fun conversationMenu() { showConversation(conversation); tap("会话菜单"); awaitText("衍生会话"); shoot("conversation-menu") }
+
+    private val modelPickerPreview = conversation.copy(
+        turnRunning = false,
+        modelSupport = ComposerSupport.Supported,
+        effortSaveSupport = ComposerSupport.Supported,
+        models = ModelCatalog(
+            current = ModelSelection("deepseek", "deepseek-v4.1-flash", "max"),
+            groups = listOf(
+                ModelProviderGroup("deepseek", "DeepSeek Account", listOf(
+                    ModelChoice(
+                        "deepseek-v4.1-flash", "DeepSeek-V4.1-Flash",
+                        description = "Flash model description that must stay out of the picker.",
+                        reasoning = ModelReasoning(
+                            listOf(ReasoningEffort("low", "low"), ReasoningEffort("high", "high"), ReasoningEffort("max", "max")),
+                            defaultEffort = "high",
+                        ),
+                    ),
+                    ModelChoice(
+                        "deepseek-v4-pro", "DeepSeek-V4-Pro",
+                        description = "Stronger agentic coding, knowledge, and difficult reasoning; suited to complex or quality-critical tasks at higher cost.",
+                    ),
+                )),
+                ModelProviderGroup("qoder", "Qoder（订阅）", listOf(
+                    ModelChoice("deepseek-flash", "DeepSeek-Flash", description = "Qoder model description that must stay out of the picker."),
+                )),
+            ),
+        ),
+    )
+
+    @Test fun modelSheetUsesALadderSliderAndHidesModelDescriptions() {
+        page(0, bar = false) { ModelSheet(sessionStore, modelPickerPreview, {}) }
+        awaitText("DeepSeek-V4.1-Flash")
+        rule.waitForIdle()
+        val slider = rule.onNode(hasContentDescription("思考强度"))
+        val info = slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo]
+        assertEquals(ProgressBarRangeInfo(2f, 0f..2f, 1), info)
+        assertTrue(rule.onAllNodes(hasText("Flash model description", substring = true)).fetchSemanticsNodes().isEmpty())
+        assertTrue(rule.onAllNodes(hasText("Stronger agentic coding", substring = true)).fetchSemanticsNodes().isEmpty())
+        assertTrue(rule.onAllNodes(hasText("Qoder model description", substring = true)).fetchSemanticsNodes().isEmpty())
+        shoot("model-sheet")
+    }
 
     @Test fun questionSheet() {
         val question = RemoteQuestion(

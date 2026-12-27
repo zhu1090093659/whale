@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,6 +86,7 @@ import dev.dsh.whale.session.model.SubagentThreadRow
 import dev.dsh.whale.session.model.TaskMessage
 import dev.dsh.whale.session.model.ToolBlock
 import dev.dsh.whale.session.model.ToolCard
+import dev.dsh.whale.session.model.ToolKind
 import dev.dsh.whale.session.model.ToolImagePresentation
 import dev.dsh.whale.session.model.TopicThreadPlacement
 import dev.dsh.whale.session.model.TranscriptItem
@@ -165,6 +167,15 @@ fun TranscriptTimeline(
         shown.zip(runEdges(shown)).mapNotNull { (entry, edge) -> edge?.let { entry.key to it } }.toMap()
     }
     val footed = remember(timelineItems) { replyEnds(timelineItems) }
+    val toolGroups = remember(timelineItems) { toolRunGroups(timelineItems) }
+    val toolGroupByMember = remember(toolGroups) { toolGroups.flatMap { group -> group.members.map { it.key to group } }.toMap() }
+    val manualToolGroups = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
+    val runningToolGroups = remember(sessionId) { mutableStateOf(emptySet<String>()) }
+    val runningGroupKeys = toolGroups.filter { it.running }.mapTo(LinkedHashSet()) { it.key }
+    LaunchedEffect(runningGroupKeys) {
+        for (key in runningToolGroups.value - runningGroupKeys) manualToolGroups.remove(key)
+        runningToolGroups.value = runningGroupKeys
+    }
     // A tap on the text is invisible to a screen reader, so every message keeps its actions while one is exploring.
     val context = LocalContext.current
     val spoken = remember(context) { context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)?.isTouchExplorationEnabled == true }
@@ -298,7 +309,14 @@ fun TranscriptTimeline(
                     items(items = timelineItems, key = { it.key }, contentType = { it::class }) { entry ->
                         if (entry.key in hiddenKeys) return@items
                         val edge = edges[entry.key]
-                        Box(modifier = Modifier.padding(top = if (edge != null && !edge.opens) 0.dp else 14.dp)) { when (entry) {
+                        val group = toolGroupByMember[entry.key]
+                        val groupExpanded = group?.let { manualToolGroups[it.key] ?: it.running } ?: true
+                        if (group != null && entry.key != group.key && !groupExpanded) return@items
+                        Column {
+                        if (group != null && entry.key == group.key) {
+                            ToolGroupHeader(group = group, expanded = groupExpanded, onToggle = { manualToolGroups[group.key] = !groupExpanded })
+                        }
+                        if (group == null || groupExpanded) Box(modifier = Modifier.padding(top = if (edge != null && !edge.opens) 0.dp else 14.dp)) { when (entry) {
                             is TimelineItem.Row -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val inlineSurfaceKey = "$sessionId/${entry.item.callId}"
                                 TranscriptItemCard(
@@ -353,6 +371,7 @@ fun TranscriptTimeline(
                                 onRetry = { scope.launch { sessionStore.refreshTranscript() } },
                             )
                         } }
+                        }
                     }
                 }
             }
@@ -734,6 +753,22 @@ private fun OffloadedImageCard(image: OffloadedImage, sessionStore: SessionStore
 
 /** One line of agent work. Neighbouring lines share a block: only the ends of a run are rounded. */
 @Composable
+private fun ToolGroupHeader(group: ToolRunGroup, expanded: Boolean, onToggle: () -> Unit) {
+    ProcessRow(
+        edge = RunEdge.SINGLE,
+        icon = WhaleIcons.Tool,
+        title = stringResource(R.string.session_tool_group_count, group.members.size),
+        expanded = expanded,
+        onToggle = onToggle,
+        toggleDescription = if (expanded) stringResource(R.string.session_collapse_tool_call) else stringResource(R.string.session_expand_tool_call),
+        status = stringResource(if (group.running) R.string.session_status_running_state else R.string.session_status_finished_state),
+        trailing = {
+            if (group.running) CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp, color = WhaleTheme.colors.running)
+        },
+    )
+}
+
+@Composable
 private fun ProcessRow(
     edge: RunEdge,
     icon: ImageVector,
@@ -936,7 +971,7 @@ fun ToolCardView(
                 summaryBlocks.forEach { block -> ToolBlockContent(block = block, expanded = expanded, sessionId = sessionId, sessionStore = sessionStore, state = state) }
                 if (expanded) {
                     foldedBlocks.forEach { block -> ToolBlockContent(block = block, expanded = true, sessionId = sessionId, sessionStore = sessionStore, state = state) }
-                    if (foldedBlocks.isEmpty() && summaryBlocks.isEmpty() && rawText.isNotBlank()) {
+                    if (foldedBlocks.isEmpty() && summaryBlocks.isEmpty() && rawText.isNotBlank() && card.kind != ToolKind.CODE) {
                         SelectionContainer {
                             Text(rawText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
                         }
@@ -1034,6 +1069,12 @@ private fun ToolBlockContent(
         is ToolBlock.Image -> ToolImageBlock(ref = block.image, sessionId = sessionId, sessionStore = sessionStore, state = state)
         is ToolBlock.Calls -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val shown = if (expanded) block.calls else block.calls.take(COLLAPSED_CALLS)
+            Text(
+                text = stringResource(R.string.session_tools_started, block.calls.size),
+                style = MaterialTheme.typography.labelSmall,
+                color = WhaleTheme.colors.textFaint,
+                fontWeight = FontWeight.Medium,
+            )
             shown.forEach { call ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(toolKindIcon(call.kind), contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

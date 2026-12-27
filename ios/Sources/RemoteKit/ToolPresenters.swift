@@ -73,6 +73,7 @@ public enum ToolPresenters {
     "pwsh": shell,
     "pwsh_persistent": shell,
     "run_code": shell,
+    "code_run": shell,
     "read": read,
     "read_image": readImage,
     "edit": edit,
@@ -95,23 +96,31 @@ public enum ToolPresenters {
   // MARK: - Shell-family tools
   private static let shell: ToolPresenter.Body = { input in
     let args = input.args
-    let command = args?.string("command") ?? args?.string("code") ?? ""
+    let command = args?.string("command") ?? args?.string("code") ?? args?.string("script") ?? ""
     let description = args?.string("description") ?? ""
-    let language = input.name == "run_code" ? "typescript" : (input.name.hasPrefix("pwsh") ? "powershell" : "bash")
+    let program = input.name == "run_code" || input.name == "code_run"
+    let calls = program ? innerCalls(in: command) : []
+    let language = program ? "typescript" : (input.name.hasPrefix("pwsh") ? "powershell" : "bash")
     var blocks: [ToolBlock] = []
-    if input.name == "run_code" {
-      let calls = innerCalls(in: command)
+    if program {
       if !calls.isEmpty { blocks.append(.calls(calls)) }
-    }
-    if !command.isEmpty {
+    } else if !command.isEmpty {
       blocks.append(.code(CodeBlock(language: language, text: trimTrailingNewlines(command))))
     }
     if !input.result.isEmpty {
-      blocks.append(.code(CodeBlock(language: nil, text: trimTrailingNewlines(input.result))))
+      let result = trimTrailingNewlines(input.result)
+      blocks.append(program ? .text(result) : .code(CodeBlock(language: nil, text: result)))
     }
     return ToolCard(
       name: input.name,
-      summary: firstLine(description.isEmpty ? command : description),
+      summary: {
+        if !description.isEmpty { return description }
+        if program && !calls.isEmpty {
+          let labels = calls.prefix(3).map { $0.kind.label }.joined(separator: " · ")
+          return calls.count > 3 ? "\(labels) +\(calls.count - 3)" : labels
+        }
+        return program ? "Runs code" : firstLine(command)
+      }(),
       notes: exitNote(input.result),
       blocks: blocks
     )

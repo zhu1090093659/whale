@@ -81,6 +81,9 @@ data class SquadsUiState(
 
     fun squad(id: String): Squad? = squads.firstOrNull { it.id == id }
 
+    /** Runs whose squad still exists on the host; stale host rows are not phantom squads. */
+    val attachedRuns: List<SquadRun> get() = runs.filter { squad(it.squadId) != null }
+
     fun runsFor(squadId: String): List<SquadRun> =
         runs.filter { it.squadId == squadId }.sortedByDescending { it.createdAt }
 

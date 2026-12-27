@@ -45,12 +45,12 @@ private fun permBody(id: String): JsonObject = buildJsonObject {
     put("custom", id == "custom")
 }
 
-private fun modelBody(effort: String = "low", preferredM1: String? = null): JsonObject = buildJsonObject {
-    put("current", buildJsonObject { put("provider", "p1"); put("model", "m1"); put("reasoningEffort", effort) })
-    put("default", buildJsonObject { put("provider", "p1"); put("model", "m1") })
+private fun modelBody(effort: String = "low", preferredM1: String? = null, provider: String = "p1"): JsonObject = buildJsonObject {
+    put("current", buildJsonObject { put("provider", provider); put("model", "m1"); put("reasoningEffort", effort) })
+    put("default", buildJsonObject { put("provider", provider); put("model", "m1") })
     put("groups", JsonArray(listOf(
         buildJsonObject {
-            put("id", "p1"); put("name", "Provider One")
+            put("id", provider); put("name", "Provider One")
             put("models", JsonArray(listOf(
                 buildJsonObject {
                     put("id", "m1"); put("name", "Model One")
@@ -632,7 +632,7 @@ class SessionStoreActionsTest {
             h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, buildJsonObject {})
             h.bridge.enqueue(ProtocolV1.Method.USAGE_SESSION, buildJsonObject { put("modelContextWindow", 1_000_000) })
             h.bridge.enqueue(ProtocolV1.Method.USAGE_BALANCE, buildJsonObject {
-                put("provider", "p1"); put("currency", "CNY"); put("total", 3.5); put("toppedUp", 3.0); put("granted", 0.5)
+                put("provider", "deepseek"); put("currency", "CNY"); put("total", 3.5); put("toppedUp", 3.0); put("granted", 0.5)
             })
             h.goLive(true, setOf(ProtocolV1.Capability.USAGE))
             h.store.open("s1")
@@ -651,12 +651,12 @@ class SessionStoreActionsTest {
                 put("usage", buildJsonObject { put("inputTokens", 100); put("outputTokens", 40) })
                 put("turn", 1); put("step", 1)
             })
-            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low"))
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low", provider = "deepseek"))
             h.store.loadModels()
             h.settle()
             assertNotNull(h.store.state.value.models)
             h.settle()
-            assertEquals("p1", h.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).single().payload.string("provider"))
+            assertEquals("deepseek", h.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).single().payload.string("provider"))
             assertEquals(0, h.bridge.callsTo(ProtocolV1.Method.USAGE_STATS).size)
             val card = h.store.usageCard()
             assertNotNull(card.context)
@@ -690,6 +690,56 @@ class SessionStoreActionsTest {
             assertEquals(0, h2.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).size)
         } finally {
             h2.close()
+        }
+    }
+
+    @Test fun nonOfficialProviderNeverRequestsBalance() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low"))
+            h.goLive(true, setOf(ProtocolV1.Capability.USAGE))
+            h.store.open("s1")
+            h.settle()
+            assertEquals("p1", h.store.state.value.models!!.current.provider)
+            h.bridge.clearCalls()
+
+            h.bridge.enqueue(ProtocolV1.Method.USAGE_SESSION, buildJsonObject { put("modelContextWindow", 200_000) })
+            h.store.loadUsageDetail("s1")
+            h.settle()
+
+            assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.USAGE_SESSION).size)
+            assertEquals(0, h.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).size)
+            assertNull(h.store.state.value.usageBalance)
+            assertNotNull(h.store.state.value.usageContext)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test fun nonOfficialOwedBalanceIsDroppedWhenCatalogLands() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, buildJsonObject {})
+            h.goLive(true, setOf(ProtocolV1.Capability.USAGE))
+            h.store.open("s1")
+            h.settle()
+            assertNull(h.store.state.value.models)
+
+            h.bridge.enqueue(ProtocolV1.Method.USAGE_SESSION, buildJsonObject { put("modelContextWindow", 200_000) })
+            h.store.loadUsageDetail("s1")
+            h.settle()
+            assertEquals(0, h.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).size)
+            h.bridge.clearCalls()
+
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low"))
+            h.store.loadModels()
+            h.settle()
+
+            assertEquals("p1", h.store.state.value.models!!.current.provider)
+            assertEquals(0, h.bridge.callsTo(ProtocolV1.Method.USAGE_BALANCE).size)
+            assertNull(h.store.state.value.usageBalance)
+        } finally {
+            h.close()
         }
     }
 
@@ -1131,17 +1181,17 @@ class SessionStoreActionsTest {
     @Test fun lateUsageBalanceAndToolImagesInvalidatedAfterSessionSwitch() = runTest {
         val h = StoreHarness(this)
         try {
-            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low"))
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_MODELS, modelBody("low", provider = "deepseek"))
             h.goLive(true, setOf(ProtocolV1.Capability.ATTACHMENT_PATH, ProtocolV1.Capability.USAGE))
             h.store.open("s1")
             h.settle()
             assertNotNull(h.store.state.value.models)
-            assertEquals("p1", h.store.state.value.models!!.current.provider)
+            assertEquals("deepseek", h.store.state.value.models!!.current.provider)
 
             val genBefore = h.store.state.value.toolImages.generation
             h.bridge.enqueue(ProtocolV1.Method.USAGE_SESSION, buildJsonObject { put("modelContextWindow", 200_000) })
             h.bridge.enqueue(ProtocolV1.Method.USAGE_BALANCE, buildJsonObject {
-                put("provider", "p1"); put("currency", "USD"); put("total", 5.0); put("toppedUp", 5.0); put("granted", 0.0)
+                put("provider", "deepseek"); put("currency", "USD"); put("total", 5.0); put("toppedUp", 5.0); put("granted", 0.0)
             })
             var switched = false
             h.bridge.beforeRespond = { method, _ ->

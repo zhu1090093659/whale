@@ -152,6 +152,7 @@ public enum SessionForkEntry: String, Sendable { case sessionMenu, messageRow, r
 @MainActor
 @Observable
 public final class SessionStore {
+  private static let officialBalanceProviders: Set<String> = ["deepseek", "deepseek-official", "deepseek-account"]
   // MARK: - Observable state
   public private(set) var link: LinkState = .idle
   public private(set) var diallingOrigin: URL?
@@ -1868,6 +1869,11 @@ public final class SessionStore {
       return
     }
     pendingBalanceSession = nil
+    guard Self.officialBalanceProviders.contains(route) else {
+      usageBalance = nil
+      log.write("ACTION", "usage.balance: non-DeepSeek provider \(route); not requested")
+      return
+    }
     await loadBalance(sessionID: sessionID, provider: route)
   }
   private func loadUsageStats(sessionID: String) async {
@@ -1974,14 +1980,25 @@ public final class SessionStore {
     models = catalog; modelSupport = .supported
     log.write("ACTION", "session.models -> \(catalog.current.provider)/\(catalog.current.model)"
       + " effort=\(catalog.current.reasoningEffort ?? "-") groups=\(catalog.groups.count)")
-    guard pendingBalanceSession == sessionID else { return }
-    pendingBalanceSession = nil
-    guard !catalog.current.provider.isEmpty else {
-      log.write("ACTION", "usage.balance: the catalog names no route; the owed read is dropped")
+    let provider = catalog.current.provider
+    guard Self.officialBalanceProviders.contains(provider) else {
+      usageBalance = nil
+      if pendingBalanceSession == sessionID {
+        pendingBalanceSession = nil
+        if provider.isEmpty {
+          log.write("ACTION", "usage.balance: the catalog names no route; the owed read is dropped")
+        } else {
+          log.write("ACTION", "usage.balance: non-DeepSeek provider \(provider); not requested")
+        }
+      } else if !provider.isEmpty {
+        log.write("ACTION", "usage.balance: non-DeepSeek provider \(provider); not requested")
+      }
       return
     }
+    guard pendingBalanceSession == sessionID else { return }
+    pendingBalanceSession = nil
     log.write("ACTION", "usage.balance: the catalog landed; paying the owed read")
-    await loadBalance(sessionID: sessionID, provider: catalog.current.provider)
+    await loadBalance(sessionID: sessionID, provider: provider)
   }
   public func setPermission(id: String) async {
     guard let sessionID = selectedSessionID, let existing = permissions else { return }

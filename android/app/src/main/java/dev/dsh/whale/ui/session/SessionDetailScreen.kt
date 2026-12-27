@@ -354,7 +354,7 @@ internal fun SessionDetailPane(
         // Composer stack
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             val waitingStripVisible = openQuestions.isNotEmpty() || hiddenQuestionsCount > 0
             if (waitingStripVisible) {
@@ -517,21 +517,23 @@ internal fun SessionDetailPane(
                     BasicTextField(
                         value = draft,
                         onValueChange = onDraftChange,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                         enabled = !sending,
                         maxLines = 7,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         decorationBox = { field ->
                             if (draft.isEmpty()) {
-                                Text(stringResource(if (state.turnRunning) R.string.session_queue_placeholder else R.string.session_message_placeholder), style = MaterialTheme.typography.bodyLarge, color = WhaleTheme.colors.textFaint)
+                                Text(stringResource(R.string.session_message_placeholder), style = MaterialTheme.typography.bodyLarge, color = WhaleTheme.colors.textFaint)
                             }
                             field()
                         },
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val permissionLabel = ComposerControlRules.permissionChipLabel(state) ?: stringResource(R.string.session_permission_chip)
+                    val modelLabel = ComposerControlRules.modelChipLabel(state) ?: stringResource(R.string.session_model_title)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         IconAction(
-                            WhaleIcons.Attach, stringResource(R.string.session_attach_images), size = 38.dp, iconSize = 21.dp, tint = WhaleTheme.colors.textMuted,
+                            WhaleIcons.Attach, stringResource(R.string.session_attach_images), size = 36.dp, iconSize = 19.dp, tint = WhaleTheme.colors.textMuted,
                             onClick = {
                                 if (!ComposerControlRules.attachmentsEnabled(state, sending)) {
                                     sessionStore.reportComposerFailure(context.getString(R.string.session_attachments_wait_turn_end))
@@ -540,22 +542,9 @@ internal fun SessionDetailPane(
                                 }
                             },
                         )
-                        Row(
-                            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            ComposerChip(
-                                icon = WhaleIcons.Permission,
-                                label = ComposerControlRules.permissionChipLabel(state) ?: stringResource(R.string.session_permission_chip),
-                                onClick = { activeSheet = DetailSheet.PERMISSION },
-                            )
-                            ComposerChip(
-                                icon = WhaleIcons.Model,
-                                label = ComposerControlRules.modelChipLabel(state) ?: stringResource(R.string.session_model_title),
-                                onClick = { activeSheet = DetailSheet.MODEL },
-                            )
-                        }
+                        IconAction(WhaleIcons.Permission, permissionLabel, { activeSheet = DetailSheet.PERMISSION }, size = 36.dp, iconSize = 19.dp, tint = WhaleTheme.colors.textMuted)
+                        IconAction(WhaleIcons.Model, modelLabel, { activeSheet = DetailSheet.MODEL }, size = 36.dp, iconSize = 19.dp, tint = WhaleTheme.colors.textMuted)
+                        Spacer(Modifier.weight(1f))
                         if (state.turnRunning) {
                             FilledTonalIconButton(
                                 onClick = {
@@ -568,19 +557,19 @@ internal fun SessionDetailPane(
                                     }
                                 },
                                 enabled = !interrupting,
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(36.dp),
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                     containerColor = WhaleTheme.colors.soft(WhaleTheme.colors.danger),
                                     contentColor = WhaleTheme.colors.danger,
                                 ),
-                            ) { Icon(WhaleIcons.Stop, contentDescription = stringResource(R.string.session_stop), modifier = Modifier.size(16.dp)) }
+                            ) { Icon(WhaleIcons.Stop, contentDescription = stringResource(R.string.session_stop), modifier = Modifier.size(15.dp)) }
                         }
                         val hasAttachments = state.pendingAttachments.isNotEmpty()
-                        val sendLabel = if (sending) stringResource(R.string.session_sending) else if (state.turnRunning) stringResource(R.string.session_queue) else stringResource(R.string.session_send)
+                        val sendLabel = if (sending) stringResource(R.string.session_sending) else stringResource(R.string.session_send)
                         FilledIconButton(
                             onClick = { sendCurrentDraft() },
                             enabled = ComposerControlRules.canSend(state, sessionId, draft, hasAttachments, sending),
-                            modifier = Modifier.size(38.dp).semantics { contentDescription = sendLabel },
+                            modifier = Modifier.size(36.dp).semantics { contentDescription = sendLabel },
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = WhaleTheme.colors.accentFill, contentColor = WhaleTheme.colors.onAccentFill,
                                 disabledContainerColor = WhaleTheme.colors.raised, disabledContentColor = WhaleTheme.colors.textFaint,
@@ -589,7 +578,7 @@ internal fun SessionDetailPane(
                             if (sending) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             } else {
-                                Icon(if (state.turnRunning) WhaleIcons.Queued else WhaleIcons.Send, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Icon(WhaleIcons.Send, contentDescription = null, modifier = Modifier.size(19.dp))
                             }
                         }
                     }
@@ -597,8 +586,8 @@ internal fun SessionDetailPane(
             }
 
             val totals = state.transcriptUsage.takeIf { !it.isEmpty } ?: state.usage
-            if (totals.isEmpty) Spacer(Modifier.height(10.dp)) else Surface(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            if (!totals.isEmpty) Surface(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 1.dp),
                 onClick = { activeSheet = DetailSheet.USAGE },
                 shape = RoundedCornerShape(8.dp),
                 color = androidx.compose.ui.graphics.Color.Transparent,
@@ -609,7 +598,7 @@ internal fun SessionDetailPane(
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
                     color = WhaleTheme.colors.textFaint,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 1.dp),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
@@ -678,19 +667,6 @@ internal fun SessionDetailPane(
             onArchived = { if (onBack != null) onBack() else sessionStore.closeSelectedSession() },
             onDismiss = { showArchive = false },
         )
-    }
-}
-
-@Composable
-private fun ComposerChip(icon: ImageVector, label: String, onClick: () -> Unit) {
-    val colors = WhaleTheme.colors
-    Row(
-        Modifier.clip(CircleShape).background(colors.raised).clickable(role = Role.Button, onClick = onClick).heightIn(min = 34.dp).padding(horizontal = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(14.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
     }
 }
 

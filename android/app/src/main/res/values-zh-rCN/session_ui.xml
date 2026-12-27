@@ -306,7 +306,9 @@
     <string name="session_role_notice">通知</string>
     <string name="session_message_actions">消息操作</string>
     <string name="session_copy_text">复制文本</string>
-    <string name="session_queued_after_turn">已排队。将在当前回合之后发送。</string>
+    <string name="session_queued_after_turn">发送中，等待宿主接收。</string>
+    <string name="session_tools_started">已启动 %1$d 个工具</string>
+    <string name="session_tool_group_count">工具调用 · %1$d 项</string>
     <string name="session_prompt_refused_by_host">宿主拒绝了这条提示词。</string>
     <string name="session_queued_until_link_back">已排队。连接恢复后会自动发送。</string>
     <string name="session_retry_now">立即重试</string>
