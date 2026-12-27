@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -122,6 +124,92 @@ test("planAndroidReleaseTrigger 保证 push 与手动 dispatch 不双发", () =>
   assert.equal(p4.action, "manual-after-cancel-push");
   const p5 = planAndroidReleaseTrigger([".github/workflows/android.yml"], { wantAndroidRelease: false });
   assert.equal(p5.action, "ci-push-auto-unrequested");
+});
+
+test("公开快照：同一提交不分叉，不同历史只向本地回合，重复同步不产生空提交", () => {
+  // 在系统临时目录使用两个隔离的 Git 库，禁止继承调用方的仓库路径和网络远端。
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "whale-snapshot-"));
+  const cwd = path.join(dir, "local");
+  fs.mkdirSync(cwd);
+  const config = path.join(dir, "gitconfig");
+  fs.writeFileSync(config, "");
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+    GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file",
+    GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+    GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+  };
+  const run = (exe, args, extra) => execFileSync(exe, args, { cwd, env: { ...env, ...extra }, encoding: "utf8", stdio: "pipe" }).trim();
+  const git = (...args) => run("git", args);
+  const rev = ref => git("rev-parse", ref);
+  const snapshot = (...args) => run(process.execPath, ["scripts/release.mjs", "snapshot", ...args]);
+  git("init", "--bare", "-b", "main", "../origin.git");
+  git("init", "-b", "main");
+  git("remote", "add", "origin", "../origin.git");
+  const files = [".github/workflows/android.yml", "android/tools/release-version.mjs", "ios/project.yml", "AGENTS.md"];
+  for (const file of files) {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, file), "fixture\n");
+  }
+  fs.mkdirSync(path.join(cwd, "scripts"));
+  fs.copyFileSync(path.join(root, "scripts/release.mjs"), path.join(cwd, "scripts/release.mjs"));
+  git("add", "--", ...files, "scripts/release.mjs");
+  git("commit", "-m", "base");
+  git("branch", "public-main");
+  git("push", "origin", "public-main:main");
+  const base = rev("origin/main");
+  function change(message) {
+    fs.appendFileSync(path.join(cwd, "AGENTS.md"), "change\n");
+    const date = "2025-01-02T03:04:05+08:00";
+    run("git", ["commit", "-m", message, "--", "AGENTS.md"], { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
+    return rev("HEAD");
+  }
+
+  const single = change("approved message");
+  snapshot("--message", "approved message");
+  assert.equal(rev("public-main"), single);
+  assert.equal(rev("origin/main"), base);
+  snapshot("--message", "approved message", "--push");
+  assert.equal(rev("origin/main"), single);
+  assert.equal(rev("main"), single);
+  assert.equal(git("diff", "--name-only", "origin/main...main"), "");
+
+  const privateCommit = change("local only");
+  const tip = change("also local only");
+  snapshot();
+  assert.equal(rev("main"), tip);
+  assert.equal(rev("origin/main"), single);
+  git("remote", "set-url", "--push", "origin", "../no-such-remote.git");
+  assert.throws(() => snapshot("--push"), /git push origin public-main:main/);
+  assert.equal(rev("main"), tip);
+  git("remote", "set-url", "--push", "origin", "../origin.git");
+  snapshot("--push");
+  const published = rev("origin/main");
+  assert.equal(git("--git-dir=../origin.git", "rev-parse", "main"), published);
+  assert.equal(git("show", "-s", "--format=%P", published), single);
+  assert.equal(rev("public-main"), published);
+  assert.equal(rev("main^1"), tip);
+  assert.equal(rev("main^1^"), privateCommit);
+  assert.equal(rev("main^2"), published);
+  assert.equal(rev("main^{tree}"), rev("origin/main^{tree}"));
+  assert.equal(git("diff", "--name-only", "origin/main...main"), "");
+  const aligned = rev("HEAD");
+  snapshot("--push");
+  assert.equal(rev("origin/main"), published);
+  assert.equal(rev("HEAD"), aligned);
+  assert.equal(git("status", "--porcelain"), "");
+
+  // 兼容旧流程：手动只推了 public-main，两个分支同树但已经分叉。
+  const manual = change("manual local commit");
+  snapshot();
+  const manualPublic = rev("public-main");
+  git("push", "origin", "public-main:main");
+  assert.equal(git("diff", "--name-only", "origin/main...main"), "AGENTS.md");
+  snapshot("--push");
+  assert.equal(rev("origin/main"), manualPublic);
+  assert.equal(rev("main^1"), manual);
+  assert.equal(rev("main^2"), manualPublic);
+  assert.equal(git("diff", "--name-only", "origin/main...main"), "");
 });
 
 test("evaluateIosReadiness 只有 VALID + 合规已答 + IN_BETA_TESTING 才算内部可装", () => {

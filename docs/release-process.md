@@ -93,7 +93,7 @@ git commit -m "chore(ios): bump build to <新build号> for release" -- ios/proje
 make release-snapshot
 ```
 
-确认输出中父提交等于最新 `origin/main`、源树等于 `main^{tree}`、敏感扫描通过后，执行推送（已获当次授权）：
+确认新快照的唯一父提交等于最新 `origin/main`（或提示远端已是同一文件树）、源树等于 `main^{tree}`、敏感扫描通过后，执行推送（已获当次授权）：
 
 ```sh
 make release-snapshot PUSH=1 ANDROID_BUMP=patch
@@ -103,6 +103,8 @@ make release-snapshot PUSH=1 ANDROID_BUMP=patch
 
 - 推送前重新核对远端 `origin/main` 仍等于生成快照时的父提交；若被别人推进则拒绝推送，重新同步后再来，绝不强推。推送执行的是 `git push origin public-main:main`，不是 `main:main`。
 - 同时更新本地 `public-main` 分支指针（若 `public-main` 被别的工作树占用则拒绝移动，保护那个工作树）。
+- **避免同树分叉**：若本地只有一条直接基于公开基线的提交，脚本用原时间、当前 Git 身份和公开说明尝试重建，只有编号完全一致才复用。远端已是同一文件树时不创建空提交，也不重复推送。
+- **自动回合仅限 `PUSH=1` 和本地 `main`**：推送成功或确认远端已同步后，快照若不在本地历史中，脚本在分支未移动、工作树干净、两端文件树一致时快进或生成仅本地的合并提交，保留全部本地历史。不再单独照着预览手动推送；若旧流程已推送同树快照，在确认远端与本地内容一致并获授权后，可用 `make release-snapshot PUSH=1` 补回合，不带 `ANDROID_BUMP`。核对 `git diff origin/main...main` 应为空；保留私有历史时本地仍可能领先。取舍见[快照同步记录](../.agents/notes/implemented/process/2026-12-27-public-snapshot-alignment.md)。
 - **Android 触发分流（`planAndroidReleaseTrigger` 机械判定）：**
   - 变更包含 `android/**` 或 `.github/workflows/android.yml` 且 `ANDROID_BUMP=patch`：推送本身已触发 CI 的 `patch` 发布，脚本不再手动 dispatch，杜绝连发两版。
   - 变更不含上述路径（例如纯 iOS 修复但按默认双端同发）：推送不会触发 Android CI，传了 `ANDROID_BUMP` 时脚本才补跑一次 `gh workflow run android.yml --ref main -f version_bump=<bump>`。
@@ -177,4 +179,3 @@ make release-sync-dev
 | 推送公开仓把本地历史链带出去 | 只用 `public-main` 快照 `commit-tree` 链推 `public-main:main` | [AGENTS.md](../AGENTS.md) |
 | 快照同步后 GitHub Actions 工作流消失 | 源树没带 `.github/`；脚本快照前强制校验必需 CI 文件在树内 | [Android CI 决策记录](../.agents/notes/implemented/process/2026-12-25-android-release-ci.md) |
 | 想发 Android 但推了 `origin/main` 后 CI 没跑 | 检查是否改了 `android/**` 或 `android.yml`；没改则需手动 `workflow_dispatch`（防双发规则见第 5 步） | [android/README.md](../android/README.md#releases) |
-

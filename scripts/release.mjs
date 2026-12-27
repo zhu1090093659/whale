@@ -226,9 +226,10 @@ function repoRoot() {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 }
 
-function run(cmd, args, { cwd, allowFail = false, input, stdio } = {}) {
+function run(cmd, args, { cwd, allowFail = false, input, stdio, env } = {}) {
   const r = spawnSync(cmd, args, {
     cwd,
+    env,
     input,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -490,6 +491,37 @@ function assertPublicMainNotCheckedOut() {
   if (hit) throw new ReleaseError(`public-main 正被工作树 ${hit.path} 检出，拒绝用 branch -f 移动，请换到该工作树操作或先切走`);
 }
 
+// 两次 commit-tree 即使内容完全相同，也会因时钟走动产生两个提交。仅当源提交
+// 的唯一父节点就是公开基线时复用时间；公开说明、身份与父链仍由快照命令决定。
+function snapshotCommit(head, tree, originMain, message) {
+  if (tree === git(["rev-parse", `${originMain}^{tree}`])) return originMain;
+  const [parents, authorDate, committerDate] = git(["show", "-s", "--format=%P%n%aI%n%cI", head]).split(/\r?\n/);
+  const args = ["commit-tree", tree, "-p", originMain, "-m", message];
+  if (parents === originMain) {
+    const env = { ...process.env, GIT_AUTHOR_DATE: authorDate, GIT_COMMITTER_DATE: committerDate };
+    const candidate = git(args, { env });
+    if (candidate === head) return candidate;
+  }
+  return git(args);
+}
+
+// 多个本地提交、私有历史或不同的公开说明无法复用同一个提交。只把公开快照
+// 接回本地，绝不把本地父链带到公开端，也不重写 main、暂存区或工作区。
+function reconcilePublishedMain(head, commit) {
+  if (head === commit || gitOk(["merge-base", "--is-ancestor", commit, head]).status === 0) return;
+  const tree = git(["rev-parse", `${head}^{tree}`]);
+  if (git(["branch", "--show-current"]) !== "main" || git(["rev-parse", "HEAD"]) !== head ||
+      git(["rev-parse", "origin/main"]) !== commit || git(["rev-parse", `${commit}^{tree}`]) !== tree) {
+    throw new ReleaseError("分支、公开快照或文件树已变化，拒绝自动回合");
+  }
+  assertCleanWorktree(repoRoot(), "推送后的本地 main");
+  const next = gitOk(["merge-base", "--is-ancestor", head, commit]).status === 0
+    ? commit
+    : git(["commit-tree", tree, "-p", head, "-p", commit, "-m", `chore: record published snapshot ${commit.slice(0, 12)}`]);
+  git(["update-ref", "-m", "合入同树的公开快照", "refs/heads/main", next, head]);
+  console.log(`已在本地 main 接回公开快照 ${commit.slice(0, 12)}，原提交历史保留，未再次推送`);
+}
+
 function cmdSnapshot(opts) {
   const root = repoRoot();
   const source = opts.source || "main";
@@ -500,11 +532,12 @@ function cmdSnapshot(opts) {
   if (opts["android-bump"] !== undefined) assertBump(opts["android-bump"]);
   if (!opts["no-fetch"]) git(["fetch", "origin", "main"]);
   const originMain = git(["rev-parse", "origin/main"]);
-  const tree = git(["rev-parse", `${source}^{tree}`]);
+  const head = git(["rev-parse", "HEAD"]);
+  const tree = git(["rev-parse", `${head}^{tree}`]);
   const msg = opts.message || "chore: sync open-source snapshot";
-  const commit = git(["commit-tree", tree, "-p", originMain, "-m", msg]);
+  const commit = snapshotCommit(head, tree, originMain, msg);
   if (git(["rev-parse", `${commit}^{tree}`]) !== tree) throw new ReleaseError("快照树与源树不一致（内部校验失败）");
-  if (git(["rev-parse", `${commit}^`]) !== originMain) throw new ReleaseError("快照父提交不是最新 origin/main（内部校验失败）");
+  if (commit !== originMain && git(["show", "-s", "--format=%P", commit]) !== originMain) throw new ReleaseError("快照唯一父提交不是最新 origin/main（内部校验失败）");
   const files = git(["ls-tree", "-r", "--name-only", commit]).split("\n").filter(Boolean);
   const scan = scanSnapshotFileList(files);
   if (!scan.ok) {
@@ -519,16 +552,15 @@ function cmdSnapshot(opts) {
     throw new ReleaseError(`本地快照已生成（${commit}），但推送前已中止：本次变更触及 android/ 且指定 ${plan.bump}，直接推会触发一次非预期的 patch 发布。请按 docs/release-process.md 第 5 步先取消 push run 再手动 dispatch 的顺序手工执行。`);
   }
 
-  console.log(`快照提交已生成并更新本地 public-main：${commit}`);
-  console.log(`  父提交（== 当前 origin/main）：${originMain}`);
+  console.log(`本地 public-main：${commit}`);
+  if (commit === originMain) console.log("  文件树已同步，不创建空快照");
+  else console.log(`  父提交（== 当前 origin/main）：${originMain}`);
   console.log(`  源树（== ${source}^{tree}）：${tree}`);
   console.log(`  敏感文件扫描：通过（共 ${files.length} 个跟踪文件；已确认含 .github/workflows/android.yml）`);
   console.log(`  Android CI 触发判定：action=${plan.action} — ${plan.reason}`);
 
   if (!opts.push) {
-    console.log("\n未推送（默认只生成本地快照）。获得当次推送授权后执行：");
-    console.log("  git push origin public-main:main");
-    if (plan.action === "workflow_dispatch") console.log(`  gh workflow run android.yml --repo ${ANDROID_REPO} --ref main -f version_bump=${plan.bump}`);
+    console.log("\n未推送。获得当次授权后沿用本次参数执行 make release-snapshot PUSH=1（snapshot --push），由脚本核验并同步本地分支。");
     return;
   }
 
@@ -537,8 +569,21 @@ function cmdSnapshot(opts) {
   if (remoteNow !== originMain) {
     throw new ReleaseError(`远端 origin/main 已变为 ${remoteNow}（生成快照时为 ${originMain}），拒绝推送，请重新同步后再生成快照`);
   }
-  run("git", ["push", "origin", "public-main:main"], { cwd: root });
-  console.log(`已推送 origin/main（public-main:main 快进）-> ${commit}`);
+  if (git(["branch", "--show-current"]) !== source || git(["rev-parse", "public-main"]) !== commit || git(["rev-parse", "HEAD"]) !== head) {
+    throw new ReleaseError("生成快照后分支已变化，拒绝推送");
+  }
+  if (commit !== originMain) {
+    assertCleanWorktree(root, `推送前的工作树（${source}）`);
+    run("git", ["push", "origin", "public-main:main"], { cwd: root });
+    console.log(`已推送 origin/main（public-main:main 快进）-> ${commit}`);
+  }
+  if (source === "main") {
+    try {
+      reconcilePublishedMain(head, commit);
+    } catch (e) {
+      throw new ReleaseError(`公开快照 ${commit} 已在远端，但本地未能同步，请勿重复推送：${e.message}`);
+    }
+  }
 
   if (plan.action === "workflow_dispatch") {
     run("gh", ["workflow", "run", "android.yml", "--repo", ANDROID_REPO, "--ref", "main", "-f", `version_bump=${plan.bump}`], { cwd: root });

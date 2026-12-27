@@ -18,12 +18,10 @@
 - **`docs/evidence/` 永不入库**：该目录只作本机验收证据留存，已在 `.gitignore` 中忽略；历史文件曾因包含配对/会话令牌而移出 Git 跟踪并本地脱敏，**禁止重新 `git add` 提交**。文档中引用证据位置时写反引号路径，不要写成 Markdown 链接（公开仓里没有这些文件）。
 - **公开仓只能推 `public-main` 快照分支**：本地 `main` 与 `backup/pre-opensource` 仍保留含旧证据文件的完整提交链，**严禁将本地 `main` 或 `--all` 直接推到公开远端**。公开同步一律从 `main^{tree}` 生成不含旧历史的干净提交到 `public-main`：
   ```sh
-  # 首次（public-main 尚不存在时）已生成根提交；后续同步用带父提交的快照链（父提交只取 public-main，绝不取 main）：
-  TREE=$(git rev-parse 'main^{tree}')
-  COMMIT=$(git commit-tree "$TREE" -p public-main -m "chore: sync open-source snapshot")
-  git branch -f public-main "$COMMIT"
-  # 推送前必须当次获得宝宝明确授权；确认公开 origin 后只推这一条 ref：
-  # git push origin public-main:main
+  # 统一入口以公开快照链最新的 origin/main 为唯一父节点，绝不把本地 main 作为公开父节点。
+  make release-snapshot
+  # 当次取得宝宝明确授权、确认公开 origin 后才可执行；只推 public-main:main，成功后在本地接回快照。
+  # make release-snapshot PUSH=1
   ```
 - **密钥与凭据文件**：`.p8`、`.p12`、`.pem`、`.env`、配对 token、APNs/StoreKit 私钥一律不得入库（令牌只读环境变量或仓外配置）。
 
