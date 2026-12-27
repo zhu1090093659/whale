@@ -3,6 +3,7 @@ package dev.dsh.whale.ui.session
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -40,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -52,13 +54,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -67,7 +74,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import dev.dsh.whale.R
 import dev.dsh.whale.session.SessionStore
@@ -95,21 +101,18 @@ import dev.dsh.whale.session.model.UISurface
 import dev.dsh.whale.session.model.WireSize
 import dev.dsh.whale.session.model.pathSegments
 import dev.dsh.whale.session.store.SessionState
-import dev.dsh.whale.ui.components.CodeWell
-import dev.dsh.whale.ui.components.DiffLineKind
 import dev.dsh.whale.ui.components.EmptyState
 import dev.dsh.whale.ui.components.IconAction
+import dev.dsh.whale.ui.components.LocalInsetWell
 import dev.dsh.whale.ui.components.MarkdownText
 import dev.dsh.whale.ui.components.MenuCaption
 import dev.dsh.whale.ui.components.PrimaryButton
 import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.SecondaryButton
-import dev.dsh.whale.ui.components.UnifiedDiffPanel
 import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.components.WhaleMenu
 import dev.dsh.whale.ui.components.WhaleMenuItem
 import dev.dsh.whale.ui.components.proseTextStyle
-import dev.dsh.whale.ui.components.unifiedDiff
 import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -161,12 +164,13 @@ fun TranscriptTimeline(
     val hiddenKeys = remember(timelineItems, contextMode) {
         if (contextMode != ContextBlockMode.HIDDEN) emptySet() else timelineItems.filter(::isHiddenContext).mapTo(HashSet()) { it.key }
     }
-    val edges = remember(timelineItems, hiddenKeys) {
-        val shown = timelineItems.filter { it.key !in hiddenKeys }
-        shown.zip(runEdges(shown)).mapNotNull { (entry, edge) -> edge?.let { entry.key to it } }.toMap()
+    val shownItems = remember(timelineItems, hiddenKeys) { if (hiddenKeys.isEmpty()) timelineItems else timelineItems.filter { it.key !in hiddenKeys } }
+    val edges = remember(shownItems) {
+        shownItems.zip(runEdges(shownItems)).mapNotNull { (entry, edge) -> edge?.let { entry.key to it } }.toMap()
     }
     val footed = remember(timelineItems) { replyEnds(timelineItems) }
-    val toolGroups = remember(timelineItems) { toolRunGroups(timelineItems) }
+    // Built from the shown rows: a hidden first member would take the group's header down with it.
+    val toolGroups = remember(shownItems) { toolRunGroups(shownItems) }
     val toolGroupByMember = remember(toolGroups) { toolGroups.flatMap { group -> group.members.map { it.key to group } }.toMap() }
     val manualToolGroups = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
     val runningToolGroups = remember(sessionId) { mutableStateOf(emptySet<String>()) }
@@ -307,12 +311,14 @@ fun TranscriptTimeline(
                 } else {
                     items(items = timelineItems, key = { it.key }, contentType = { it::class }) { entry ->
                         if (entry.key in hiddenKeys) return@items
-                        val edge = edges[entry.key]
                         val group = toolGroupByMember[entry.key]
                         val groupExpanded = group?.let { manualToolGroups[it.key] ?: it.running } ?: true
                         if (group != null && entry.key != group.key && !groupExpanded) return@items
+                        // An open group is one card: its header is the top edge, so no member opens a card of its own.
+                        val edge = edges[entry.key]?.let { if (group == null || !it.opens) it else if (it.closes) RunEdge.LAST else RunEdge.MIDDLE }
                         Column {
                         if (group != null && entry.key == group.key) {
+                            Spacer(Modifier.height(14.dp))
                             ToolGroupHeader(group = group, expanded = groupExpanded, onToggle = { manualToolGroups[group.key] = !groupExpanded })
                         }
                         if (group == null || groupExpanded) Box(modifier = Modifier.padding(top = if (edge != null && !edge.opens) 0.dp else 14.dp)) { when (entry) {
@@ -750,11 +756,11 @@ private fun OffloadedImageCard(image: OffloadedImage, sessionStore: SessionStore
     }
 }
 
-/** One line of agent work. Neighbouring lines share a block: only the ends of a run are rounded. */
+/** Names a run of tool calls. Open, it becomes the head of the card its members continue. */
 @Composable
 private fun ToolGroupHeader(group: ToolRunGroup, expanded: Boolean, onToggle: () -> Unit) {
     ProcessRow(
-        edge = RunEdge.SINGLE,
+        edge = if (expanded) RunEdge.FIRST else RunEdge.SINGLE,
         icon = WhaleIcons.Tool,
         title = stringResource(R.string.session_tool_group_count, group.toolCount),
         expanded = expanded,
@@ -762,11 +768,16 @@ private fun ToolGroupHeader(group: ToolRunGroup, expanded: Boolean, onToggle: ()
         toggleDescription = if (expanded) stringResource(R.string.session_collapse_tool_call) else stringResource(R.string.session_expand_tool_call),
         status = stringResource(if (group.running) R.string.session_status_running_state else R.string.session_status_finished_state),
         trailing = {
-            if (group.running) CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp, color = WhaleTheme.colors.running)
+            if (group.running) RowSpinner()
         },
     )
+    if (expanded) Box(Modifier.background(WhaleTheme.colors.card).padding(horizontal = 14.dp)) { HorizontalDivider(thickness = 0.75.dp) }
 }
 
+@Composable
+private fun RowSpinner() = CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp, color = WhaleTheme.colors.running)
+
+/** One line of agent work. Neighbouring lines share a block: only the ends of a run are rounded. */
 @Composable
 private fun ProcessRow(
     edge: RunEdge,
@@ -802,7 +813,7 @@ private fun ProcessRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
-                    color = titleColor,
+                    color = if (expanded && titleColor == colors.textMuted) colors.text else titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = if (detail.isNullOrBlank()) Modifier.weight(1f) else Modifier.widthIn(max = 150.dp),
@@ -821,7 +832,9 @@ private fun ProcessRow(
                 if (onToggle != null) FoldChevron(open = expanded, contentDescription = null, modifier = Modifier.padding(start = 6.dp).size(14.dp))
             }
             if (content != null) {
-                Column(modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+                CompositionLocalProvider(LocalInsetWell provides true) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+                }
             }
         }
     }
@@ -835,12 +848,6 @@ private fun ReasoningRow(item: TranscriptItem, edge: RunEdge) {
     var expandedByHand by remember(item.id) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(item.streaming) { if (!item.streaming) expandedByHand = null }
     val expanded = item.isExpanded(expandedByHand)
-    val scrollState = rememberScrollState()
-
-    LaunchedEffect(item.text, expanded) {
-        if (expanded && item.isLiveThought) scrollState.animateScrollTo(Int.MAX_VALUE)
-    }
-
     ProcessRow(
         edge = edge,
         icon = WhaleIcons.Thought,
@@ -849,20 +856,40 @@ private fun ReasoningRow(item: TranscriptItem, edge: RunEdge) {
         expanded = expanded,
         onToggle = { expandedByHand = !expanded },
         toggleDescription = if (expanded) stringResource(R.string.session_hide_reasoning) else stringResource(R.string.session_show_reasoning),
-        trailing = { if (item.streaming) CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp) },
+        trailing = { if (item.streaming) RowSpinner() },
         content = if (expanded && item.text.isNotEmpty()) {
-            {
-                SelectionContainer {
-                    Text(
-                        text = item.text,
-                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = if (item.isLiveThought) Modifier.heightIn(max = 220.dp).verticalScroll(scrollState) else Modifier,
-                    )
-                }
-            }
+            { ThoughtBody(text = item.text, live = item.isLiveThought) }
         } else null,
     )
+}
+
+/** Thinking hangs off a rail under its icon, in line with the title. While it streams, a fixed window follows the newest line. */
+@Composable
+private fun ThoughtBody(text: String, live: Boolean) {
+    val scroll = rememberScrollState()
+    val dragged by scroll.interactionSource.collectIsDraggedAsState()
+    var following by remember { mutableStateOf(true) }
+    if (live) LaunchedEffect(scroll) {
+        snapshotFlow { scroll.canScrollForward to dragged }.collect { (more, byHand) ->
+            if (!more) following = true else if (byHand) following = false
+        }
+    }
+    if (live) LaunchedEffect(scroll) {
+        snapshotFlow { scroll.maxValue }.collect { if (following && it != Int.MAX_VALUE) scroll.scrollTo(it) }
+    }
+    val rail = WhaleTheme.colors.pressed
+    Box(
+        Modifier.fillMaxWidth()
+            .drawBehind { drawRoundRect(rail, Offset(8.5.dp.toPx(), 0f), Size(2.dp.toPx(), size.height), CornerRadius(1.dp.toPx())) }
+            .padding(start = 28.dp)
+            .then(if (live) Modifier.heightIn(max = 220.dp).fadedTop(WhaleTheme.colors.card) { scroll.value > 0 }.verticalScroll(scroll) else Modifier),
+    ) { MarkdownText(text, quiet = true) }
+}
+
+/** Lines leaving the top of a window dissolve instead of being cut in half. */
+private fun Modifier.fadedTop(ground: Color, active: () -> Boolean): Modifier = drawWithContent {
+    drawContent()
+    if (active()) drawRect(Brush.verticalGradient(listOf(ground, ground.copy(alpha = 0f)), endY = 28.dp.toPx()), size = Size(size.width, 28.dp.toPx()))
 }
 
 /** Host reminders, state anchors and raw tool relays: nobody said them, so they stay folded behind one line. */
@@ -878,7 +905,7 @@ private fun MachineNoteRow(item: TranscriptItem, edge: RunEdge) {
         expanded = expanded,
         onToggle = { expanded = !expanded },
         content = if (expanded) {
-            { SelectionContainer { Text(item.text, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+            { OutputWell(item.text) }
         } else null,
     )
 }
@@ -896,7 +923,7 @@ private fun ContextBlockRow(context: InjectedContext, mode: ContextBlockMode, ed
         expanded = open,
         onToggle = if (mode.allowsBody) ({ expanded = !expanded }) else null,
         content = if (open) {
-            { SelectionContainer { Text(context.body, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+            { OutputWell(context.body) }
         } else null,
     )
 }
@@ -953,21 +980,14 @@ fun ToolCardView(
             }
             Spacer(Modifier.width(6.dp))
             when (card.status) {
-                ToolCard.Status.RUNNING -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp, color = WhaleTheme.colors.running)
+                ToolCard.Status.RUNNING -> RowSpinner()
                 ToolCard.Status.FAILED -> Icon(WhaleIcons.Error, contentDescription = null, tint = WhaleTheme.colors.danger, modifier = Modifier.size(15.dp))
                 ToolCard.Status.OK -> Unit
             }
         },
         content = if (!hasContent) null else {
             {
-                if (expanded) {
-                    card.blocks.forEach { block -> ToolBlockContent(block = block, expanded = true, sessionId = sessionId, sessionStore = sessionStore, state = state) }
-                    if (card.blocks.isEmpty() && rawText.isNotBlank() && card.kind != ToolKind.CODE) {
-                        SelectionContainer {
-                            Text(rawText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
-                        }
-                    }
-                }
+                if (expanded) ToolCardDetail(card, rawText, sessionId, sessionStore, state)
                 for (path in brokenImages) {
                     val presentation = state.toolImagePresentation(path)
                     val sentence = presentation.sentence ?: continue
@@ -998,122 +1018,7 @@ fun ToolCardView(
 }
 
 @Composable
-private fun ToolBlockContent(
-    block: ToolBlock,
-    expanded: Boolean,
-    sessionId: String,
-    sessionStore: SessionStore,
-    state: SessionState,
-) {
-    when (block) {
-        is ToolBlock.Text -> if (block.text.isNotBlank()) SelectionContainer {
-            Text(text = block.text, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp), maxLines = if (expanded) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis)
-        }
-        is ToolBlock.Code -> CodeWell(code = block.text, language = block.language, numbered = block.lines, terminal = block.language == null && block.lines == null)
-        is ToolBlock.Diff -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            block.hunks.forEach { hunk ->
-                val rows = remember(hunk.oldText, hunk.newText) { unifiedDiff(hunk.oldText, hunk.newText) }
-                val additions = rows.count { it.kind == DiffLineKind.ADDED }
-                val removals = rows.count { it.kind == DiffLineKind.REMOVED }
-                UnifiedDiffPanel(rows = rows, title = shortPath(hunk.path), additions = additions, removals = removals)
-            }
-        }
-        is ToolBlock.Items -> Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                block.title?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold) }
-                block.items.forEach { item ->
-                    val boxed = item.startsWith("[x] ") || item.startsWith("[ ] ")
-                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Top) {
-                        if (boxed) {
-                            val checked = item.startsWith("[x] ")
-                            Icon(if (checked) WhaleIcons.Check else WhaleIcons.Close, contentDescription = null, tint = if (checked) WhaleTheme.colors.success else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(14.dp))
-                        }
-                        SelectionContainer(modifier = Modifier.weight(1f)) { Text(if (boxed) item.drop(4) else item, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp)) }
-                    }
-                }
-            }
-        }
-        is ToolBlock.Links -> LinkBlockView(block)
-        is ToolBlock.Matches -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            block.groups.forEach { group ->
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(shortPath(group.path), style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    group.matches.forEach { match ->
-                        Surface(shape = RoundedCornerShape(5.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
-                                Text(match.lineNumber?.toString().orEmpty(), style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(32.dp).padding(top = 2.dp))
-                                SelectionContainer(modifier = Modifier.weight(1f)) { Text(match.text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 19.sp)) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        is ToolBlock.KeyValues -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            block.items.forEach { kv ->
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(kv.key, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    SelectionContainer { Text(kv.value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium) }
-                }
-            }
-        }
-        is ToolBlock.Image -> ToolImageBlock(ref = block.image, sessionId = sessionId, sessionStore = sessionStore, state = state)
-        is ToolBlock.Calls -> if (expanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = stringResource(R.string.session_tools_started, block.calls.size),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = WhaleTheme.colors.textFaint,
-                    fontWeight = FontWeight.Medium,
-                )
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        block.calls.forEach { call ->
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(toolKindIcon(call.kind), contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(toolKindLabel(call.kind), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                if (call.detail != call.kind.label) {
-                                    Text(text = call.detail, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), maxLines = Int.MAX_VALUE, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-@Composable
-private fun LinkBlockView(block: ToolBlock.Links) {
-    val uriHandler = LocalUriHandler.current
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        block.links.forEach { link ->
-            val openable = link.url.startsWith("https://") || link.url.startsWith("http://")
-            Column(
-                modifier = Modifier.fillMaxWidth().clickable(enabled = openable) {
-                    runCatching { uriHandler.openUri(link.url) }
-                }.padding(vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(link.title, style = MaterialTheme.typography.bodyMedium, color = if (openable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(link.url.substringAfter("://").substringBefore("/"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (!link.snippet.isNullOrBlank()) {
-                    Text(link.snippet, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ToolImageBlock(ref: ImageRef, sessionId: String, sessionStore: SessionStore, state: SessionState) {
+internal fun ToolImageBlock(ref: ImageRef, sessionId: String, sessionStore: SessionStore, state: SessionState) {
     val presentation = state.toolImagePresentation(ref.path)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1446,4 +1351,4 @@ private fun TopicThreadHeadCard(placement: TopicThreadPlacement, onOpen: () -> U
     }
 }
 
-private fun shortPath(path: String): String = pathSegments(path).takeLast(2).joinToString("/").ifEmpty { path }
+internal fun shortPath(path: String): String = pathSegments(path).takeLast(2).joinToString("/").ifEmpty { path }

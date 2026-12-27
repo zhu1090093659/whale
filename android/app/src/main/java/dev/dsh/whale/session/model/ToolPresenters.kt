@@ -722,6 +722,8 @@ object ToolPresenters {
             "css" -> "css"
             "rs" -> "rust"
             "go" -> "go"
+            "kt", "kts" -> "kotlin"
+            "java" -> "java"
             else -> null
         }
     }

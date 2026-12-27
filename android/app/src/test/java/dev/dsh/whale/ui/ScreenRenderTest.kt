@@ -331,6 +331,47 @@ class ScreenRenderTest(private val dark: Boolean) {
         shoot("ptc-expanded")
     }
 
+    private val thought = "接下来核对各线路的重置时间：\n\n10. `workBuddyToSnapshot` 把 `meter.resetsAt` 交给 `formatResetCountdown`，它同时接受秒和毫秒。\n11. `StepCodeQuotaWindow.resetsAt` 是毫秒，**可以直接用**。\n\n```ts\nconst iso = toIso(value)\n```\n\n12. `GLM` 的 `quota.windows[].resetsAt` 还要查 `glm-coding-plan-contracts.ts`。"
+    private val listing = "[OBS | tool=code_run | target=Read pool quota helpers | status=ok]\n=== account-quota.ts ===\n" +
+        listOf("/**", " * Quota follows the account, so each account card publishes its own snapshot.", " */", "import type { PoolAccountQuotaDto } from '../../shared/account-pool-contracts.ts'", "", "export function quotaResetMs(value: number | null): number | null {", "  if (typeof value !== 'number' || value <= 0) return null", "  return value > 10_000_000_000 ? value : value * 1000", "}")
+            .plus((10..40).map { "const line$it = $it" }).mapIndexed { i, line -> "${i + 1}: $line" }.joinToString("\n") + "\n=== summary ===\n4 files read, 0 errors"
+
+    private fun workState(vararg items: TranscriptItem) = conversation.copy(transcript = listOf(TranscriptItem(TranscriptItem.Kind.USER, "检查各线路用量", id = "u1", fromPerson = true, turn = 1), *items))
+
+    @Test fun runningWorkIsOneCardWithALiveThought() {
+        showConversation(workState(
+            call("w1", "code_run", "{\"code\":\"await tools.read({ file_path: 'a.kt' })\",\"description\":\"Read single-key, Codex, Grok DTO definitions\"}"),
+            call("w2", "bash", "{\"command\":\"./gradlew test\"}", result = "", done = false),
+            TranscriptItem(TranscriptItem.Kind.REASONING, thought + "\n\n" + thought, id = "live", turn = 1, streaming = true),
+        ))
+        awaitText("思考过程"); shoot("work-running")
+    }
+
+    @Test fun settledThoughtReadsAsMarkdown() {
+        showConversation(workState(TranscriptItem(TranscriptItem.Kind.REASONING, thought, id = "r1", turn = 1), call("w1", "bash", "{\"command\":\"git status\"}")))
+        tapText("思考过程"); awaitText("可以直接用")
+        assertTrue(rule.onAllNodes(hasText("`GLM`", substring = true)).fetchSemanticsNodes().isEmpty())
+        shoot("work-thought")
+    }
+
+    @Test fun programOutputIsSplitIntoFilesAndShortened() {
+        showConversation(workState(call("w1", "code_run", "{\"code\":\"await tools.read({ file_path: 'packages/web/account-quota.ts' }); await tools.bash({ command: 'git status --short' })\",\"description\":\"读取额度工具\"}", result = listing)))
+        tapText("读取额度工具"); awaitText("account-quota.ts")
+        assertTrue(rule.onAllNodes(hasText("line40", substring = true)).fetchSemanticsNodes().isEmpty())
+        shoot("work-code-output")
+        tapText("显示全部"); awaitText("line40")
+    }
+
+    @Test fun commandAndResultShareOneFrame() {
+        showConversation(workState(
+            call("w1", "bash", "{\"command\":\"cd android && ./gradlew testDebugUnitTest --tests '*ScreenRenderTest*' --offline\"}", result = "> Task :app:compileDebugKotlin\n\u001b[31m1 test failed\u001b[0m\nexit code: 1", error = true),
+            call("w2", "todo_write", "{\"todos\":[{\"content\":\"统一展开样式\",\"status\":\"completed\"},{\"content\":\"补上渲染测试\",\"status\":\"pending\"}]}"),
+            call("w3", "bash", "{\"command\":\"sleep 5\"}", result = "", done = false),
+        ))
+        tapText("运行命令"); awaitText("1 test failed"); tapText("待办清单"); awaitText("补上渲染测试")
+        shoot("work-command")
+    }
+
     private val modelPickerPreview = conversation.copy(
         turnRunning = false,
         modelSupport = ComposerSupport.Supported,

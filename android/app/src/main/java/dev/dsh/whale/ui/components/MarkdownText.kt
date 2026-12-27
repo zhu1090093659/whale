@@ -25,11 +25,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -87,8 +90,20 @@ internal data class CodePalette(
     val outline: Color,
 )
 
+/** Set inside a card, where a white well would vanish: code and tables then sit on the page ground instead. */
+internal val LocalInsetWell = staticCompositionLocalOf { false }
+
+/** Prose style of the Markdown being drawn; null means the conversation body. */
+private val LocalProse = staticCompositionLocalOf<TextStyle?> { null }
+
 @Composable
 internal fun codePalette(): CodePalette {
+    val palette = basePalette()
+    return if (LocalInsetWell.current) palette.copy(well = WhaleTheme.colors.canvas) else palette
+}
+
+@Composable
+private fun basePalette(): CodePalette {
     val scheme = MaterialTheme.colorScheme
     // Follow the actual Material scheme so an explicitly selected theme and previews agree with system dark mode.
     return if (scheme.background.luminance() < 0.5f) CodePalette(
@@ -110,8 +125,9 @@ internal fun codePalette(): CodePalette {
     )
 }
 
+/** [quiet] sets the smaller, muted voice of folded work: thinking and what a tool wrote, next to the reply's own text. */
 @Composable
-fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
+fun MarkdownText(markdown: String, modifier: Modifier = Modifier, quiet: Boolean = false) {
     // Unkeyed on purpose: while a reply streams, the last parse stays on screen until the next one is ready.
     var parsed by remember {
         mutableStateOf(if (markdown.length <= INLINE_PARSE_LIMIT) ParsedMarkdown(markdown, parseMarkdown(markdown)) else ParsedMarkdown(null, emptyList()))
@@ -120,11 +136,14 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
         if (parsed.source != markdown) parsed = ParsedMarkdown(markdown, withContext(Dispatchers.Default) { parseMarkdown(markdown) })
     }
     val blocks = parsed.blocks
-    SelectionContainer(modifier) {
-        Column {
-            blocks.forEachIndexed { index, block ->
-                if (index > 0) Spacer(Modifier.height(gapBetween(blocks[index - 1], block)))
-                MarkdownBlockView(block)
+    val prose = if (quiet) MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp, lineHeight = 21.sp, color = WhaleTheme.colors.textMuted) else null
+    CompositionLocalProvider(LocalProse provides prose) {
+        SelectionContainer(modifier) {
+            Column {
+                blocks.forEachIndexed { index, block ->
+                    if (index > 0) Spacer(Modifier.height(gapBetween(blocks[index - 1], block) * if (quiet) 0.75f else 1f))
+                    MarkdownBlockView(block)
+                }
             }
         }
     }
@@ -149,14 +168,15 @@ fun proseTextStyle(): TextStyle = MaterialTheme.typography.bodyMedium.copy(fontS
 @Composable
 private fun MarkdownBlockView(block: MarkdownBlock, compact: Boolean = false) {
     val palette = codePalette()
-    val prose = proseTextStyle()
+    val quiet = LocalProse.current
+    val prose = quiet ?: proseTextStyle()
     when (block) {
         is MarkdownBlock.Paragraph -> Text(
             remember(block.text, palette) { inlineMarkdown(block.text, palette) },
-            style = if (compact) prose.copy(fontSize = 14.5.sp, lineHeight = 22.sp) else prose,
+            style = if (compact && quiet == null) prose.copy(fontSize = 14.5.sp, lineHeight = 22.sp) else prose,
         )
         is MarkdownBlock.Heading -> {
-            val size = when (block.level) { 1 -> 21.sp; 2 -> 18.sp; 3 -> 16.5.sp; else -> 15.5.sp }
+            val size = if (quiet != null) 14.5.sp else when (block.level) { 1 -> 21.sp; 2 -> 18.sp; 3 -> 16.5.sp; else -> 15.5.sp }
             Text(
                 remember(block.text, palette) { inlineMarkdown(block.text, palette) },
                 style = prose.copy(fontSize = size, lineHeight = size * 1.42f, fontWeight = FontWeight.Bold, letterSpacing = (-0.1).sp),
@@ -209,7 +229,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, palette: CodePalette) {
         val longest = (listOf(table.headers.getOrElse(index) { "" }) + table.rows.map { it.getOrElse(index) { "" } }).maxOfOrNull { cellWeight(it) } ?: 8
         (longest.coerceIn(8, 28) * 6.7f + 28f).dp
     } }
-    val bodyStyle = proseTextStyle().copy(fontSize = 14.sp, lineHeight = 21.sp)
+    val bodyStyle = LocalProse.current?.copy(fontSize = 13.sp, lineHeight = 19.sp) ?: proseTextStyle().copy(fontSize = 14.sp, lineHeight = 21.sp)
     val shape = RoundedCornerShape(12.dp)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val extra = count.takeIf { it > 0 }?.let { ((maxWidth - baseWidths.fold(0.dp) { total, width -> total + width }) / it).coerceAtLeast(0.dp) } ?: 0.dp
