@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
@@ -1014,6 +1015,69 @@ class SessionStoreSyncTest {
             val m1Restored = h.store.state.value.outbox.first { it.id == "m1-id" }
             assertEquals("req-m1-fixed", m1Restored.requestId)
         } finally {
+            h.close()
+        }
+    }
+
+    @Test fun cancellingOpenCallerDoesNotAbortStoreOwnedSnapshot() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.goLive(true)
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            h.bridge.beforeRespond = { method, _ ->
+                if (method == ProtocolV1.Method.SESSION_SNAPSHOT) {
+                    started.complete(Unit)
+                    release.await()
+                }
+            }
+            val caller = launch { h.store.openSession("s1") }
+            runCurrent()
+            started.await()
+
+            caller.cancel()
+            runCurrent()
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals("s1", h.store.state.value.selectedSessionId)
+            assertEquals(HistoryStatus.READY, h.store.state.value.historyStatus)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test fun closeAndReopenDuringPendingOpenStartsFreshLoad() = runTest {
+        val h = StoreHarness(this)
+        val release = CompletableDeferred<Unit>()
+        try {
+            h.goLive(true)
+            val started = CompletableDeferred<Unit>()
+            var snapshots = 0
+            h.bridge.beforeRespond = { method, _ ->
+                if (method == ProtocolV1.Method.SESSION_SNAPSHOT) {
+                    snapshots += 1
+                    if (snapshots == 1) {
+                        started.complete(Unit)
+                        release.await()
+                    }
+                }
+            }
+            launch { h.store.openSession("s1") }
+            runCurrent()
+            started.await()
+
+            h.store.closeSelectedSession()
+            launch { h.store.openSession("s1") }
+            runCurrent()
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(2, snapshots)
+            assertEquals("s1", h.store.state.value.selectedSessionId)
+            assertEquals(HistoryStatus.READY, h.store.state.value.historyStatus)
+        } finally {
+            release.complete(Unit)
             h.close()
         }
     }

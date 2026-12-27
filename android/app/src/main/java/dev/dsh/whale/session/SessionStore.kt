@@ -103,6 +103,7 @@ import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -216,6 +217,7 @@ class SessionStore(
     private var askedQuestionList = false
     private var askedUiList = false
     private var openInFlightSessionId: String? = null
+    private var openJob: Deferred<Unit>? = null
     private var rosterDeferred: Deferred<Unit>? = null
     private var rosterToken: String? = null
     private var rosterBody: WireRows? = null
@@ -288,6 +290,7 @@ class SessionStore(
         val jobs: List<Job>
         val startup: Job?
         val roster: Deferred<Unit>?
+        val opening: Deferred<Unit>?
         synchronized(lifecycleLock) {
             stopped = true
             started = false
@@ -304,6 +307,12 @@ class SessionStore(
             rosterDeferred = null
         }
         roster?.cancel()
+        synchronized(openLock) {
+            opening = openJob
+            openJob = null
+            openInFlightSessionId = null
+        }
+        opening?.cancel()
         synchronized(outboxPumpLock) {
             outboxPumpJob?.cancel()
             outboxPumpJob = null
@@ -623,40 +632,74 @@ class SessionStore(
 
     suspend fun openSession(sessionId: String) {
         if (sessionId.isBlank()) return
-        synchronized(openLock) {
-            if (openInFlightSessionId == sessionId) return
-            openInFlightSessionId = sessionId
-        }
-        try {
-            usageDetailSession = null
-            pendingBalanceSession = null
-            transcript.resetForNewSession(sessionId)
-            _state.update { s ->
-                s.copy(
-                    composerError = null,
-                    pendingAttachments = emptyList(),
-                    focusedQuestionKey = null,
-                    usageContext = null,
-                    usageBalance = null,
-                    usageStats = null,
-                    toolImages = ToolImageBook.reset(s.toolImages),
-                )
+        var shouldStart = false
+        val job = synchronized(openLock) {
+            val active = openJob
+            if (active?.isActive == true && openInFlightSessionId == sessionId) {
+                active
+            } else {
+                active?.cancel()
+                val next = scope.async(start = CoroutineStart.LAZY) { openSessionNow(sessionId) }
+                openJob = next
+                openInFlightSessionId = sessionId
+                next.invokeOnCompletion {
+                    synchronized(openLock) {
+                        if (openJob === next) {
+                            openJob = null
+                            openInFlightSessionId = null
+                        }
+                    }
+                }
+                shouldStart = true
+                next
             }
-            val paintedFromCache = transcript.paintCachedTranscript(sessionId)
-            transcript.repaintOutboxRows(_state.value.outbox)
-            // Cached rows are already readable: reconcile quietly in the background instead of
-            // replacing them with the full-screen history loading state.
-            transcript.loadSnapshot(sessionId, "open", quiet = paintedFromCache)
-            launchOutboxPump()
-            loadComposerControls()
-            askTitle(sessionId)
-        } finally {
-            synchronized(openLock) { if (openInFlightSessionId == sessionId) openInFlightSessionId = null }
         }
+        if (shouldStart) job.start()
+        job.await()
+    }
+
+    private suspend fun openSessionNow(sessionId: String) {
+        usageDetailSession = null
+        pendingBalanceSession = null
+        transcript.resetForNewSession(sessionId)
+        _state.update { s ->
+            s.copy(
+                composerError = null,
+                pendingAttachments = emptyList(),
+                focusedQuestionKey = null,
+                usageContext = null,
+                usageBalance = null,
+                usageStats = null,
+                toolImages = ToolImageBook.reset(s.toolImages),
+            )
+        }
+        val paintedFromCache = transcript.paintCachedTranscript(sessionId)
+        transcript.repaintOutboxRows(_state.value.outbox)
+        // Cached rows are already readable: reconcile quietly in the background instead of
+        // replacing them with the full-screen history loading state.
+        transcript.loadSnapshot(sessionId, "open", quiet = paintedFromCache)
+        launchOutboxPump()
+        loadComposerControls()
+        askTitle(sessionId)
+    }
+
+    private fun cancelOpenSession(sessionId: String) {
+        val job = synchronized(openLock) {
+            if (openInFlightSessionId != sessionId) {
+                null
+            } else {
+                val current = openJob
+                openJob = null
+                openInFlightSessionId = null
+                current
+            }
+        }
+        job?.cancel()
     }
 
     fun closeSession(sessionId: String) {
         val wasSelected = _state.value.selectedSessionId == sessionId
+        if (wasSelected) cancelOpenSession(sessionId)
         transcript.closeSession(sessionId)
         if (wasSelected) {
             usageDetailSession = null
