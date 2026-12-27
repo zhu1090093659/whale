@@ -25,11 +25,15 @@ Status: implemented
    `isInternalGroup=true` 且 `hasAccessToAllBuilds=true`，它自动覆盖全部构建；
    `POST /v1/betaGroups/{id}/relationships/builds` 会回 **422**
    「Builds cannot be assigned to this internal group.」——那不是权限也不是缺字段，
-   是设计。**内部测试员不需要这一步就能装。**
-4. **外部组 422「Build is not in an externally assignable state」的真因是出口合规没答。**
+   是设计。**内部测试员不需要「挂构建关系」这一步；但出口合规未答时内部测试同样装不上（见第 4 条补充）。**
+4. **外部组 422「Build is not in an externally assignable state」的真因是出口合规没答（内部组同样受此限制）。**
    `GET /v1/builds?fields[builds]=usesNonExemptEncryption` 为 `null` 就是没答；
    答过之后变 `false`。这一步**在 API 上写不了**（见第 5 条），只能在网页
    TestFlight → 构建 → 「缺少合规信息」里点。
+   **2026-12-26（build 6）补充：** 工程不写 `ITSAppUsesNonExemptEncryption` 时，新上传构建
+   `usesNonExemptEncryption` 必为 `null`，此时 `buildBetaDetail` 的 `internalBuildState` 与
+   `externalBuildState` 都是 `MISSING_EXPORT_COMPLIANCE`——内部组一样卡在不可安装。账号持有人
+   网页答完保存后，实测约 45 秒内 `internalBuildState` 变为 `IN_BETA_TESTING`（内部可装）。
 5. **这把 ASC key 对写接口是只读的，换角色也不变。** 同一把 key 读全部 200、写全部 403
    「This request is forbidden for security reasons / The API key in use does not allow this
    request」，实测踩到三处：`PATCH /v1/builds/{id}`（补合规）、
@@ -58,6 +62,20 @@ Status: implemented
    **分发证书是云托管的，那把 ASC API Key 顶不了账号会话**。恢复只有一条路：账号持有人在
    Xcode → Settings → Accounts 重新登录（含双重认证）；登录后同一条命令加
    `-allowProvisioningUpdates` 一次过，**归档不用重建**。
+9. **「`VALID`」不等于「内部可装」；上传进程不能被短超时外层脚本连带杀掉（2026-12-26 build 6 实测）。**
+   - 内部可装的权威判据是 `GET /v1/builds/{id}/buildBetaDetail` 的 `internalBuildState`（`IN_BETA_TESTING`），
+     不是 `processingState=VALID`。marketing 版本用 `/v1/builds/{id}/preReleaseVersion` 单独读：
+     `include=preReleaseVersion` 的 `included` 实测没返回条目，`filter[version]` 在收录延迟期也查不到，
+     用 `filter[app]` + `sort=-uploadedDate&limit=50` 拉回列表客户端过滤最稳。
+   - 本次 12:57:43 UTC 日志已报 `Upload succeeded`，直到约 9.5 分钟后（13:07 UTC）才在 `/v1/builds` 列表出现且已是 `VALID`；
+     前几分钟查不到属正常收录延迟，轮询等待即可，别因此重传。
+   - 首次上传包在外层 120 秒默认超时的前台程序里，`run_code` 超时把 `xcodebuild -exportArchive` 连带终止
+     （只留下 2 行初始化日志、ASC 未收到包）；放到独立后台任务里运行才一次传成。中断后重传前先查
+     `ps` 与 ASC 最新构建确认上次没传成。
+   - 当天经用户当次明确授权又试了一次 `PATCH /v1/builds/{id}`（`usesNonExemptEncryption=false`），仍原样 403
+     `FORBIDDEN_ERROR`，第 5 条结论未变；随后由账号持有人在网页作答完成。
+   - 统一的迭代发版顺序与完成判据已收进 [release-process.md](../../../../docs/release-process.md) 与
+     [统一发版流程记录](2026-12-26-unified-release-process.md)，由 `make release-*` 执行。
 
 另有两条与真机取证有关、这一轮也踩到的：
 
@@ -80,9 +98,8 @@ Status: implemented
 
 ## Consequences
 
-- 下一次发版的顺序固定为：确认 Xcode 还登录着（第 8 条）→ 升版本号（三个 target 一起）→ 归档 → `-exportArchive` 上传 →
-  看日志三行判定成功 → 轮询到 `VALID` → 内部组无需动作 → 网页补出口合规与隐私政策 URL →
-  外部组挂载与提审。任何一步想跳过「网页」都会撞上第 4、5 条。
+- 发版顺序按 [release-process.md](../../../../docs/release-process.md) 统一执行：确认 Xcode 还登录着（第 8 条）→ 升版本号（三个 target 一起，`project.yml` + `xcodegen`）→ 归档 → 后台任务跑 `-exportArchive` 上传 →
+  看日志三行判定成功 → 只读轮询到 `VALID` 并查 `buildBetaDetail.internalBuildState`；遇 `MISSING_EXPORT_COMPLIANCE`（或隐私政策 URL 缺失）由账号持有人网页作答 → 内部组到 `IN_BETA_TESTING` 才算内部可装；外部组挂载与提审只在当次明确要求时网页做。想跳过「网页」写权限边界都会撞上第 4、5 条。
 - 外部测试的另外两项前置条件这轮也查清了：`betaAppLocalizations` 只有 `en-US`
   （描述是 `demo test,please feadback bug info`），`betaLicenseAgreement.agreementText` 为
   `null`。它们这轮没阻塞提审，但值得在下次对外前补齐。

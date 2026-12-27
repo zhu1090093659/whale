@@ -61,6 +61,12 @@ tail -f discord/bot/state/bot.out.log
 - Discord 用户可见内容一律英文（社区面向美国用户）；机器人运维日志与内部仓库文档保持中文。
 - 模板帖按标题匹配，改标题须先删旧帖；`permission_overwrites` 为整表覆盖；机器人依赖本机 Magpie 网关（`127.0.0.1:3425`）。
 
+## 发版流程
+
+- 统一发版规格与执行顺序见 [docs/release-process.md](docs/release-process.md)，唯一命令入口为 `make help` 列出的 `make release-*`（包装 `scripts/release.mjs`），不另起零散命令。
+- 分支与默认目标：`dev` 日常集成 → 合入本地 `main` 发版 → 发后用 `make release-sync-dev` 本地回合 `dev`（工作树须干净，不自动推 `origin/dev`）。默认双端同发：iOS 默认只升 build 号、到 TestFlight 内部组 `IN_BETA_TESTING` 才算完成；Android 默认 `patch`、到 GitHub pre-release 并核对签名指纹。
+- 每次发版的版本变更、推送、上传与 Release 创建须在推送/上传前用一张汇总确认卡取得当次明确授权；公开 `origin/main` 只推 `public-main:main` 快照。出口合规不写死 `Info.plist`，需账号持有人网页作答时代理只读轮询，不擅自提外部组或商店审核。
+
 ## 决策记录与常用命令
 
 - 非平凡变更先查 [.agents/notes/README.md](.agents/notes/README.md) 及活跃记录，并在同一次变更中新增或更新 Note（纯机械局部修改豁免）。

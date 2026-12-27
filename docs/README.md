@@ -22,7 +22,7 @@
 | 理解系统怎么分层、数据怎么走 | [ARCHITECTURE.md](ARCHITECTURE.md) | [android-architecture.md](android-architecture.md) |
 | 实现或修改一个协议方法 | [protocol-v1.md](protocol-v1.md) | [contract-dsh-api.md](contract-dsh-api.md) |
 | 部署账号或中继服务 | [Server/README.md](../Server/README.md) | [Server/go/README.md](../Server/go/README.md) |
-| 发布安卓版 | [android/README.md 的 Releases 一节](../android/README.md#releases) | [发布流程的决策记录](../.agents/notes/implemented/process/2026-12-25-android-release-ci.md) |
+| 发布新版本（iOS / Android / 双端迭代） | [release-process.md](release-process.md) | [android/README.md 的 Releases 一节](../android/README.md#releases) |
 | 准备 App Store 提交 | [app-review-notes.md](app-review-notes.md) | [asc-manual-checklist.md](asc-manual-checklist.md) |
 | 知道某个设计为什么这样定 | [.agents/notes/](../.agents/notes/README.md) | 下方的历史记录 |
 
@@ -36,6 +36,7 @@
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 三个平面的拓扑、RemoteKit 协议内核、安全模型、Go 服务端与渲染沙箱 |
 | [android-architecture.md](android-architecture.md) | Android 各域职责、连接恢复、安全、推送与验收边界 |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | 工具链、构建通道、真机验证、门禁与提交规则 |
+| [release-process.md](release-process.md) | 统一双端发版流程：分支回合、版本递增、快照与 CI、TestFlight 可装判据、授权边界 |
 
 ## 协议与契约
 

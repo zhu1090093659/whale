@@ -35,3 +35,4 @@ Android 安装包一直靠本机构建后手动传给手机，用的是每台机
 - 版本计划依赖 `gh api` 读取远端 releases，接口不可达时发布任务直接失败，宁可不发也不退回写死的 `0.1.0` 造成版本倒退。
 - 公开仓由快照同步而来，下一次同步的源树必须包含 `.github/`，否则工作流会被删掉。
 - **未证明：** release 包经过 R8 压缩，只验证了能构建、能签名，没有在真机上运行过。
+- **2026-12-26 补充：** 双端迭代的统一发版顺序收进 [release-process.md](../../../../docs/release-process.md) 与 [统一发版流程记录](2026-12-26-unified-release-process.md)。因本工作流 `push` 带 `paths` 过滤，纯 `ios/` 或 `docs/` 变更推快照到 `origin/main` 不会自动发 Android；双端同发时须按变更路径分流（触及 `android/` 走 push 自动触发、不手动 dispatch 防双发；未触及则手动 `workflow_dispatch`）。公开快照的父提交与敏感文件检查由 `make release-snapshot` 机械执行。

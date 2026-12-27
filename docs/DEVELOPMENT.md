@@ -34,7 +34,9 @@
 
 | 命令 | 作用 | 需要 |
 | --- | --- | --- |
-| `make check` | 依次执行 `structure`、`test`、`alignment` | macOS 与 Xcode |
+| `make check` | 依次执行 `structure`、`test`、`alignment`、`release-test`（全部离线） | macOS 与 Xcode、Node.js |
+| `make release-test` | 发版脚本与 Android 版本脚本的离线单测 | Node.js |
+| `make release-*` | 统一发版入口（体检、iOS 升号、快照、iOS 上传、只读状态、回合 `dev`），规则见 [release-process.md](release-process.md) | 见各目标说明 |
 | `make structure` | 检查必需文件、决策记录格式与文档相对链接 | Bash |
 | `make test` | `RemoteKit` 单元测试，不联网 | macOS 与 Xcode |
 | `make alignment` | 检查 `.firstTextBaseline` 行里的图形是否挂了 `dsOpticalMark` | Bash |
@@ -64,7 +66,7 @@
 
 - **工程由 `project.yml` 生成：** 不要在 Xcode 里直接改 Target、能力或构建设置。先改 `ios/project.yml`，再运行 `cd ios && xcodegen generate`。
 - **模拟器构建必须签名：** 加上 `CODE_SIGNING_ALLOWED=NO` 后，App 会失去读取 Keychain 的权限，配对凭据无法保存。
-- **每条通道用自己的派生目录：** 手动构建用 `build/dd-foundation`，`make measure-device` 用 `build/dd-measure`，避免未签名产物被装到手机上。
+- **每条通道用自己的派生目录：** 手动构建用 `build/dd-foundation`，`make measure-device` 用 `build/dd-measure`，发版归档（`make release-ios-upload`）用 `build/dd-release`，避免通道互相覆盖。
 - **App Group 需要手动注册一次：** `xcodebuild` 不会替你创建，见 [Register the App Group](../ios/README.md#register-the-app-group)。
 
 只检查能否编译时，不需要 Apple 账号：
@@ -86,7 +88,7 @@ cd android
 - **界面改动要看图：** `ScreenRenderTest` 把主要页面渲染到 `android/app/build/ui-shots/`，深浅两套都要检查。测试只能发现页面渲染失败或空白，发现不了版面问题。
 - **使用共用组件：** 新界面用 `ui/components/` 与 `WhaleTheme`，不要直接写 Material 按钮、输入框或颜色值。
 - **文案放进资源：** 英文与简体中文的键必须成对，`LocalizationResourcesTest` 会检查。
-- **推送即发布：** 推送到 `main` 且改动了 `android/` 时，CI 会发布一个签名的预发布包，见 [Releases](../android/README.md#releases)。
+- **推送触发有路径过滤：** 推送到远端 `main` 且改动了 `android/` 或 `.github/workflows/android.yml` 时，CI 会发布一个签名的预发布包（纯 iOS/文档变更不会自动触发），细节见 [Releases](../android/README.md#releases)；正式发版请走 [release-process.md](release-process.md) 的统一流程（含防双发规则）。
 
 ## 5. 真机验证
 
@@ -197,3 +199,7 @@ server {
 - 本地提交不代表可以推送，推送到公开仓库前须当次获得授权。公开仓只接受 `public-main` 快照分支，做法见 [`AGENTS.md`](../AGENTS.md)。
 - 提交信息、代码注释和文档都不使用表情符号。
 - 不提交凭据、签名密钥、配对令牌、`google-services.json` 或 `docs/evidence/`。
+
+### 7.4 发版
+
+统一发版只按 [release-process.md](release-process.md) 执行：`dev` 日常集成 → 合入本地 `main` 发版 → 发后本地回合 `dev`；默认双端到 TestFlight 内部组可装与 GitHub pre-release。推送与上传前必须用一张汇总确认卡取得当次授权。

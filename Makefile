@@ -8,7 +8,8 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-.PHONY: help test android-test android-build structure alignment check probe probe-relay bench measure-device
+.PHONY: help test android-test android-build structure alignment check release-test release-preflight release-bump-ios release-snapshot release-ios-upload release-ios-status release-android-status release-sync-dev probe probe-relay bench measure-device
+
 
 help:  ## 列出所有目标
 	@echo "whale — 任务入口"
@@ -30,7 +31,33 @@ structure:  ## 结构校验：必需文件、Agent Notes 的路径与格式、�
 alignment:  ## 对齐守卫：.firstTextBaseline 行里的非文本图形必须挂 dsOpticalMark
 	bash scripts/check-alignment.sh
 
-check: structure test alignment  ## 聚合门禁：结构校验 + 测试 + 对齐守卫，三者都离线可跑
+check: structure test alignment release-test  ## 聚合门禁：结构校验 + 测试 + 对齐守卫 + 发版脚本单测，全部离线可跑
+
+release-test:  ## 发版工具离线单测：统一脚本纯逻辑 + Android 版本脚本
+	node --test scripts/release.test.mjs android/tools/release-version.test.mjs
+
+# 统一发版入口（完整步骤与授权边界见 docs/release-process.md）。推送与上传仍须当次明确授权。
+release-preflight:  ## 发版前只读体检：分支/版本一致性/Xcode 账号/禁链/快照安全/ASC 与 gh 连通（OFFLINE=1 跳过联网）
+	node scripts/release.mjs preflight $(if $(OFFLINE),--offline,) $(if $(ALLOW_DIRTY),--allow-dirty,)
+
+release-bump-ios:  ## 同步 iOS 三端构建号并跑 xcodegen（BUILD=<n> 必填，VERSION=<x.y.z> 可选）
+	@test -n "$(BUILD)" || { echo "用法：make release-bump-ios BUILD=<正整数> [VERSION=<x.y.z>]"; exit 2; }
+	node scripts/release.mjs bump-ios --build=$(BUILD) $(if $(VERSION),--version=$(VERSION),)
+
+release-snapshot:  ## 从本地 main 生成 public-main 快照（默认不推；PUSH=1 推送 origin/main，ANDROID_BUMP=patch 兜底触发）
+	node scripts/release.mjs snapshot $(if $(PUSH),--push,) $(if $(ANDROID_BUMP),--android-bump=$(ANDROID_BUMP),)
+
+release-ios-upload:  ## 归档并上传 iOS 到 ASC 并轮询到内部组可装（ARCHIVE_ONLY=1 只归档，NO_POLL=1 不轮询）
+	node scripts/release.mjs ios-upload $(if $(ARCHIVE_ONLY),--archive-only,) $(if $(NO_POLL),--no-poll,) $(if $(TIMEOUT_MIN),--timeout-min=$(TIMEOUT_MIN),)
+
+release-ios-status:  ## 只读查 ASC 构建状态（BUILD=<n> VERSION=<x.y.z> 可选；加 WATCH=1 轮询到 IN_BETA_TESTING）
+	node scripts/release.mjs ios-status $(if $(BUILD),--build=$(BUILD),) $(if $(VERSION),--version=$(VERSION),) $(if $(WATCH),--watch,)
+
+release-android-status:  ## 只读查 Android CI 与最近 Releases（RUN_ID=<id> 可选；加 WATCH=1 等待完成）
+	node scripts/release.mjs android-status $(if $(RUN_ID),--run-id=$(RUN_ID),) $(if $(WATCH),--watch,)
+
+release-sync-dev:  ## 发版后把本地 main 回合到本地 dev（dev 工作树须干净；不推送 origin/dev）
+	node scripts/release.mjs sync-dev
 
 probe:  ## 对运行中的宿主做协议探针：loopback 配对后调 session.list / session.titles
 	node scripts/ios-probe.mjs

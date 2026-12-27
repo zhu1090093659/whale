@@ -36,6 +36,9 @@ AGENTS.md
 Makefile
 .gitignore
 scripts/check-structure.sh
+scripts/release.mjs
+scripts/release.test.mjs
+docs/release-process.md
 docs/measurement-protocol.md
 docs/protocol-v1.md
 ios/README.md

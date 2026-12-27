@@ -34,3 +34,4 @@ Status: implemented
 - 新增一个必需文件或一个新脚本，就要在 `scripts/check-structure.sh` 里登记，否则校验存在却形同虚设。
 - `make check` 通过不等于根包能构建：根包的构建依赖 79 MB 框架下载与真机，属 `make deps`/`make build`/`make smoke` 的范围，其中 `make smoke` 需要网络。
 - 门禁与 README 都可能过时；好在文档里写下的路径会被链接检查读到，写错能机械地暴露出来。
+- **2026-12-26 事实同步：** `make check` 现为 `structure` + `test`（`ios/` 的 RemoteKit 测试）+ `alignment` + `release-test`（`scripts/release.test.mjs` 与 `android/tools/release-version.test.mjs`），仍全部离线可跑；新增发版脚本与文档已登记进 `check-structure.sh` 必需文件。入口见 [统一双端发版流程记录](2026-12-26-unified-release-process.md)。

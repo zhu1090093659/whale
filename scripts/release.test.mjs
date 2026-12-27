@@ -1,0 +1,165 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  ReleaseError,
+  assertBuild,
+  assertMarketingVersion,
+  assertBump,
+  parseProjectVersions,
+  updateProjectYmlVersions,
+  scanSnapshotFileList,
+  scanSourceForForbiddenImports,
+  scanOtoolForForbiddenLibs,
+  planAndroidReleaseTrigger,
+  evaluateIosReadiness,
+  parseWorktreePorcelain,
+  parseCliArgs,
+} from "./release.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function fixtureYml(builds = ["5", "5", "5"], versions = ["1.0.2", "1.0.2", "1.0.2"]) {
+  return builds.map((b, i) => `    MARKETING_VERSION: "${versions[i]}"\n    CURRENT_PROJECT_VERSION: "${b}"`).join("\n") + "\n";
+}
+
+function fixturePbx(builds = ["5", "5", "5", "5", "5", "5"], versions = ["1.0.2", "1.0.2", "1.0.2", "1.0.2", "1.0.2", "1.0.2"]) {
+  return builds.map((b, i) => `\t\t\t\tCURRENT_PROJECT_VERSION = ${b};\n\t\t\t\tMARKETING_VERSION = ${versions[i]};`).join("\n") + "\n";
+}
+
+test("assertBuild 只接受安全正整数并规范为字符串", () => {
+  assert.equal(assertBuild(6), "6");
+  assert.equal(assertBuild("007"), "007");
+  for (const bad of [0, -1, "0", "1.5", "abc", "", null, undefined]) {
+    assert.throws(() => assertBuild(bad), ReleaseError);
+  }
+});
+
+test("assertMarketingVersion 与 assertBump 校验白名单", () => {
+  assert.equal(assertMarketingVersion("1.0.2"), "1.0.2");
+  for (const bad of ["1.0", "1.0.2-beta", "v1.0.0", ""]) assert.throws(() => assertMarketingVersion(bad), ReleaseError);
+  for (const ok of ["patch", "minor", "major"]) assert.equal(assertBump(ok), ok);
+  assert.throws(() => assertBump("PATCH"), ReleaseError);
+});
+
+test("parseProjectVersions 要求 yml 三端一致且与 pbxproj 同步", () => {
+  const v = parseProjectVersions(fixtureYml(), fixturePbx());
+  assert.deepEqual(v, { marketingVersion: "1.0.2", build: "5", ymlTargets: 3, pbxEntries: 6 });
+  assert.throws(() => parseProjectVersions(fixtureYml(["5", "6", "5"]), fixturePbx()), /不一致/);
+  assert.throws(() => parseProjectVersions(fixtureYml(), fixturePbx(["5", "5", "5", "6", "5", "5"])), /不一致/);
+  assert.throws(() => parseProjectVersions(fixtureYml(["6", "6", "6"]), fixturePbx(["5", "5", "5", "5", "5", "5"])), /不同步/);
+  assert.throws(() => parseProjectVersions("MARKETING_VERSION: \"1.0.2\"\n", fixturePbx()), /数量异常/);
+});
+
+test("真实仓库的 project.yml 与 pbxproj 版本始终同步", () => {
+  const v = parseProjectVersions(
+    fs.readFileSync(path.join(root, "ios/project.yml"), "utf8"),
+    fs.readFileSync(path.join(root, "ios/Whale.xcodeproj/project.pbxproj"), "utf8"),
+  );
+  assert.match(v.marketingVersion, /^\d+\.\d+\.\d+$/);
+  assert.match(v.build, /^\d+$/);
+  assert.ok(v.ymlTargets >= 3);
+  assert.equal(v.pbxEntries, v.ymlTargets * 2);
+});
+
+test("updateProjectYmlVersions 只改三端 build 或同时改 marketing，不动其他配置", () => {
+  const src = "# header\nname: Whale\n  MARKETING_VERSION: \"1.0.2\"\n  CURRENT_PROJECT_VERSION: \"5\"\n  MARKETING_VERSION: \"1.0.2\"\n  CURRENT_PROJECT_VERSION: \"5\"\n  MARKETING_VERSION: \"1.0.2\"\n  CURRENT_PROJECT_VERSION: \"5\"\n  SWIFT_VERSION: \"6.0\"\n";
+  const onlyBuild = updateProjectYmlVersions(src, { build: 6 });
+  assert.equal(onlyBuild.targets, 3);
+  assert.ok(onlyBuild.text.includes("CURRENT_PROJECT_VERSION: \"6\""));
+  assert.ok(!onlyBuild.text.includes("CURRENT_PROJECT_VERSION: \"5\""));
+  assert.ok(onlyBuild.text.includes("MARKETING_VERSION: \"1.0.2\""));
+  assert.ok(onlyBuild.text.includes("SWIFT_VERSION: \"6.0\""));
+
+  const both = updateProjectYmlVersions(src, { build: "10", marketingVersion: "1.1.0" });
+  assert.ok(both.text.includes('MARKETING_VERSION: "1.1.0"'));
+  assert.ok(both.text.includes('CURRENT_PROJECT_VERSION: "10"'));
+  assert.throws(() => updateProjectYmlVersions("CURRENT_PROJECT_VERSION: \"1\"\n", { build: 2 }), /行数/);
+});
+
+test("scanSnapshotFileList 拦截证据目录、密钥、.env 与 Firebase 配置但放行 example", () => {
+  const base = [".github/workflows/android.yml", "android/tools/release-version.mjs", "ios/project.yml", "AGENTS.md"];
+  assert.equal(scanSnapshotFileList(base).ok, true);
+  assert.equal(scanSnapshotFileList([...base, ".env.example", "config/.env.sample", "scripts/test.mjs"]).ok, true);
+  for (const bad of [
+    "docs/evidence/token.log",
+    "secrets/AuthKey_ABC.p8",
+    "release.p12",
+    "key.pem",
+    "android/app/release.keystore",
+    ".env",
+    "Server/.env.production",
+    "android/app/google-services.json",
+  ]) {
+    const r = scanSnapshotFileList([...base, bad]);
+    assert.equal(r.ok, false, bad);
+    assert.deepEqual(r.violations, [bad]);
+  }
+  const missing = scanSnapshotFileList(base.filter(f => f !== ".github/workflows/android.yml"));
+  assert.equal(missing.ok, false);
+  assert.deepEqual(missing.missingRequired, [".github/workflows/android.yml"]);
+});
+
+test("禁链检查只看 import 语句与 otool 链接行，不误伤注释和说明文字", () => {
+  assert.deepEqual(scanSourceForForbiddenImports("// must not link Tailscale\nimport SwiftUI\nimport NetworkExtension\n"), ["NetworkExtension"]);
+  assert.deepEqual(scanSourceForForbiddenImports("import TailscaleKit\nimport class TailscaleKit.Node\n"), ["TailscaleKit", "TailscaleKit"]);
+  assert.deepEqual(scanSourceForForbiddenImports("import Foundation\n// import NetworkExtension\n"), []);
+  assert.deepEqual(scanOtoolForForbiddenLibs("Whale:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n\t@rpath/NetworkExtension.framework/NetworkExtension\n"), ["@rpath/NetworkExtension.framework/NetworkExtension"]);
+  assert.deepEqual(scanOtoolForForbiddenLibs("Whale:\n\t/usr/lib/libSystem.B.dylib\n\t/System/Library/Frameworks/SwiftUI.framework/SwiftUI\n"), []);
+});
+
+test("planAndroidReleaseTrigger 保证 push 与手动 dispatch 不双发", () => {
+  const p1 = planAndroidReleaseTrigger(["android/app/a.kt"], { wantAndroidRelease: true, bump: "patch" });
+  assert.equal(p1.action, "ci-push-auto");
+  const p2 = planAndroidReleaseTrigger(["ios/App/a.swift"], { wantAndroidRelease: true, bump: "patch" });
+  assert.equal(p2.action, "workflow_dispatch");
+  const p3 = planAndroidReleaseTrigger(["docs/a.md"], { wantAndroidRelease: false, bump: "patch" });
+  assert.equal(p3.action, "none");
+  const p4 = planAndroidReleaseTrigger(["android/README.md"], { wantAndroidRelease: true, bump: "minor" });
+  assert.equal(p4.action, "manual-after-cancel-push");
+  const p5 = planAndroidReleaseTrigger([".github/workflows/android.yml"], { wantAndroidRelease: false });
+  assert.equal(p5.action, "ci-push-auto-unrequested");
+});
+
+test("evaluateIosReadiness 只有 VALID + 合规已答 + IN_BETA_TESTING 才算内部可装", () => {
+  assert.equal(evaluateIosReadiness({ processingState: "PROCESSING" }).phase, "processing");
+  assert.equal(evaluateIosReadiness({ processingState: "FAILED" }).ok, false);
+  assert.equal(evaluateIosReadiness({ processingState: "FAILED" }).done, true);
+  const nc = evaluateIosReadiness({ processingState: "VALID", usesNonExemptEncryption: null, internalBuildState: "MISSING_EXPORT_COMPLIANCE" });
+  assert.equal(nc.phase, "needs_compliance");
+  assert.equal(nc.done, false);
+  // 即便 internalBuildState 还没刷新但 enc 已是 null，仍按缺合规处理
+  assert.equal(evaluateIosReadiness({ processingState: "VALID", usesNonExemptEncryption: null, internalBuildState: "IN_BETA_TESTING" }).phase, "needs_compliance");
+  const ok1 = evaluateIosReadiness({ processingState: "VALID", usesNonExemptEncryption: false, internalBuildState: "IN_BETA_TESTING" });
+  assert.equal(ok1.ok, true);
+  assert.equal(ok1.done, true);
+  // 合规已答为 true（有批准材料）同样属于已作答，可装状态由 Apple 的 internalBuildState 判定
+  assert.equal(evaluateIosReadiness({ processingState: "VALID", usesNonExemptEncryption: true, internalBuildState: "IN_BETA_TESTING" }).ok, true);
+  const waiting = evaluateIosReadiness({ processingState: "VALID", usesNonExemptEncryption: false, internalBuildState: "READY_FOR_BETA_SUBMISSION" });
+  assert.equal(waiting.phase, "waiting_internal_state");
+  assert.equal(waiting.done, false);
+});
+
+test("parseWorktreePorcelain 解析多工作树与 detached", () => {
+  const text = "worktree /Users/zcl/code/whale\nHEAD abc123\nbranch refs/heads/main\n\nworktree /Users/zcl/code/whale-dev\nHEAD def456\nbranch refs/heads/dev\n\nworktree /tmp/wt3\nHEAD 999\ndetached\n\n";
+  const wts = parseWorktreePorcelain(text);
+  assert.equal(wts.length, 3);
+  assert.equal(wts[1].path, "/Users/zcl/code/whale-dev");
+  assert.equal(wts[1].branch, "refs/heads/dev");
+  assert.equal(wts[2].branch, null);
+});
+
+test("parseCliArgs 严格白名单拒绝拼错或跨子命令参数", () => {
+  assert.deepEqual(parseCliArgs(["snapshot", "--push", "--android-bump", "minor"]), {
+    sub: "snapshot",
+    opts: { push: true, "android-bump": "minor" },
+  });
+  assert.deepEqual(parseCliArgs(["bump-ios", "--build=7"]), { sub: "bump-ios", opts: { build: "7" } });
+  assert.throws(() => parseCliArgs(["snapshot", "--main"]));
+  assert.throws(() => parseCliArgs(["bump-ios", "--push"]), /不支持参数/);
+  assert.throws(() => parseCliArgs(["bump-ios", "--build"]), /缺值/);
+  assert.throws(() => parseCliArgs(["unknown-cmd"]), /未知子命令/);
+});
