@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,6 +44,10 @@ class PairingAttemptTest {
         var restoreCount = 0
         var pairCalls = 0
         var reconnectedAfterPairing = false
+        var bootstrapToken: String? = null
+        val bootstrapTokensAtApply = mutableListOf<String?>()
+        val bootstrapTokensAtPair = mutableListOf<String?>()
+        val bootstrapTokensAtReconnect = mutableListOf<String?>()
 
         fun snapshotValue(): PairingHostSnapshot = PairingHostSnapshot(
             routes = RouteSnapshot(origin, directOrigins, relayOrigin),
@@ -59,8 +64,13 @@ class PairingAttemptTest {
                 return snapshotValue()
             }
             override fun isLivePaired(): Boolean = (liveLink as? LinkState.Live)?.paired == true
+            override fun setPairingBootstrapToken(token: String?) {
+                events.add(if (token == null) "clearBootstrap" else "setBootstrap")
+                bootstrapToken = token
+            }
             override fun applyPairingRoute(parsed: BootstrapToken) {
                 events.add("applyRoute")
+                bootstrapTokensAtApply.add(bootstrapToken)
                 directOrigins = parsed.directOrigins
                 relayOrigin = parsed.relayOrigin
                 parsed.origin?.let { origin = it }
@@ -78,6 +88,7 @@ class PairingAttemptTest {
             override suspend fun preparePairing(relayOrigin: String?) { events.add("prepare") }
             override suspend fun pair(rawToken: String): PairingOutcome {
                 pairCalls += 1
+                bootstrapTokensAtPair.add(bootstrapToken)
                 pairEntered.complete(Unit)
                 return pairImpl()
             }
@@ -85,7 +96,11 @@ class PairingAttemptTest {
                 credential = DeviceCredential(outcome.deviceToken, outcome.deviceId, outcome.signerKind.wireName, origin)
             }
             override suspend fun onPaired(outcome: PairingOutcome, relayOrigin: String?) = onPairedImpl()
-            override fun reconnectAfterPairing() { reconnectedAfterPairing = true }
+            override fun reconnectAfterPairing() {
+                events.add("reconnect")
+                bootstrapTokensAtReconnect.add(bootstrapToken)
+                reconnectedAfterPairing = true
+            }
             override fun restore(snapshot: PairingHostSnapshot) {
                 events.add("restore")
                 restoreCount += 1
@@ -122,6 +137,7 @@ class PairingAttemptTest {
         assertEquals("host-A", h.activeHostId)
         assertEquals(setOf("host-A"), h.ledgerIds)
         assertEquals(1, h.restoreCount)
+        assertNull(h.bootstrapToken)
         assertTrue(h.bearerTokensOfferedOnTargetDial.isNotEmpty())
         assertTrue(h.bearerTokensOfferedOnTargetDial.none { it != null })
     }
@@ -136,6 +152,7 @@ class PairingAttemptTest {
         assertTrue(h.events.indexOf("snapshot") < h.events.indexOf("applyRoute"))
         assertBackOnHostA(h)
         assertEquals(0, h.pairCalls)
+        assertEquals(listOf("raw-b-token"), h.bootstrapTokensAtApply)
     }
 
     @Test fun alreadyPairedWithoutRouteChangeRefusesWithoutTouchingRoutesOrStores() = runTest {
@@ -148,6 +165,7 @@ class PairingAttemptTest {
         assertEquals(0, h.pairCalls)
         assertEquals("token-A", h.credential?.deviceToken)
         assertEquals("ws://192.168.1.10:8080", h.origin)
+        assertNull(h.bootstrapToken)
     }
 
     @Test fun failureDuringApplyRouteStillRestoresSnapshot() = runTest {
@@ -159,6 +177,8 @@ class PairingAttemptTest {
         assertEquals("token-A", h.credential?.deviceToken)
         assertEquals("ws://192.168.1.10:8080", h.origin)
         assertEquals("ws://192.168.1.10:8080", h.storeOrigin)
+        assertEquals(listOf("raw-b-token"), h.bootstrapTokensAtApply)
+        assertNull(h.bootstrapToken)
     }
 
     @Test fun pairExceptionAndOnPairedExceptionRestoreRoutesCredentialAndLedger() = runTest {
@@ -205,5 +225,11 @@ class PairingAttemptTest {
         assertTrue(h.reconnectedAfterPairing)
         assertTrue(h.bearerTokensOfferedOnTargetDial.none { it == "token-A" })
         assertFalse(h.restoreCount > 0)
+        assertEquals(listOf("raw-b-token"), h.bootstrapTokensAtApply)
+        assertEquals(listOf("raw-b-token"), h.bootstrapTokensAtPair)
+        assertEquals(listOf<String?>(null), h.bootstrapTokensAtReconnect)
+        assertNull(h.bootstrapToken)
+        assertTrue(h.events.indexOf("setBootstrap") < h.events.indexOf("applyRoute"))
+        assertTrue(h.events.lastIndexOf("clearBootstrap") < h.events.indexOf("reconnect"))
     }
 }

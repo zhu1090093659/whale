@@ -151,6 +151,16 @@ class RouteSelectionTest {
         assertEquals(listOf("ws://127.0.0.1:9999"), pinned.orderedEligible.map { it.origin })
     }
 
+    @Test fun lanCandidateWaitsForLanOrVpnContext() {
+        val now = 10_000L
+        val withoutContext = RouteSelection.select(now, caps, null, listOf(lan()), lanContextAvailable = false)
+        assertTrue(withoutContext.orderedEligible.isEmpty())
+        assertEquals(listOf(SkipReason.LAN_NOT_ELIGIBLE), withoutContext.skipped.map { it.reason })
+
+        val withContext = RouteSelection.select(now, caps, null, listOf(lan()), lanContextAvailable = true)
+        assertEquals(listOf("lan-1"), withContext.orderedEligible.map { it.candidateId })
+    }
+
     @Test fun dedupMergesEquivalentOriginsAndDropsConflictingGroups() {
         val base = lan("id-a")
         val duplicateOrigin = base.copy(candidateId = "id-b", expiresAt = 50_000)

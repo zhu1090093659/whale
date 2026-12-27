@@ -25,6 +25,7 @@ data class PairingHostSnapshot(
 interface PairingAttemptHooks {
     fun snapshot(): PairingHostSnapshot
     fun isLivePaired(): Boolean
+    fun setPairingBootstrapToken(token: String?)
     fun applyPairingRoute(parsed: BootstrapToken)
     suspend fun awaitLive(timeoutMillis: Long): LinkState.Live
     suspend fun preparePairing(relayOrigin: String?)
@@ -49,6 +50,7 @@ suspend fun runPairingAttempt(
     var routeMutationAttempted = false
     try {
         routeMutationAttempted = true
+        hooks.setPairingBootstrapToken(parsed.token)
         hooks.applyPairingRoute(parsed)
         val live = hooks.awaitLive(12_000)
         if (live.paired) throw IllegalStateException(alreadyPairedMessage)
@@ -56,10 +58,12 @@ suspend fun runPairingAttempt(
         val outcome = hooks.pair(rawToken)
         hooks.persistPairedCredential(outcome)
         hooks.onPaired(outcome, parsed.relayOrigin)
+        hooks.setPairingBootstrapToken(null)
         hooks.reconnectAfterPairing()
     } catch (failure: Throwable) {
         if (routeMutationAttempted) {
             withContext(NonCancellable) {
+                hooks.setPairingBootstrapToken(null)
                 try {
                     hooks.restore(snapshot)
                 } catch (restoreFailure: Throwable) {

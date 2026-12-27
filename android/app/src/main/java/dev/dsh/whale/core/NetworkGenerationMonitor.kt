@@ -61,6 +61,7 @@ object NetworkSnapshotClassifier {
         hasCellular: Boolean,
         hasEthernet: Boolean,
         hasOtherTransport: Boolean = false,
+        hasVpn: Boolean = false,
         defaultInterface: String?,
         addressesWithPrefix: List<Pair<String, Int>>,
         networkHandle: Long? = null,
@@ -95,7 +96,7 @@ object NetworkSnapshotClassifier {
             hasWifi -> NetworkEnvironmentKind.WIFI
             hasCellular -> NetworkEnvironmentKind.CELLULAR
             hasEthernet -> NetworkEnvironmentKind.ETHERNET
-            hasOtherTransport || usable.isNotEmpty() -> NetworkEnvironmentKind.OTHER
+            hasOtherTransport || hasVpn || usable.isNotEmpty() -> NetworkEnvironmentKind.OTHER
             else -> NetworkEnvironmentKind.NONE
         }
         return NetworkSnapshot(
@@ -103,7 +104,7 @@ object NetworkSnapshotClassifier {
             kind = kind,
             subnetPrefixes = usable.map { it.second }.toSet(),
             localAddresses = usable.map { it.first }.toSet(),
-            lanContextAvailable = hasWifi || hasEthernet,
+            lanContextAvailable = hasWifi || hasEthernet || hasVpn,
             networkHandle = networkHandle,
         )
     }
@@ -311,6 +312,7 @@ class NetworkGenerationMonitor(
             val hasEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
             val hasOther = caps?.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) == true ||
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_USB) == true
+            val hasVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
             val pairs = linkProps?.linkAddresses?.mapNotNull { linkAddress ->
                 val addr = linkAddress.address ?: return@mapNotNull null
                 addr.hostAddress?.let { it to linkAddress.prefixLength }
@@ -320,6 +322,7 @@ class NetworkGenerationMonitor(
                 hasCellular = hasCellular,
                 hasEthernet = hasEthernet,
                 hasOtherTransport = hasOther,
+                hasVpn = hasVpn,
                 defaultInterface = linkProps?.interfaceName,
                 addressesWithPrefix = pairs,
                 networkHandle = network?.networkHandle,

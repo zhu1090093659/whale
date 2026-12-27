@@ -106,15 +106,16 @@ fun ConnectionScreen(
     val pairingFailedMsg = stringResource(R.string.connection_error_pairing_failed)
     val cameraPermissionMsg = stringResource(R.string.connection_error_camera_permission)
 
-    fun pair() {
-        if (busy || token.isBlank()) return
+    fun pair(rawInput: String? = null) {
+        val input = rawInput ?: token
+        if (busy || input.isBlank()) return
         busy = true
         error = null
         scope.launch {
             try {
-                val parsed = BootstrapToken.parse(token) ?: throw IllegalArgumentException(invalidTokenMsg)
+                val parsed = BootstrapToken.parse(input) ?: throw IllegalArgumentException(invalidTokenMsg)
                 runPairingAttempt(
-                    rawToken = token,
+                    rawToken = input,
                     parsed = parsed,
                     alreadyPairedMessage = alreadyPairedMsg,
                     hooks = pairingHooks ?: fallbackPairingHooks(core, onSwitchOrigin, onPreparePairing, onPaired),
@@ -128,7 +129,6 @@ fun ConnectionScreen(
             } finally {
                 credential = core.credentials.load()
                 origin = core.origin
-                core.bridge.setPairingBootstrapToken(null)
                 busy = false
             }
         }
@@ -183,7 +183,7 @@ fun ConnectionScreen(
                                     value = token, onValueChange = { token = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                                     visualTransformation = PasswordVisualTransformation(), label = { Text(stringResource(R.string.connection_token_label)) },
                                 )
-                                SecondaryButton(enabled = !busy && token.isNotBlank(), onClick = ::pair, modifier = Modifier.fillMaxWidth()) {
+                                SecondaryButton(enabled = !busy && token.isNotBlank(), onClick = { pair() }, modifier = Modifier.fillMaxWidth()) {
                                     ButtonLabel(stringResource(R.string.connection_pair_phone), busy = busy)
                                 }
                             } else {
@@ -244,10 +244,10 @@ fun ConnectionScreen(
     )
     if (scanner) AlertDialog(onDismissRequest = { scanner = false }, confirmButton = {}, dismissButton = { QuietButton(onClick = { scanner = false }) { Text(stringResource(R.string.connection_cancel)) } }, title = { Text(stringResource(R.string.connection_scan_qr_title)) }, text = {
         Box(Modifier.fillMaxWidth().height(360.dp)) {
-            QrScanner(onToken = { parsed ->
-                token = parsed.token
-
+            QrScanner(onToken = { scanned ->
                 scanner = false
+                token = scanned.raw
+                pair(scanned.raw)
             }, onError = { error = it })
         }
     })
@@ -275,8 +275,8 @@ private fun fallbackPairingHooks(
         activeHostId = null,
     )
     override fun isLivePaired(): Boolean = (core.bridge.link.value as? LinkState.Live)?.paired == true
+    override fun setPairingBootstrapToken(token: String?) = core.bridge.setPairingBootstrapToken(token)
     override fun applyPairingRoute(parsed: BootstrapToken) {
-        core.bridge.setPairingBootstrapToken(parsed.token)
         if (parsed.candidates.isNotEmpty() || parsed.relayOrigin != null) {
             core.updatePairingRoutes(parsed.directOrigins, parsed.relayOrigin)
         }
@@ -293,11 +293,9 @@ private fun fallbackPairingHooks(
     }
     override suspend fun onPaired(outcome: PairingOutcome, relayOrigin: String?) = onPaired(outcome, relayOrigin)
     override fun reconnectAfterPairing() {
-        core.bridge.setPairingBootstrapToken(null)
         core.bridge.reconnectNow("pairing completed")
     }
     override fun restore(snapshot: PairingHostSnapshot) {
-        core.bridge.setPairingBootstrapToken(null)
         core.restoreRoutes(snapshot.routes)
         val previous = snapshot.credential
         if (previous != null) core.credentials.save(previous) else core.credentials.clear()

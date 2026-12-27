@@ -285,6 +285,7 @@ class AndroidServices(
     fun pairingAttemptHooks(): PairingAttemptHooks = object : PairingAttemptHooks {
         override fun snapshot(): PairingHostSnapshot = snapshotForPairing()
         override fun isLivePaired(): Boolean = (core.bridge.link.value as? LinkState.Live)?.paired == true
+        override fun setPairingBootstrapToken(token: String?) = core.bridge.setPairingBootstrapToken(token)
         override fun applyPairingRoute(parsed: BootstrapToken) = beginPairingRoute(parsed)
         override suspend fun awaitLive(timeoutMillis: Long): LinkState.Live =
             withTimeout(timeoutMillis) { core.bridge.link.first { it is LinkState.Live } as LinkState.Live }

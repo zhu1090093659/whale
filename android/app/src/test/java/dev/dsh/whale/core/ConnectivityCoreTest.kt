@@ -324,6 +324,17 @@ class NetworkGenerationReducerTest {
         )
         assertEquals(NetworkEnvironmentKind.CELLULAR, cell.kind)
         assertFalse(cell.lanContextAvailable)
+
+        val vpn = NetworkSnapshotClassifier.classify(
+            hasWifi = false,
+            hasCellular = false,
+            hasEthernet = false,
+            hasVpn = true,
+            defaultInterface = "tun0",
+            addressesWithPrefix = listOf("100.64.1.2" to 32),
+        )
+        assertEquals(NetworkEnvironmentKind.OTHER, vpn.kind)
+        assertTrue(vpn.lanContextAvailable)
     }
 
     @Test
