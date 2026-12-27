@@ -66,13 +66,14 @@ class BridgeClientForegroundTest {
         dropMillis: Long = 60_000,
         foregroundDeadlineMillis: Long = 60_000,
         foregroundAwayMillis: Long = 60_000,
+        policy: ReconnectPolicy = ReconnectPolicy(baseDelayMillis = 30_000, maximumDelayMillis = 30_000),
     ): BridgeClient = BridgeClient(
         originProvider = { "ws://127.0.0.1:${server.port}/ios/v1" },
         tokenProvider = { null },
         log = EventLog(),
         scope = scope,
         httpClient = httpClient(),
-        policy = ReconnectPolicy(baseDelayMillis = 30_000, maximumDelayMillis = 30_000),
+        policy = policy,
         livenessTickMillis = tickMillis,
         livenessProbeMillis = probeMillis,
         livenessDropMillis = dropMillis,
@@ -109,6 +110,65 @@ class BridgeClientForegroundTest {
             assertTrue("backgrounded client stopped probing", pings.get() > 0)
             assertTrue("healthy background socket was dropped: ${bridge.link.value}", bridge.link.value is LinkState.Live)
             assertNull("test host failed: ${serverError.get()}", serverError.get())
+        } finally {
+            bridge.stop()
+            scope.cancel()
+            runCatching { server.shutdown() }
+        }
+    }
+
+    @Test fun backgroundTrafficProvesTheSocketIsHealthyEvenAfterALongAbsence() = runBlocking {
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        val pings = AtomicInteger()
+        val error = startHost(server) { webSocket, frame ->
+            webSocket.send("{\"t\":\"pong\",\"ts\":${frame.long("ts")}}")
+            pings.incrementAndGet()
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val bridge = client(server, scope, tickMillis = 20, probeMillis = 40, dropMillis = 900, foregroundAwayMillis = 150)
+        try {
+            bridge.start()
+            withTimeout(3_000) { bridge.link.first { it is LinkState.Live } }
+            val original = bridge.route.value!!.connectionGeneration
+            bridge.appBackgrounded()
+            withTimeout(2_000) { while (pings.get() < 5) delay(10) }
+            bridge.appForegrounded()
+            withTimeout(2_000) { while (pings.get() < 7) delay(10) }
+            assertTrue(bridge.route.value?.connectionGeneration == original)
+            assertNull(error.get())
+        } finally {
+            bridge.stop()
+            scope.cancel()
+            runCatching { server.shutdown() }
+        }
+    }
+
+    @Test fun stableConnectionRestoresRetryBudgetAfterADialFailure() = runBlocking {
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        server.enqueue(MockResponse().setResponseCode(503))
+        val pings = AtomicInteger()
+        val error = startHost(server) { socket, frame ->
+            if (pings.incrementAndGet() == 7) socket.close(1011, "new interruption")
+            else socket.send("{\"t\":\"pong\",\"ts\":${frame.long("ts")}}")
+        }
+        startHost(server) { socket, frame -> socket.send("{\"t\":\"pong\",\"ts\":${frame.long("ts")}}") }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val bridge = client(
+            server, scope, tickMillis = 20, probeMillis = 60, dropMillis = 350,
+            policy = ReconnectPolicy(baseDelayMillis = 30, maximumAttempts = 1),
+        )
+        try {
+            bridge.start()
+            withTimeout(5_000) {
+                bridge.link.first { it is LinkState.Live }
+                bridge.link.first { it !is LinkState.Live }
+                bridge.link.first { it is LinkState.Live || it is LinkState.Failed }
+            }
+            assertTrue(bridge.link.value is LinkState.Live)
+            assertTrue(server.requestCount == 3)
+            assertNull(error.get())
         } finally {
             bridge.stop()
             scope.cancel()

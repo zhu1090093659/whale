@@ -714,6 +714,15 @@ class SessionUiLogicTest {
         assertTrue(groups[0].running)
         assertTrue(toolRunGroups(listOf(thought("r2"), tool("solo"))).isEmpty())
         assertEquals(1, toolRunGroups(listOf(tool("a"), tool("b"))).size)
+
+        val thinking = TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.REASONING, "next", streaming = true))
+        val pending = TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.USER, "later", fromPerson = true, delivery = TranscriptItem.Delivery.QUEUED))
+        val stage = listOf(tool("x"), tool("y"), thinking, pending)
+        val group = toolRunGroups(stage).single()
+        val byMember = group.members.associate { it.key to group }
+        assertTrue(group.running)
+        assertEquals(listOf(group), currentToolPhase(stage, byMember))
+        assertTrue(currentToolPhase(stage + assistant("next"), byMember).isEmpty())
     }
 
     @Test

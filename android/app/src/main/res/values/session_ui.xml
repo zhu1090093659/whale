@@ -6,6 +6,7 @@
     <string name="session_close">Close</string>
     <string name="session_retry">Retry</string>
     <string name="session_try_again">Try again</string>
+    <string name="session_catalog_retry">Could not load the list. Please try again.</string>
     <string name="session_discard">Discard</string>
     <string name="session_back">Back</string>
     <string name="session_next">Next</string>

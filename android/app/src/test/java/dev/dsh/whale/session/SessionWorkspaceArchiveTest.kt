@@ -1,9 +1,12 @@
 package dev.dsh.whale.session
 
+import dev.dsh.whale.core.BridgeRequestFailure
+import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.core.string
 import dev.dsh.whale.session.cache.InMemoryKeyValueStore
 import dev.dsh.whale.session.model.KnownWorkspace
+import dev.dsh.whale.session.model.SessionCreateOutcome
 import dev.dsh.whale.session.model.decodeKnownWorkspaces
 import dev.dsh.whale.session.model.encodeKnownWorkspaces
 import dev.dsh.whale.session.model.mergeKnownWorkspaces
@@ -110,6 +113,60 @@ class SessionWorkspaceArchiveTest {
         } finally {
             h.close()
         }
+    }
+
+    @Test fun transientDisconnectRetainsChoicesWithoutGrantingCapabilitiesAndRefreshesTheNextEpoch() = runTest {
+        val h = StoreHarness(this)
+        val presets = ProtocolV1.Method.PRESETS_LIST
+        val workspace = ProtocolV1.Method.WORKSPACE_LIST
+        val create = ProtocolV1.Method.SESSION_CREATE
+        try {
+            var version = "one"
+            h.bridge.defaultResponder = { method, _ -> when (method) {
+                presets -> buildJsonObject { put("presets", JsonArray(listOf(buildJsonObject { put("id", version) }))) }
+                workspace -> wsBody(wsRow(version, "/code/$version"))
+                else -> null
+            } }
+            h.goLive(caps = caps)
+            h.bridge.enqueueError(presets, BridgeRequestFailure.Timeout(presets))
+            h.store.loadAgentPresets()
+            h.store.loadWorkspaces()
+            assertEquals(2, h.bridge.callsTo(presets).size)
+            assertTrue(h.store.state.value.canCreateSession)
+            h.bridge.enqueueError(create, BridgeRequestFailure.Disconnected(create))
+            val outcome = h.store.createSession() as SessionCreateOutcome.NotCreated
+            assertTrue(outcome.resultUnknown)
+
+            h.bridge.linkFlow.value = LinkState.Retrying(1, 500, "drop")
+            h.settle()
+            h.bridge.linkFlow.value = LinkState.Connecting
+            h.bridge.capsFlow.value = emptySet()
+            h.settle()
+            h.store.refreshAgentPresets()
+            h.store.refreshWorkspaces()
+            val offline = h.store.state.value
+            assertEquals("one", offline.agentPresets!!.presets.single().id)
+            assertEquals("one", offline.workspaces!!.workspaces.single().id)
+            assertNull(offline.workspaceFailure)
+            assertNull(offline.agentPresetFailure)
+            assertNull(h.store.createUnavailableDiagnostic)
+            assertTrue(!offline.canCreateSession)
+            assertNull(h.store.createSession().sessionId)
+            assertEquals(2, h.bridge.callsTo(presets).size)
+            assertEquals(1, h.bridge.callsTo(workspace).size)
+
+            version = "two"
+            h.goLive(caps = caps)
+            h.store.loadAgentPresets()
+            h.store.loadWorkspaces()
+            assertEquals("two", h.store.state.value.agentPresets!!.presets.single().id)
+            assertEquals("two", h.store.state.value.workspaces!!.workspaces.single().id)
+            assertEquals(1, h.bridge.callsTo(create).size)
+            h.goLive(paired = false, caps = caps)
+            assertNull(h.store.state.value.agentPresets)
+            assertNull(h.store.state.value.workspaces)
+            assertTrue(!h.store.state.value.canCreateSession)
+        } finally { h.close() }
     }
 
     @Test fun staleWorkspaceIdFallsBackToCwdWhenHostReturnsWorkspaceNotFound() = runTest {

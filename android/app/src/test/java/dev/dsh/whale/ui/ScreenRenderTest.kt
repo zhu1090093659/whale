@@ -8,12 +8,15 @@ import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -106,6 +109,8 @@ import java.security.Security
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -241,6 +246,49 @@ class ScreenRenderTest(private val dark: Boolean) {
     @Test fun newSession() {
         page(0) { NewSessionSheet(sessionStore, createSessionPreviewState, null, {}, {}, {}, {}) }
         awaitText("新建会话"); shoot("new-session")
+    }
+
+    @Test fun createPickerRecoversInPlaceAfterLosingTheHost() {
+        val bridge = FakeSessionBridge()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val store = SessionStore(bridge, scope)
+        val capabilities = setOf(ProtocolV1.Capability.AGENTS, ProtocolV1.Capability.WORKSPACE)
+        fun connect(preset: String) {
+            bridge.enqueue(ProtocolV1.Method.PRESETS_LIST, buildJsonObject {
+                put("presets", JsonArray(listOf(buildJsonObject { put("id", preset) })))
+            })
+            bridge.enqueue(ProtocolV1.Method.WORKSPACE_LIST, buildJsonObject { put("workspaces", JsonArray(emptyList())) })
+            bridge.goLive(capabilities = capabilities)
+        }
+        try {
+            bridge.linkFlow.value = LinkState.Connecting
+            page(0) {
+                val state by store.state.collectAsState()
+                NewSessionSheet(store, state, null, {}, {}, {}, {})
+            }
+            awaitText("连接中")
+            rule.onNode(hasText("创建")).assertIsNotEnabled()
+            rule.onNode(hasText("agents.v1", substring = true)).assertDoesNotExist()
+            assertTrue(bridge.calls.isEmpty())
+            rule.runOnIdle { connect("首个预设") }
+            awaitText("首个预设")
+            rule.onNode(hasText("创建")).assertIsEnabled()
+            tapText("预设模式")
+            awaitText("选择预设模式")
+            rule.runOnIdle {
+                bridge.linkFlow.value = LinkState.Retrying(1, 500, "drop")
+                bridge.capsFlow.value = emptySet()
+            }
+            awaitText("重试中")
+            rule.onNode(hasText("首个预设")).assertExists()
+            rule.runOnIdle { connect("刷新预设") }
+            awaitText("刷新预设")
+            rule.onNode(hasText("首个预设")).assertDoesNotExist()
+            assertEquals(2, bridge.callsTo(ProtocolV1.Method.PRESETS_LIST).size)
+        } finally {
+            store.stop()
+            scope.cancel()
+        }
     }
 
     @Test fun newSessionArchivedOnlyWorkspacePicker() {

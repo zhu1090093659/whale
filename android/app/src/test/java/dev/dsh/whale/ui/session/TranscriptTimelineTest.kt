@@ -14,14 +14,17 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
+import dev.dsh.whale.R
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.session.FakeSessionBridge
 import dev.dsh.whale.session.SessionStore
 import dev.dsh.whale.session.model.HistoryStatus
 import dev.dsh.whale.session.model.ToolCallInput
+import dev.dsh.whale.session.model.ToolCard
 import dev.dsh.whale.session.model.ToolPresenters
 import dev.dsh.whale.session.model.TranscriptItem
 import dev.dsh.whale.session.store.SessionState
@@ -33,7 +36,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "w400dp-h800dp-mdpi")
@@ -78,6 +83,39 @@ class TranscriptTimelineTest {
             card = tool?.let { ToolPresenters.card(ToolCallInput(it, "{}", "ok", false, true, null)) },
         ),
     )
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun toolGroupStaysOpenBetweenCallsAndFoldsOnlyWhenTheNextReplyArrives() {
+        fun tool(id: String, running: Boolean = false) = TranscriptItem(
+            TranscriptItem.Kind.TOOL_CALL, "", id = id, callId = id,
+            card = ToolCard("bash", id, status = if (running) ToolCard.Status.RUNNING else ToolCard.Status.OK),
+        )
+        fun header(count: Int) = rule.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.session_tool_group_count, count))
+        val start = listOf(row("a", TranscriptItem.Kind.ASSISTANT).item, tool("one"), row("thought", TranscriptItem.Kind.REASONING).item)
+        var state by mutableStateOf(reply(1, "").copy(transcript = start + tool("two", running = true)))
+        rule.setContent { TranscriptTimeline(store, state, "s", ContextBlockMode.FOLDED, {}, {}, {}) }
+        fun thought() = rule.onNodeWithText("text of thought")
+        thought().assertIsDisplayed()
+        rule.runOnIdle { state = state.copy(transcript = start + tool("two")) }
+        thought().assertIsDisplayed()
+        header(2).performClick()
+        rule.waitForIdle()
+        thought().assertDoesNotExist()
+        // A refreshed snapshot replaces local row IDs, not the first tool call ID.
+        val firstTwo = (start + tool("two")).map { it.copy(id = "snapshot-${it.id}") }
+        rule.runOnIdle { state = state.copy(turnRunning = true, transcript = firstTwo + tool("three", running = true)) }
+        header(3).assertIsDisplayed()
+        thought().assertDoesNotExist()
+        header(3).performClick()
+        thought().assertIsDisplayed()
+        rule.runOnIdle { state = state.copy(transcript = firstTwo + tool("three")) }
+        thought().assertIsDisplayed()
+        rule.runOnIdle { state = state.copy(transcript = state.transcript + row("next", TranscriptItem.Kind.ASSISTANT).item.copy(streaming = true)) }
+        thought().assertDoesNotExist()
+        header(3).performClick()
+        rule.runOnIdle { state = state.copy(transcript = state.transcript + tool("four") + tool("five")) }
+        thought().assertIsDisplayed()
+    }
 
     @Test fun neighbouringWorkSharesOneBlockAndSpeechBreaksIt() {
         val entries = listOf(

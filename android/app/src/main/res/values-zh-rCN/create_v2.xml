@@ -22,4 +22,6 @@
     <string name="create_v2_attachment_note_cwd">新会话将直接在目录 %1$s 中运行。</string>
     <string name="create_v2_refresh_workspaces">刷新工作区列表</string>
     <string name="create_v2_refresh_presets">刷新预设列表</string>
+    <string name="create_v2_not_supported">当前宿主不支持新建会话。</string>
+    <string name="create_v2_result_unknown">未收到创建结果。请先返回会话列表确认，避免重复创建。</string>
 </resources>

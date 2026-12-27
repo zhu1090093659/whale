@@ -108,10 +108,12 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.currentCoroutineContext
@@ -204,6 +206,8 @@ class SessionStore(
     private val rosterLock = Any()
     private val workspaceLoadMutex = Mutex()
     private val presetLoadMutex = Mutex()
+    private var workspaceEpoch = -1L
+    private var presetEpoch = -1L
     private val titlesLock = Any()
     private val attachmentLock = Any()
     private val toolImageLock = Any()
@@ -252,11 +256,17 @@ class SessionStore(
                 }
                 if (stopped || !currentCoroutineContext().isActive) return@launch
                 val linkJob = scope.launch {
-                    bridge.link.collect { linkState -> adoptLink(linkState) }
+                    // A slow snapshot or models request must not block the next disconnect.
+                    bridge.link.collectLatest { linkState -> adoptLink(linkState) }
                 }
                 val capsJob = scope.launch {
                     bridge.hostCapabilities.collect { caps ->
-                        _state.update { it.copy(hostCapabilities = caps) }
+                        _state.update { s ->
+                            // The bridge publishes capabilities before Live and clears them while dialing.
+                            if (s.isLive && bridge.link.value == s.link && caps == bridge.hostCapabilities.value) {
+                                s.copy(hostCapabilities = caps)
+                            } else s
+                        }
                     }
                 }
                 val signalJob = scope.launch {
@@ -330,6 +340,8 @@ class SessionStore(
                 link = LinkState.Closed,
                 hostCapabilities = emptySet(),
                 withdrawnCapabilities = emptySet(),
+                workspaces = null,
+                agentPresets = null,
                 rosterLoading = false,
             )
         }
@@ -358,14 +370,16 @@ class SessionStore(
             }
             transcript.onLinkDown()
             _state.update { s ->
+                val retain = s.paired && !s.authBroken && (linkState is LinkState.Retrying || linkState == LinkState.Connecting)
                 s.copy(
                     link = linkState,
                     hostCapabilities = emptySet(),
                     withdrawnCapabilities = emptySet(),
-                    workspaces = null,
+                    workspaces = s.workspaces.takeIf { retain },
                     workspaceFailure = null,
-                    agentPresets = null,
+                    agentPresets = s.agentPresets.takeIf { retain },
                     agentPresetFailure = null,
+                    jobs = s.jobs.copy(loading = false, requested = emptySet(), errorMessage = null),
                 )
             }
             return
@@ -374,14 +388,18 @@ class SessionStore(
         val live = linkState as LinkState.Live
         val isPaired = live.paired
         val caps = bridge.hostCapabilities.value
+        if (bridge.link.value != live) return
         val clearOldError = !wasLive && _state.value.errorMessage != null
         _state.update { s ->
             s.copy(
                 link = linkState,
+                liveEpoch = s.liveEpoch + 1,
                 paired = isPaired,
                 authBroken = !isPaired,
                 credentialState = if (isPaired) CredentialState.PRESENT else CredentialState.ABSENT,
                 hostCapabilities = caps,
+                workspaces = s.workspaces.takeIf { isPaired && ProtocolV1.Capability.WORKSPACE in caps },
+                agentPresets = s.agentPresets.takeIf { isPaired && ProtocolV1.Capability.AGENTS in caps },
                 errorMessage = if (clearOldError) null else s.errorMessage,
             )
         }
@@ -404,6 +422,10 @@ class SessionStore(
 
         if (isPaired) {
             scope.launch { refreshSessions() }
+            val jobs = _state.value.jobs
+            if (jobs.wanted != null) scope.launch {
+                if (_state.value.jobs.wanted == jobs.wanted) loadJobs(jobs.scope, jobs.sessionId)
+            }
             if (!wasLive) {
                 val selected = _state.value.selectedSessionId
                 if (selected != null && (!hasBeenLive || !wasLive)) {
@@ -1100,6 +1122,26 @@ class SessionStore(
         }
     }
 
+    /** Only for idempotent catalog reads. A replacement connection owns its own refresh. */
+    private suspend fun readCatalog(request: suspend () -> JsonObject): JsonObject? {
+        val epoch = _state.value.liveEpoch
+        fun current(): Boolean {
+            val s = _state.value
+            return s.liveEpoch == epoch && s.isLiveAndPaired && bridge.link.value == s.link
+        }
+        repeat(2) { attempt ->
+            if (!current()) return null
+            try {
+                return request().takeIf { current() }
+            } catch (e: BridgeRequestFailure) {
+                if (!current()) return null
+                if (attempt != 0 || e is BridgeRequestFailure.Refused || e is BridgeRequestFailure.NotSent) throw e
+                delay(500)
+            }
+        }
+        return null
+    }
+
     // ---------- Permissions, models & effort (§10.3, §10.4, §10.5) ----------
 
     suspend fun loadComposerControls() {
@@ -1116,7 +1158,7 @@ class SessionStore(
 
     private suspend fun loadPermissionsFor(sessionId: String) {
         try {
-            val payload = wire.permissions(sessionId)
+            val payload = readCatalog { wire.permissions(sessionId) } ?: return
             if (sessionId != _state.value.selectedSessionId) return
             val parsed = SessionPermissions.parse(payload)
             if (parsed == null) {
@@ -1129,9 +1171,14 @@ class SessionStore(
             throw ce
         } catch (e: Throwable) {
             if (sessionId != _state.value.selectedSessionId) return
-            _state.update { it.copy(permissionSupport = ComposerSupport.Unsupported(e.bridgeCodeOrNull() ?: "unreachable")) }
+            _state.update { s -> s.copy(permissionSupport = readFailureSupport(e, s.permissions != null)) }
             log.write("WARN", "session.permissions failed: " + failureDetail(e))
         }
+    }
+
+    private fun readFailureSupport(error: Throwable, hasCache: Boolean): ComposerSupport {
+        error.bridgeCodeOrNull()?.let { return ComposerSupport.Unsupported(it) }
+        return if (hasCache) ComposerSupport.Supported else ComposerSupport.Retryable
     }
 
     suspend fun loadModels() {
@@ -1141,7 +1188,7 @@ class SessionStore(
 
     private suspend fun loadModelsFor(sessionId: String, judgingSupport: Boolean): Boolean {
         return try {
-            val payload = wire.models(sessionId)
+            val payload = readCatalog { wire.models(sessionId) } ?: return false
             if (sessionId != _state.value.selectedSessionId) return false
             val parsed = ModelCatalog.parse(payload)
             if (parsed == null) {
@@ -1156,7 +1203,7 @@ class SessionStore(
         } catch (e: Throwable) {
             if (sessionId != _state.value.selectedSessionId) return false
             if (judgingSupport) {
-                _state.update { it.copy(modelSupport = ComposerSupport.Unsupported(e.bridgeCodeOrNull() ?: "unreachable")) }
+                _state.update { s -> s.copy(modelSupport = readFailureSupport(e, s.models != null)) }
             } else {
                 log.write("WARN", "session.models re-read after write failed: " + failureDetail(e))
             }
@@ -1535,7 +1582,9 @@ class SessionStore(
     // ---------- Create, presets, workspaces & session admin (§17, §25, §26) ----------
 
     val createUnavailableDiagnostic: String?
-        get() = if (!_state.value.hasCapability(ProtocolV1.Capability.AGENTS)) SessionStrings.CREATE_CAPABILITY_MISSING else null
+        get() = _state.value.let { s ->
+            if (s.isLiveAndPaired && !s.canCreateSession) SessionStrings.CREATE_CAPABILITY_MISSING else null
+        }
 
     val sessionAdminUnavailableDiagnostic: String?
         get() = when {
@@ -1549,7 +1598,11 @@ class SessionStore(
         cwd: String? = null,
         presetId: String? = null,
     ): SessionCreateOutcome {
-        if (createUnavailableDiagnostic != null) {
+        val state = _state.value
+        if (!state.isLiveAndPaired || bridge.link.value != state.link) {
+            return SessionCreateOutcome.NotCreated(SessionStrings.CREATE_NEEDS_CONNECTION)
+        }
+        if (!state.canCreateSession) {
             log.write("ACTION", "session.create withheld: no agents.v1 capability")
             return SessionCreateOutcome.NotCreated(SessionStrings.HOST_CANNOT_CREATE_SESSIONS)
         }
@@ -1579,24 +1632,29 @@ class SessionStore(
             throw ce
         } catch (e: Throwable) {
             log.write("ERROR", "session.create failed: " + failureDetail(e))
-            SessionCreateOutcome.NotCreated(failureDetail(e))
+            // A lost reply is not proof that the host did not create the session. Never replay a write.
+            val unknown = e is BridgeRequestFailure.Timeout || e is BridgeRequestFailure.Disconnected ||
+                e is BridgeRequestFailure.Transport || e is java.io.IOException
+            SessionCreateOutcome.NotCreated(failureDetail(e), resultUnknown = unknown)
         }
     }
 
     suspend fun loadAgentPresets(force: Boolean = false) = presetLoadMutex.withLock {
-        if (!force && _state.value.agentPresets != null) return@withLock
-        if (!_state.value.hasCapability(ProtocolV1.Capability.AGENTS)) {
+        val state = _state.value
+        if (!state.isLiveAndPaired) return@withLock
+        if (!state.hasCapability(ProtocolV1.Capability.AGENTS)) {
             _state.update { it.copy(agentPresetFailure = SessionStrings.PRESETS_CAPABILITY_MISSING) }
             return@withLock
         }
+        if (!force && state.agentPresets != null && presetEpoch == state.liveEpoch) return@withLock
         try {
-            val body = wire.presetsList()
+            val body = readCatalog { wire.presetsList() } ?: return@withLock
             val roster = AgentPresetRoster.parse(body)
             if (roster == null) {
                 _state.update { it.copy(agentPresetFailure = SessionStrings.PRESETS_UNREADABLE) }
                 return@withLock
             }
-            if (!_state.value.isLive) return@withLock
+            presetEpoch = state.liveEpoch
             _state.update {
                 it.copy(agentPresets = roster, agentPresetFailure = if (roster.isEmpty) SessionStrings.PRESETS_EMPTY else null)
             }
@@ -1612,21 +1670,23 @@ class SessionStore(
     suspend fun refreshAgentPresets() = loadAgentPresets(force = true)
 
     suspend fun loadWorkspaces(force: Boolean = false) = workspaceLoadMutex.withLock {
-        if (!force && _state.value.workspaces != null) return@withLock
-        if (!_state.value.hasCapability(ProtocolV1.Capability.WORKSPACE)) {
+        val state = _state.value
+        if (!state.isLiveAndPaired) return@withLock
+        if (!state.hasCapability(ProtocolV1.Capability.WORKSPACE)) {
             if (_state.value.workspaces == null) {
                 _state.update { it.copy(workspaceFailure = SessionStrings.WORKSPACE_CAPABILITY_MISSING) }
             }
             return@withLock
         }
+        if (!force && state.workspaces != null && workspaceEpoch == state.liveEpoch) return@withLock
         try {
-            val body = wire.workspaceList()
+            val body = readCatalog { wire.workspaceList() } ?: return@withLock
             val registry = WorkspaceList.parse(body)
             if (registry == null) {
                 _state.update { it.copy(workspaceFailure = SessionStrings.WORKSPACE_UNREADABLE) }
                 return@withLock
             }
-            if (!_state.value.isLive) return@withLock
+            workspaceEpoch = state.liveEpoch
             _state.update {
                 it.copy(workspaceFailure = if (registry.isEmpty) SessionStrings.WORKSPACE_EMPTY else null, workspaces = registry)
             }
@@ -1835,6 +1895,11 @@ class SessionStore(
             _state.update { s -> s.copy(jobs = s.jobs.copy(errorMessage = SessionStrings.jobsSessionScopeMissingSession())) }
             return
         }
+        if (!_state.value.isLiveAndPaired) {
+            // Remember the requested tab, not a spurious refusal. The next paired hello loads it.
+            _state.update { s -> s.copy(jobs = JobsReducer.beginLoad(s.jobs, scope, targetSession).copy(loading = false)) }
+            return
+        }
         if (!_state.value.hasCapability(ProtocolV1.Capability.JOBS)) {
             log.write("ACTION", "jobs.list withheld: host announced no jobs.v1; capability is not zero jobs")
             _state.update { s ->
@@ -1850,7 +1915,7 @@ class SessionStore(
         val key = JobsBox.key(scope, targetSession)
         _state.update { s -> s.copy(jobs = JobsReducer.beginLoad(s.jobs, scope, targetSession)) }
         try {
-            val body = wire.jobsList(scope, targetSession)
+            val body = readCatalog { wire.jobsList(scope, targetSession) } ?: return
             val box = JobsBox.parse(body)
             if (box == null) {
                 _state.update { s ->

@@ -604,6 +604,52 @@ class SessionStoreActionsTest {
         }
     }
 
+    @Test fun temporaryReadErrorsAreNotUnsupportedAndJobsResubscribeAfterReconnection() = runTest {
+        val h = StoreHarness(this)
+        val permissions = ProtocolV1.Method.SESSION_PERMISSIONS
+        val models = ProtocolV1.Method.SESSION_MODELS
+        val jobs = ProtocolV1.Method.JOBS_LIST
+        val caps = setOf(ProtocolV1.Capability.JOBS)
+        try {
+            h.bridge.defaultResponder = { method, _ -> when (method) {
+                permissions -> permBody("read-only")
+                models -> modelBody()
+                jobs -> buildJsonObject { put("scope", "unowned"); put("jobs", JsonArray(emptyList())) }
+                else -> null
+            } }
+            h.goLive(caps = caps)
+            h.store.open("s1")
+            h.store.loadJobs(JobScope.UNOWNED)
+            repeat(2) {
+                h.bridge.enqueueError(permissions, BridgeRequestFailure.Timeout(permissions))
+                h.bridge.enqueueError(models, BridgeRequestFailure.Transport("temporary network failure"))
+            }
+            h.store.loadComposerControls()
+            assertEquals(ComposerSupport.Supported, h.store.state.value.permissionSupport)
+            assertEquals(ComposerSupport.Supported, h.store.state.value.modelSupport)
+            assertNotNull(h.store.state.value.models)
+            h.bridge.linkFlow.value = LinkState.Connecting
+            h.bridge.capsFlow.value = emptySet()
+            h.settle()
+            h.bridge.clearCalls()
+            h.store.loadPermissions()
+            h.store.loadModels()
+            h.store.loadJobs(JobScope.UNOWNED)
+            assertTrue(h.bridge.calls.isEmpty())
+            assertFalse(h.store.state.value.jobs.availability.isUnavailable)
+            h.goLive(caps = caps)
+            assertEquals(1, h.bridge.callsTo(jobs).size)
+            assertEquals(JobScope.UNOWNED, h.store.state.value.jobs.scope)
+            assertEquals(JobsAvailability.Available, h.store.state.value.jobs.availability)
+            assertEquals(1, h.bridge.callsTo(permissions).size)
+            assertEquals(1, h.bridge.callsTo(models).size)
+            h.bridge.refuse(models, ProtocolV1.Code.UNKNOWN_METHOD)
+            h.store.loadModels()
+            assertTrue(h.store.state.value.modelSupport.isRefused)
+            assertEquals(2, h.bridge.callsTo(models).size)
+        } finally { h.close() }
+    }
+
     @Test fun permissionsModelsEffortOptimismRollbackAndIndependentEffortLatch() = runTest {
         val h = StoreHarness(this)
         try {

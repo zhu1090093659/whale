@@ -219,12 +219,6 @@ fun moveRosterRow(
 fun archivedSessions(state: SessionState): List<dev.dsh.whale.session.model.RemoteSession> =
     state.sessions.filter { it.archived == true }.sortedByDescending { it.updatedAt }
 
-fun createBlockedReason(state: SessionState): String? = when {
-    !state.isLive -> "The link is ${SessionStrings.linkWord(state.link)}, so there is no host to create a session on."
-    !state.paired || state.authBroken -> "This phone is connected but not paired to this host, so session.create would be refused. Pair first."
-    else -> null
-}
-
 // ---------- Slash commands ----------
 
 data class SlashGroup(val heading: String, val items: List<SlashCommandItem>)
@@ -561,9 +555,14 @@ fun runEdges(entries: List<TimelineItem>): List<RunEdge?> {
 
 /** A contiguous process block that contains more than one tool card, between assistant-facing boundaries. */
 data class ToolRunGroup(val key: String, val members: List<TimelineItem>) {
+    // Rendering a new snapshot allocates fresh row IDs. The same first call still owns the toggle.
+    val expansionKey: String = members.firstNotNullOfOrNull { member ->
+        (member as? TimelineItem.Row)?.item?.takeIf { it.card != null && it.callId.isNotEmpty() }?.callId
+    }?.let { "call/$it" } ?: key
     val toolCount: Int get() = members.count(::isToolCardRow)
     val running: Boolean get() = members.any { member ->
-        (member as? TimelineItem.Row)?.item?.card?.status == dev.dsh.whale.session.model.ToolCard.Status.RUNNING
+        val item = (member as? TimelineItem.Row)?.item ?: return@any false
+        item.isLiveThought || item.card?.status == dev.dsh.whale.session.model.ToolCard.Status.RUNNING
     }
 }
 
@@ -587,6 +586,18 @@ fun toolRunGroups(entries: List<TimelineItem>): List<ToolRunGroup> {
     }
     flush()
     return groups
+}
+
+/** Only real speech starts a new phase. Queued prompts, trailing threads and host notices do not. */
+fun currentToolPhase(entries: List<TimelineItem>, byMember: Map<String, ToolRunGroup>): List<ToolRunGroup> = buildList {
+    for (entry in entries.asReversed()) {
+        if (entry !is TimelineItem.Row || entry.waitsForTurn) continue
+        val item = entry.item
+        if (item.delivery != null) continue
+        if (item.kind == TranscriptItem.Kind.ASSISTANT && item.text.isNotBlank()) break
+        if (item.kind == TranscriptItem.Kind.USER && item.author == TranscriptItem.Author.PERSON) break
+        byMember[entry.key]?.takeIf { it.key == entry.key }?.let { add(it) }
+    }
 }
 
 /** The last reply of each turn. Only these keep their action row in view; every other message reveals it on a tap. */

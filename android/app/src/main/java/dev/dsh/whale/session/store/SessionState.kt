@@ -47,6 +47,8 @@ import dev.dsh.whale.session.model.WorkspaceList
  */
 data class SessionState(
     val link: LinkState = LinkState.Idle,
+    /** Changes once per accepted hello, even if Compose coalesced the intervening offline states. */
+    val liveEpoch: Long = 0,
     val paired: Boolean = false,
     val authBroken: Boolean = false,
     val credentialState: CredentialState = CredentialState.UNKNOWN,
@@ -120,6 +122,7 @@ data class SessionState(
     val selectedSessionID: String? get() = selectedSessionId
     val isLive: Boolean get() = link is LinkState.Live
     val isLiveAndPaired: Boolean get() = (link as? LinkState.Live)?.paired == true && !authBroken
+    val canCreateSession: Boolean get() = isLiveAndPaired && hasCapability(ProtocolV1.Capability.AGENTS)
     val unpaired: Boolean get() = (link is LinkState.Live && !link.paired) || authBroken
 
     val effectiveCapabilities: Set<String> get() = hostCapabilities - withdrawnCapabilities

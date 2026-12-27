@@ -291,6 +291,31 @@ class SessionStoreSyncTest {
         }
     }
 
+    @Test fun losingASocketWhileItsReconnectSnapshotIsBlockedDoesNotLeaveTheUiLive() = runTest {
+        val h = StoreHarness(this)
+        try {
+            val caps = setOf(ProtocolV1.Capability.AGENTS)
+            h.goLive(caps = caps)
+            h.store.open("s1")
+            h.bridge.linkFlow.value = LinkState.Retrying(1, 100, "lost")
+            h.settle()
+            val blocked = CompletableDeferred<Unit>()
+            h.bridge.beforeRespond = { method, _ -> if (method == ProtocolV1.Method.SESSION_SNAPSHOT) blocked.await() }
+            h.goLive(caps = caps)
+            assertTrue(h.store.state.value.aligning)
+            h.bridge.linkFlow.value = LinkState.Connecting
+            h.bridge.capsFlow.value = emptySet()
+            h.settle()
+            assertFalse(h.store.state.value.isLive)
+            assertFalse(h.store.state.value.canCreateSession)
+            assertNull(h.store.createUnavailableDiagnostic)
+            h.bridge.beforeRespond = null
+            h.goLive(caps = caps)
+            assertFalse(h.store.state.value.aligning)
+            assertTrue(h.store.state.value.canCreateSession)
+        } finally { h.close() }
+    }
+
     @Test fun seqGapAndReconnectPullFreshBaselineAndReconcileOncePerSocket() = runTest {
         val h = StoreHarness(this)
         try {
@@ -1080,6 +1105,120 @@ class SessionStoreSyncTest {
             release.complete(Unit)
             h.close()
         }
+    }
+
+    @Test fun sinceReplacesACompletedLiveTurnOnceIncludingBothToolResultsAndFinalText() = runTest {
+        val h = StoreHarness(this)
+        val snap = ProtocolV1.Method.SESSION_SNAPSHOT
+        val since = buildJsonObject { put("mode", "since") }
+        try {
+            h.bridge.enqueue(snap, snapshotPayload(100, listOf(userEntry(1, "base"))))
+            h.goLive(caps = setOf(ProtocolV1.Capability.SNAPSHOT_SINCE))
+            h.store.open("s1")
+            var event = 0L
+            suspend fun delta(kind: String, text: String = "", call: String = "") {
+                h.bridge.emitEvent(++event, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                    put("sessionId", "s1"); put("kind", kind); put("text", text)
+                    put("messageId", "question"); put("name", "bash"); put("callId", call)
+                    put("argumentsDelta", "{}"); put("output", "ok")
+                })
+            }
+            delta("user-message", "question")
+            delta("reasoning", "think")
+            delta("text", "checking")
+            val entries = mutableListOf(userEntry(101, "question"), entry(102, "assistant/message", buildJsonObject {
+                put("content", JsonArray(listOf(
+                    buildJsonObject { put("type", "reasoning"); put("text", "think") },
+                    buildJsonObject { put("type", "text"); put("text", "checking") },
+                )))
+            }))
+            for ((seq, call) in listOf(103L to "c1", 105L to "c2")) {
+                delta("tool-call", call = call)
+                delta("tool-result", call = call)
+                entries += entry(seq, "tool/call", buildJsonObject { put("callId", call); put("name", "bash"); put("arguments", "{}") })
+                entries += entry(seq + 1, "tool/result", buildJsonObject {
+                    put("message", buildJsonObject { put("toolCallId", call); put("content", "ok") })
+                })
+            }
+            delta("text", "partial")
+            delta("turn-end")
+            h.settle()
+            entries += assistantEntry(107, "complete answer")
+            h.bridge.enqueue(snap, snapshotPayload(108, entries, extra = since))
+            h.store.refreshTranscript()
+            h.bridge.enqueue(snap, snapshotPayload(109, emptyList(), extra = since))
+            h.store.refreshTranscript()
+            h.store.flushCacheWrites()
+            val rows = h.store.state.value.transcript
+            assertEquals(listOf("base", "question", "think", "checking", "{}", "{}", "complete answer"), rows.map { it.text })
+            assertEquals(listOf("c1", "c2"), rows.filter { it.card != null }.map { it.callId })
+            assertTrue(rows.filter { it.card != null }.all { it.card?.status == dev.dsh.whale.session.model.ToolCard.Status.OK })
+            val cached = h.cache.loadTranscript("s1")!!
+            assertEquals(rows.last().id, cached.marker)
+            assertEquals(rows.map { it.text }, cached.items.map { it.text })
+            assertEquals(108L, h.bridge.callsTo(snap).last().payload.long("sinceSeq"))
+        } finally { h.close() }
+    }
+
+    @Test fun sincePreservesConcurrentToolResultAndAnotherCallWithTheSameArguments() = runTest {
+        val h = StoreHarness(this)
+        val snap = ProtocolV1.Method.SESSION_SNAPSHOT
+        try {
+            h.bridge.enqueue(snap, snapshotPayload(100, listOf(userEntry(1, "base"))))
+            h.goLive(caps = setOf(ProtocolV1.Capability.SNAPSHOT_SINCE))
+            h.store.open("s1")
+            suspend fun call(id: String, seq: Long) = h.bridge.emitEvent(seq, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                put("sessionId", "s1"); put("kind", "tool-call"); put("callId", id); put("name", "bash"); put("argumentsDelta", "{}")
+            })
+            call("one", 1)
+            h.settle()
+            h.bridge.beforeRespond = { method, _ ->
+                if (method == snap) {
+                    h.bridge.emitEvent(2, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                        put("sessionId", "s1"); put("kind", "tool-result"); put("callId", "one"); put("output", "ok")
+                    })
+                    call("two", 3)
+                }
+            }
+            val first = entry(101, "tool/call", buildJsonObject { put("callId", "one"); put("name", "bash"); put("arguments", "{}") })
+            h.bridge.enqueue(snap, snapshotPayload(101, listOf(first), extra = buildJsonObject { put("mode", "since") }))
+            h.store.refreshTranscript()
+            h.settle()
+            val cards = h.store.state.value.transcript.filter { it.card != null }
+            assertEquals(listOf("one", "two"), cards.map { it.callId })
+            assertEquals(dev.dsh.whale.session.model.ToolCard.Status.OK, cards.first().card!!.status)
+            assertEquals(cards.first().id, h.cache.loadTranscript("s1")!!.marker)
+        } finally { h.close() }
+    }
+
+    @Test fun sinceDoesNotCommitConcurrentTextOrEndAnActiveTurn() = runTest {
+        val h = StoreHarness(this)
+        val snap = ProtocolV1.Method.SESSION_SNAPSHOT
+        val since = buildJsonObject { put("mode", "since") }
+        try {
+            h.bridge.enqueue(snap, snapshotPayload(100, listOf(userEntry(1, "base"))))
+            h.goLive(caps = setOf(ProtocolV1.Capability.SNAPSHOT_SINCE))
+            h.store.open("s1")
+            assertTrue(h.store.send("active"))
+            assertTrue(h.store.send("later"))
+            h.bridge.beforeRespond = { method, _ ->
+                if (method == snap) h.bridge.emitEvent(1, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                    put("sessionId", "s1"); put("kind", "text"); put("text", "new tokens")
+                })
+            }
+            h.bridge.enqueue(snap, snapshotPayload(101, listOf(userEntry(101, "active")), extra = since))
+            h.store.refreshTranscript()
+            h.bridge.beforeRespond = null
+            h.settle()
+            val live = h.store.state.value
+            assertTrue(live.turnRunning && live.busy)
+            assertEquals(listOf("later"), live.queuedBehindTurn.map { it.text })
+            assertEquals(listOf("base", "active", "new tokens"), live.transcript.map { it.text })
+            assertEquals(live.transcript[1].id, h.cache.loadTranscript("s1")!!.marker)
+            h.bridge.enqueue(snap, snapshotPayload(102, listOf(assistantEntry(102, "new tokens complete")), extra = since))
+            h.store.refreshTranscript()
+            assertEquals(listOf("base", "active", "new tokens complete"), h.store.state.value.transcript.map { it.text })
+        } finally { h.close() }
     }
 
     @Test fun sinceMergeLandsBufferedTokensBeforeMergingWhenBatchingEnabled() = runTest {

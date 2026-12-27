@@ -23,6 +23,7 @@ sealed interface ComposerSupport {
     val isRefused: Boolean get() = this is Unsupported
 
     data object Unknown : ComposerSupport
+    data object Retryable : ComposerSupport
     data object Supported : ComposerSupport
     data class Unsupported(val reason: String) : ComposerSupport
 }

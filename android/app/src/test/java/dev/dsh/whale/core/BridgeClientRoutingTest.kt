@@ -48,6 +48,7 @@ class BridgeClientRoutingTest {
         val closedSockets = CopyOnWriteArrayList<WebSocket>()
         val methods = LinkedBlockingQueue<String>()
         val pendingPrompt = CompletableDeferred<Long>()
+        var onPresets: ((Long, WebSocket) -> Unit)? = null
         var helloTransportHostId: String? = null
         var onPrompt: ((Long, WebSocket) -> Unit)? = null
 
@@ -103,6 +104,7 @@ class BridgeClientRoutingTest {
                             }
                             webSocket.send(okFrame(id, result))
                         }
+                        ProtocolV1.Method.PRESETS_LIST -> onPresets?.invoke(id, webSocket)
                         ProtocolV1.Method.SESSION_PROMPT -> {
                             val handler = onPrompt
                             if (handler != null) handler(id, webSocket)
@@ -430,6 +432,32 @@ class BridgeClientRoutingTest {
         delay(300)
         assertEquals(1, lan.server.requestCount)
         assertEquals(0, relay.server.requestCount)
+    }
+
+    @Test fun upgradingToDirectWaitsForASlowPresetReadOnTheRelay() = routingTest {
+        val lan = server("direct")
+        val relay = server("relay")
+        lan.enqueueHttpStatus(503)
+        repeat(4) { lan.enqueueHello() }
+        relay.enqueueHello(capabilities = setOf(ProtocolV1.Capability.AGENTS))
+        val pending = CompletableDeferred<Pair<Long, WebSocket>>()
+        relay.onPresets = { id, socket -> pending.complete(id to socket) }
+        val client = client(
+            origin = { relay.origin() },
+            candidates = { listOf(lanCandidate(lan), relayCandidate(relay)) },
+            upgradeInitialDelayMs = 200, upgradeRetryDelayMs = 300, upgradeCooldownMs = 100,
+        )
+        client.start()
+        withTimeout(5_000) { client.route.first { it?.tier == 3 } }
+        val read = async { client.request(ProtocolV1.Method.PRESETS_LIST) }
+        val (id, socket) = withTimeout(2_000) { pending.await() }
+        awaitTrue(2_000) { lan.closedSockets.isNotEmpty() }
+        assertFalse(read.isCompleted)
+        assertEquals(3, client.route.value!!.tier)
+        socket.send(okFrame(id, buildJsonObject { put("via", "relay") }))
+        assertEquals("relay", read.await().string("via"))
+        withTimeout(5_000) { client.route.first { it?.tier == 0 } }
+        assertFalse(lan.methods.contains(ProtocolV1.Method.PRESETS_LIST))
     }
 
     @Test fun pendingBusinessWriteBlocksUpgradeAndIsNeverReplayedOnNewWriter() = routingTest {

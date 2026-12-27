@@ -643,17 +643,60 @@ object SnapshotRenderer {
 }
 
 object SnapshotMerge {
-    fun merged(prefix: List<TranscriptItem>, appending: SnapshotRenderer.Result): List<TranscriptItem> {
+    /** Only the rendered prefix is a cursor. A delta received during the read can still be ahead of it. */
+    fun liveTail(
+        before: List<TranscriptItem>,
+        latest: List<TranscriptItem>,
+        increment: SnapshotRenderer.Result,
+    ): List<TranscriptItem> {
+        val live = latest.filter { it.delivery == null }
+        if (live.isEmpty() || increment.items.isEmpty()) return live
+
+        // The host now owns the pre-request rows. Never compare a socket event number (or a
+        // missing number) with a journal seq. Only check overlap for still-changing / new rows,
+        // and only against this increment, not against identical text in earlier turns.
+        val atRequest = before.associateBy { it.id }
+        val calls = increment.items.mapNotNullTo(hashSetOf()) { it.callId.takeIf(String::isNotEmpty) }
+        val messages = increment.items.filter { it.callId.isEmpty() }.groupingBy { it.kind to it.text }.eachCount().toMutableMap()
+        return live.filter { row ->
+            val prior = atRequest[row.id]
+            if (row.seq != null) return@filter row.seq > increment.lastSeq
+            if (row.callId.isNotEmpty()) {
+                // Identical arguments do not make two different calls the same tool.
+                if (row.callId in calls) return@filter false
+            } else {
+                val key = row.kind to row.text
+                val count = messages[key] ?: 0
+                if (count > 0) {
+                    messages[key] = count - 1
+                    return@filter false
+                }
+                val last = increment.items.last()
+                if (row.streaming && row.kind == last.kind && last.text.startsWith(row.text)) return@filter false
+            }
+            row.streaming || row.card?.status == ToolCard.Status.RUNNING || prior == null || prior.text != row.text || prior.card != row.card
+        }
+    }
+
+    fun merged(
+        prefix: List<TranscriptItem>,
+        appending: SnapshotRenderer.Result,
+        live: List<TranscriptItem> = emptyList(),
+    ): List<TranscriptItem> {
         val rows = prefix.toMutableList()
         for (folded in appending.foldedResults) {
             val index = rows.indexOfLast { it.kind == TranscriptItem.Kind.TOOL_CALL && it.callId == folded.callId }
             if (index >= 0) rows[index] = rows[index].attaching(folded.text, folded.isError, folded.meta)
         }
         val placed = prefix.mapNotNull { it.task }
+        val completed = live.filter { it.callId.isNotEmpty() && it.card != null && it.card.status != ToolCard.Status.RUNNING }
+            .associateBy { it.callId }
         for (row in appending.items) {
             val task = row.task
             if (task != null && task.seqs.any { seq -> placed.any { it.covers(seq) } }) continue
-            rows.add(row)
+            // A result can arrive while the host snapshot still only contains its call.
+            val result = completed[row.callId]?.takeIf { row.card?.status == ToolCard.Status.RUNNING }
+            rows.add(if (result == null) row else row.copy(card = result.card, isError = result.isError))
         }
         return rows
     }

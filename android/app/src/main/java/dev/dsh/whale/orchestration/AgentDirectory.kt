@@ -11,11 +11,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -136,6 +136,7 @@ class BridgeAgentDirectoryTransport(private val client: BridgeClient) : AgentDir
 
 data class AgentDirectoryState(
     val roster: AgentPresetRoster? = null,
+    val waitingForHost: Boolean = false,
     val loading: Boolean = false,
     val creating: Boolean = false,
     val errorMessage: String? = null,
@@ -180,6 +181,7 @@ class AgentDirectoryStore(
     private var presetFlight: CompletableDeferred<Boolean>? = null
     private val creatingCount = AtomicInteger(0)
     @Volatile private var observingJob: Job? = null
+    @Volatile private var observedLink: StateFlow<LinkState>? = null
 
     val isCapable: Boolean get() = capabilities().contains(ProtocolV1.Capability.AGENTS)
 
@@ -189,22 +191,19 @@ class AgentDirectoryStore(
      */
     fun start(scope: CoroutineScope, linkFlow: StateFlow<LinkState>) {
         if (observingJob?.isActive == true) return
-        val parentJob = scope.coroutineContext[Job]
-        val child = SupervisorJob(parentJob)
-        observingJob = child
-        val observerScope = CoroutineScope(scope.coroutineContext + child)
-        observerScope.launch {
-            var wasLive = linkFlow.value is LinkState.Live
-            linkFlow.collect { link ->
-                val live = link is LinkState.Live
-                if (live && !wasLive) {
-                    observerScope.launch { loadPresets(force = true) }
+        observedLink = linkFlow
+        observingJob = scope.launch {
+            linkFlow.collectLatest { link ->
+                val ready = link is LinkState.Live && link.paired
+                if (!ready) synchronized(flightLock) { presetFlight = null }
+                edit { s ->
+                    s.copy(
+                        waitingForHost = !ready, loading = false, errorMessage = null,
+                        roster = if (link is LinkState.Live && (!ready || !isCapable)) null else s.roster,
+                    )
                 }
-                wasLive = live
+                if (ready) loadPresets(force = true)
             }
-        }
-        if (linkFlow.value is LinkState.Live) {
-            observerScope.launch { loadPresets(force = true) }
         }
     }
 
@@ -216,6 +215,8 @@ class AgentDirectoryStore(
     fun clearError() = edit { it.copy(errorMessage = null, createErrorMessage = null, lastHostFailure = null) }
 
     suspend fun loadPresets(force: Boolean = false): Boolean {
+        val link = observedLink?.value
+        if (link != null && (link !is LinkState.Live || !link.paired)) return false
         if (!isCapable) {
             val message = OrchestrationText.agentCapabilityMissing(
                 ProtocolV1.Capability.AGENTS,
@@ -245,7 +246,7 @@ class AgentDirectoryStore(
                 return true
             }
             edit { it.copy(loading = true) }
-            val result = readPresets()
+            val result = readPresets(link)
             flight.complete(result)
             return result
         } catch (cancel: CancellationException) {
@@ -255,16 +256,19 @@ class AgentDirectoryStore(
             flight.complete(false)
             throw error
         } finally {
-            edit { it.copy(loading = false) }
             synchronized(flightLock) {
-                if (presetFlight === flight) presetFlight = null
+                if (presetFlight === flight) {
+                    presetFlight = null
+                    edit { it.copy(loading = false) }
+                }
             }
         }
     }
 
-    private suspend fun readPresets(): Boolean {
+    private suspend fun readPresets(link: LinkState?): Boolean {
         return try {
             val body = transport.listPresets()
+            if (observedLink?.value !== link) return false
             val roster = AgentPresetRoster.parse(body)
             if (roster == null) {
                 edit { it.copy(errorMessage = OrchestrationText.AGENTS_PRESETS_UNUSABLE, lastHostFailure = null) }
@@ -284,6 +288,7 @@ class AgentDirectoryStore(
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
+            if (observedLink?.value !== link) return false
             val failure = error.hostBridgeFailure()
             edit { it.copy(errorMessage = error.hostFailureText(), lastHostFailure = failure) }
             log.write("ERROR", "presets.list failed: ${error.hostFailureText()}")

@@ -248,6 +248,9 @@ private fun PresetListColumn(
             )
         }
         when {
+            dirState.waitingForHost && dirState.roster == null -> {
+                Text(stringResource(R.string.session_empty_not_connected_title), modifier = Modifier.padding(20.dp))
+            }
             dirState.loading && dirState.roster == null -> {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(32.dp),
@@ -706,7 +709,9 @@ internal fun CreateSessionSheet(
                             }
                         }
                     }
-                    if (dirState.presets.isEmpty()) {
+                    if (dirState.waitingForHost) {
+                        Text(stringResource(R.string.session_empty_not_connected_title))
+                    } else if (dirState.presets.isEmpty() && !dirState.loading) {
                         Text(
                             text = dirState.errorMessage
                                 ?: stringResource(R.string.orch_preset_roster_unreadable),
@@ -767,7 +772,7 @@ internal fun CreateSessionSheet(
                         }
                     }
                 },
-                enabled = !isCreating && targetReady,
+                enabled = !isCreating && targetReady && !dirState.waitingForHost && agentDirectory.isCapable,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(if (isCreating) R.string.orch_creating_session else R.string.orch_create_session))

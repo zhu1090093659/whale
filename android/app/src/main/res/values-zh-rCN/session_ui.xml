@@ -6,6 +6,7 @@
     <string name="session_close">关闭</string>
     <string name="session_retry">重试</string>
     <string name="session_try_again">重试</string>
+    <string name="session_catalog_retry">暂时未能加载，请重试。</string>
     <string name="session_discard">丢弃</string>
     <string name="session_back">返回</string>
     <string name="session_next">下一个</string>

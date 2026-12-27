@@ -64,7 +64,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
-import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.session.DeepLink
 import dev.dsh.whale.session.SessionStore
 import dev.dsh.whale.session.model.ComposerSupport
@@ -145,8 +144,9 @@ internal fun NewSessionSheet(
     var customInput by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
-    // Always re-read on open: a workspace created on desktop or emptied by archiving must show up immediately.
-    LaunchedEffect(Unit) {
+    // Opening and reconnecting are both refresh points. Do not read before a paired hello.
+    LaunchedEffect(sessionStore, state.liveEpoch, state.isLiveAndPaired) {
+        if (!state.isLiveAndPaired) return@LaunchedEffect
         launch { sessionStore.refreshWorkspaces() }
         sessionStore.refreshAgentPresets()
     }
@@ -175,14 +175,17 @@ internal fun NewSessionSheet(
         }
     }
     LaunchedEffect(state.agentPresets, presetSeeded, seed?.preset) {
-        if (!presetSeeded && (state.agentPresets != null || state.agentPresetFailure != null)) {
+        val roster = state.agentPresets ?: return@LaunchedEffect
+        if (!presetSeeded) {
             val remembered = defaultsPrefs.getString(KEY_LAST_CREATE_PRESET, null)?.takeIf { it.isNotBlank() }
-            presetId = resolveSeedPreset(state.agentPresets, seed?.preset ?: remembered)
+            presetId = resolveSeedPreset(roster, seed?.preset ?: remembered)
             presetSeeded = true
+        } else {
+            presetId = presetId?.takeIf { roster.preset(it)?.isUsable == true }
         }
     }
 
-    val capabilityMissing = !state.hasCapability(ProtocolV1.Capability.AGENTS)
+    val loadingPresets = state.canCreateSession && state.agentPresets == null && state.agentPresetFailure == null
     val shownPreset = effectivePresetForCreate(state.agentPresets, presetId)
 
     BackHandler(enabled = page != CreateSheetPage.MAIN && !creating) { pageName = CreateSheetPage.MAIN.name }
@@ -245,16 +248,10 @@ internal fun NewSessionSheet(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (report != null) SessionBanner(text = report!!, isError = true, onDismiss = { report = null })
-                        SheetErrorBanners(state = state, sessionStore = sessionStore)
-                        LinkStatusBanner(state = state, sessionStore = sessionStore, onOpenPairing = onOpenPairing, onOpenConnection = onOpenConnection)
-                        if (capabilityMissing) SessionBanner(text = SessionStrings.CREATE_CAPABILITY_MISSING, isError = true)
-                        createBlockedReason(state)?.let { blocked ->
-                            SessionBanner(
-                                text = blocked,
-                                isError = true,
-                                actionLabel = if (!state.isLive) stringResource(R.string.session_reconnect) else null,
-                                onAction = if (!state.isLive) ({ sessionStore.reconnect("create-sheet") }) else null,
-                            )
+                        when {
+                            linkNeedsAttention(state) -> LinkStatusBanner(state, sessionStore, onOpenPairing, onOpenConnection)
+                            !state.isLive -> BusyInline(linkLabel(state))
+                            !state.canCreateSession -> SessionBanner(text = stringResource(R.string.create_v2_not_supported), isError = true)
                         }
                         state.workspaceFailure?.let { failure ->
                             if (state.workspaces == null && failure != SessionStrings.WORKSPACE_EMPTY) {
@@ -335,13 +332,15 @@ internal fun NewSessionSheet(
                                 presetList.forEach { preset ->
                                     FilterPill(
                                         selected = preset.id == activePresetId,
-                                        onClick = { presetId = preset.id },
+                                        onClick = { presetId = preset.id; presetSeeded = true },
                                         enabled = preset.isUsable && !creating,
                                         label = { Text(preset.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     )
                                 }
                             }
-                        } else if (state.agentPresetFailure != null) {
+                        } else if (loadingPresets) {
+                            BusyInline(stringResource(R.string.orch_reading_presets))
+                        } else if (state.canCreateSession && state.agentPresetFailure != null) {
                             Text(stringResource(R.string.create_v2_preset_fallback_note), style = MaterialTheme.typography.labelSmall, color = colors.textFaint)
                         }
 
@@ -441,7 +440,7 @@ internal fun NewSessionSheet(
                                     detail = stringResource(R.string.create_v2_preset_default_option_detail),
                                     selected = presetId == null,
                                     enabled = !creating,
-                                    onClick = { presetId = null; pageName = CreateSheetPage.MAIN.name },
+                                    onClick = { presetId = null; presetSeeded = true; pageName = CreateSheetPage.MAIN.name },
                                 )
                             }
                             items(items = presets, key = { it.id }) { preset ->
@@ -450,10 +449,17 @@ internal fun NewSessionSheet(
                                     detail = if (preset.isUsable) preset.description else (preset.broken ?: stringResource(R.string.session_preset_unavailable_on_host)),
                                     selected = presetId == preset.id,
                                     enabled = preset.isUsable && !creating,
-                                    onClick = { presetId = preset.id; pageName = CreateSheetPage.MAIN.name },
+                                    onClick = { presetId = preset.id; presetSeeded = true; pageName = CreateSheetPage.MAIN.name },
                                 )
                             }
-                            if (presets.isEmpty() && state.agentPresetFailure != null) {
+                            if (!state.isLiveAndPaired) {
+                                item(key = "preset-link") {
+                                    if (linkNeedsAttention(state)) LinkStatusBanner(state, sessionStore, onOpenPairing, onOpenConnection)
+                                    else BusyInline(linkLabel(state))
+                                }
+                            } else if (loadingPresets) {
+                                item(key = "preset-loading") { BusyInline(stringResource(R.string.orch_reading_presets)) }
+                            } else if (presets.isEmpty() && state.agentPresetFailure != null) {
                                 item(key = "preset-failure") {
                                     SessionBanner(text = stringResource(R.string.create_v2_preset_fallback_note), isError = false)
                                 }
@@ -491,12 +497,12 @@ internal fun NewSessionSheet(
                                         onOpenSession(outcome.id)
                                     }
                                     is SessionCreateOutcome.NotCreated -> {
-                                        report = outcome.text + (sessionStore.createUnavailableDiagnostic?.let { "\n$it" } ?: "")
+                                        report = if (outcome.resultUnknown) context.getString(R.string.create_v2_result_unknown) else outcome.text
                                     }
                                 }
                             }
                         },
-                        enabled = !creating && !capabilityMissing,
+                        enabled = !creating && state.canCreateSession && (!loadingPresets || presetSeeded),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         if (creating) {
@@ -632,9 +638,12 @@ internal fun PermissionSheet(
             Text(stringResource(R.string.session_permission_mode_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             SheetErrorBanners(state, sessionStore, localError) { localError = null }
             val support = state.permissionSupport
-            if (support is ComposerSupport.Unsupported) {
+            if (!state.isLiveAndPaired) {
+                Text(linkLabel(state))
+            } else if (support is ComposerSupport.Unsupported || support == ComposerSupport.Retryable) {
                 SessionBanner(
-                    text = stringResource(R.string.session_permission_unsupported, support.reason),
+                    text = if (support is ComposerSupport.Unsupported) stringResource(R.string.session_permission_unsupported, support.reason)
+                        else stringResource(R.string.session_catalog_retry),
                     isError = true,
                     actionLabel = stringResource(R.string.session_try_again),
                     onAction = { scope.launch { sessionStore.loadPermissions() } },
@@ -676,7 +685,7 @@ internal fun PermissionSheet(
                 }
                 permissions.current.sandbox?.let { KnobRow(stringResource(R.string.session_knob_sandbox), it) }
                 permissions.current.approval?.let { KnobRow(stringResource(R.string.session_knob_approval), it) }
-            } else if (support !is ComposerSupport.Unsupported) {
+            } else if (state.isLiveAndPaired && support == ComposerSupport.Unknown) {
                 BusyInline(stringResource(R.string.session_reading_permission_presets))
             }
             Text(
@@ -728,9 +737,12 @@ internal fun ModelSheet(
                     Text(stringResource(R.string.session_model_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     SheetErrorBanners(state, sessionStore, localError) { localError = null }
                     val support = state.modelSupport
-                    if (support is ComposerSupport.Unsupported) {
+                    if (!state.isLiveAndPaired) {
+                        Text(linkLabel(state))
+                    } else if (support is ComposerSupport.Unsupported || support == ComposerSupport.Retryable) {
                         SessionBanner(
-                            text = stringResource(R.string.session_model_catalog_unavailable, support.reason),
+                            text = if (support is ComposerSupport.Unsupported) stringResource(R.string.session_model_catalog_unavailable, support.reason)
+                                else stringResource(R.string.session_catalog_retry),
                             isError = true,
                             actionLabel = stringResource(R.string.session_try_again),
                             onAction = { scope.launch { sessionStore.loadModels() } },
@@ -846,7 +858,7 @@ internal fun ModelSheet(
                         }
                     }
                 }
-            } else if (catalog == null && state.modelSupport !is ComposerSupport.Unsupported) {
+            } else if (catalog == null && state.isLiveAndPaired && state.modelSupport == ComposerSupport.Unknown) {
                 item(key = "loading-models") { BusyInline(stringResource(R.string.session_reading_model_catalog)) }
             }
             item(key = "model-foot") {
@@ -928,7 +940,8 @@ internal fun JobsSheet(
                 }
             }
             val availability = state.jobs.availability
-            if (availability is JobsAvailability.Unavailable) {
+            if (!state.isLiveAndPaired) item(key = "jobs-link") { Text(linkLabel(state)) }
+            if (state.isLiveAndPaired && availability is JobsAvailability.Unavailable) {
                 item(key = "jobs-unsupported") {
                     EmptyState(
                         title = stringResource(R.string.session_jobs_unsupported_title),
@@ -938,7 +951,7 @@ internal fun JobsSheet(
                 }
             } else {
                 if (state.jobs.loading) item(key = "jobs-loading") { BusyInline(stringResource(R.string.session_loading_background_jobs)) }
-                if (!state.jobs.loading && state.jobs.jobs.isEmpty() && state.jobs.errorMessage == null) {
+                if (state.isLiveAndPaired && !state.jobs.loading && state.jobs.jobs.isEmpty() && state.jobs.errorMessage == null) {
                     item(key = "jobs-empty") {
                         EmptyState(
                             title = if (scopeMode == JobScope.SESSION) stringResource(R.string.session_jobs_empty_session_title) else stringResource(R.string.session_jobs_empty_unowned_title),

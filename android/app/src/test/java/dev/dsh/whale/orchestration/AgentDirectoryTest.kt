@@ -138,6 +138,30 @@ class AgentDirectoryTest {
         assertEquals(OrchestrationText.AGENTS_PRESET_REGISTRY_EMPTY, sEmpty.state.value.errorMessage)
     }
 
+    @Test fun openingWhileConnectingDoesNotReportMissingAgentsOrJoinAnObsoleteRead() = runTest {
+        val fake = FakeAgentDirectoryTransport()
+        val oldRead = CompletableDeferred<JsonObject>()
+        fake.listSteps.add { oldRead.await() }
+        fake.listSteps.add { j("""{"presets":[{"id":"current"}]}""") }
+        val link = MutableStateFlow<LinkState>(LinkState.Connecting)
+        val store = AgentDirectoryStore(fake, capabilities = { if (link.value is LinkState.Live) agentsCap() else emptySet() })
+        store.start(backgroundScope, link)
+        runCurrent()
+        assertFalse(store.loadPresets())
+        assertNull(store.state.value.errorMessage)
+        assertTrue(store.state.value.waitingForHost)
+        link.value = LinkState.Live(true)
+        runCurrent()
+        assertTrue(store.state.value.loading)
+        link.value = LinkState.Retrying(1, 100, "drop")
+        runCurrent()
+        link.value = LinkState.Live(true)
+        runCurrent()
+        assertEquals("current", store.state.value.presets.single().id)
+        assertFalse(store.state.value.waitingForHost)
+        store.stop()
+    }
+
     @Test fun eachFreshLiveConnectionReloadsThePresetRoster() = runTest {
         val fake = FakeAgentDirectoryTransport()
         fake.listSteps.add { j("""{"presets":[{"id":"first"}]}""") }

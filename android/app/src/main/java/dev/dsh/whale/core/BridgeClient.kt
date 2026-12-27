@@ -103,7 +103,7 @@ class BridgeClient(
     private val requestTimeoutMillis: Long = 15_000,
     private val candidateProvider: (() -> List<RouteCandidate>)? = null,
     private val pinnedOriginProvider: (() -> String?)? = null,
-    private val dialAttemptTimeoutMillis: Long = 5_000,
+    private val dialAttemptTimeoutMillis: Long = RACE_ATTEMPT_TIMEOUT_MS,
     private val probeTimeoutMillis: Long = 4_000,
     private val upgradeInitialDelayMillis: Long = 1_000,
     private val upgradeRetryDelayMillis: Long = 10_000,
@@ -133,8 +133,8 @@ class BridgeClient(
     private val relayFallbackAfterMillis: Long? = null,
     private val livenessTickMillis: Long = 2_000,
     private val livenessProbeMillis: Long = 8_000,
-    private val livenessDropMillis: Long = 20_000,
-    private val foregroundProbeDeadlineMillis: Long = 3_000,
+    private val livenessDropMillis: Long = 30_000,
+    private val foregroundProbeDeadlineMillis: Long = 6_000,
     private val foregroundReconnectAwayMillis: Long = 10_000,
 ) {
     private inner class SocketConnection(
@@ -327,12 +327,15 @@ class BridgeClient(
             log.write("LINK", "app became visible after ${awayMillis}ms away; connection is not live")
             return
         }
-        if (awayMillis >= foregroundReconnectAwayMillis) {
-            log.write("LINK", "app became visible after ${awayMillis}ms away; forcing a fresh socket")
+        val connection = active ?: return
+        // The watchdog may have continued exchanging frames while backgrounded. A recent frame
+        // is stronger evidence than the time spent away, including on a newly reconnected socket.
+        val idleMillis = (System.nanoTime() - connection.lastReceivedAt.get()).coerceAtLeast(0L) / 1_000_000L
+        if (awayMillis >= foregroundReconnectAwayMillis && idleMillis >= foregroundReconnectAwayMillis) {
+            log.write("LINK", "app became visible after ${awayMillis}ms away; replacing socket idle for ${idleMillis}ms")
             reconnectNow("foreground")
             return
         }
-        val connection = active ?: return
         log.write("LINK", "app became visible after ${awayMillis}ms away; probing the existing socket")
         scope.launch { probeForeground(connection) }
     }
@@ -555,10 +558,27 @@ class BridgeClient(
         try {
             while (running.get()) {
                 currentCoroutineContext().ensureActive()
+                val routes = selectCandidates()
+                if (routes.orderedEligible.isEmpty()) {
+                    // The per-address cooldown can outlast the connection retry timer. Waiting for
+                    // a route is not another failed dial, and must not consume the retry budget.
+                    val nextDial = routes.skipped.asSequence().filter { it.reason == SkipReason.BACKOFF_ACTIVE }
+                        .mapNotNull { routeBook.healthOf(it.candidateId)?.backoffUntilMs }.minOrNull()
+                    if (nextDial != null) {
+                        val wait = nextDial - System.currentTimeMillis()
+                        if (wait > 0) {
+                            val reason = (_link.value as? LinkState.Retrying)?.reason ?: "waiting for route cooldown"
+                            _link.value = LinkState.Retrying(failures.coerceAtLeast(1), wait, reason)
+                            withTimeoutOrNull(wait) { reconnectRequests.receive() }
+                            skipBackoff.set(false)
+                        }
+                        continue
+                    }
+                }
                 _link.value = LinkState.Connecting
                 _hostCapabilities.value = emptySet()
                 _hello.value = null
-                val dial = dialBestCandidate()
+                val dial = dialBestCandidate(routes.orderedEligible)
                 if (dial is DialResult.NetworkChanged) {
                     failures = 0
                     skipBackoff.set(false)
@@ -596,11 +616,14 @@ class BridgeClient(
                     continue
                 }
                 skipBackoff.set(false)
+                val connectedAt = monotonicMs()
                 when (val end = serveSession(dial.outcome)) {
                     is SessionEnd.Stopped -> break
                     is SessionEnd.Closed -> {
                         cleanup(end.connection)
                         if (!running.get()) break
+                        // Keep backoff across flapping handshakes, not across unrelated healthy sessions.
+                        if (monotonicMs() - connectedAt >= livenessDropMillis) failures = 0
                         val reason = end.error?.message ?: "the connection ended"
                         log.write("WARN", "connection ended: $reason")
                         if (skipBackoff.getAndSet(false)) {
@@ -718,7 +741,8 @@ class BridgeClient(
                                 hasRequiredP2pCapability(target.candidate, outcome.capabilities) &&
                                 probeSecureActiveOk(target.candidate, target, outcome.capabilities) &&
                                 !isExpired(target.candidate, now) && target.open && !target.closed.isCompleted &&
-                                outcome.paired && pending.values.none { it.isWrite }
+                                // Closing the old socket would also abort a slow snapshot or catalog read.
+                                outcome.paired && pending.values.none { it.isWrite || it.connection === current }
                             ) {
                                 current.writerActive = false
                                 target.writerActive = true
@@ -843,7 +867,7 @@ class BridgeClient(
             val nowMs = System.currentTimeMillis()
             val netGen = currentNetworkGeneration()
             if (nowMs >= cooldownUntilMs) {
-                val targets = orderedCandidates().filter { it.tier < activeTier }.take(MAX_RACE_CANDIDATES)
+                val targets = selectCandidates().orderedEligible.filter { it.tier < activeTier }.take(MAX_RACE_CANDIDATES)
                 if (targets.isNotEmpty()) {
                     val raceResult = routeRacer.race(
                         candidates = targets,
@@ -894,8 +918,7 @@ class BridgeClient(
         }
     }
 
-    private suspend fun dialBestCandidate(): DialResult {
-        val ordered = orderedCandidates()
+    private suspend fun dialBestCandidate(ordered: List<RouteCandidate>): DialResult {
         if (ordered.isEmpty()) return DialResult.Unavailable("no eligible route candidates")
         var lastReason = "no route candidates"
         var aeadPolicyFailure = false
@@ -1018,7 +1041,7 @@ class BridgeClient(
         }
     }
 
-    private fun orderedCandidates(): List<RouteCandidate> {
+    private fun selectCandidates(): SelectionResult {
         val nowMs = System.currentTimeMillis()
         val netGen = currentNetworkGeneration()
         val contextKey = currentNetworkContextKey()
@@ -1074,7 +1097,7 @@ class BridgeClient(
             allowLoopback = allowLoopbackCandidates,
             credentialFailedIds = credentialFailedIds.toSet(),
             backoffUntilMs = routeBook.backoffUntilMap(nowMs),
-        ).orderedEligible
+        )
     }
 
     private suspend fun performHandshake(candidate: RouteCandidate, timeoutMillis: Long): HandshakeOutcome {
@@ -1754,17 +1777,21 @@ class BridgeClient(
     private fun startWatchdog(connection: SocketConnection) {
         connection.watchdog?.cancel()
         connection.watchdog = scope.launch {
+            var lastProbe = connection.lastReceivedAt.get()
             while (active === connection && !connection.closed.isCompleted) {
                 delay(livenessTickMillis)
                 // Keep probing while the process is running in the background; a frozen process
                 // cannot send, and the foreground path handles that stale socket on return.
-                val idleMillis = (System.nanoTime() - connection.lastReceivedAt.get()).coerceAtLeast(0L) / 1_000_000L
+                val now = System.nanoTime()
+                val idleMillis = (now - connection.lastReceivedAt.get()).coerceAtLeast(0L) / 1_000_000L
                 if (idleMillis > livenessDropMillis) {
                     connection.socket.close(1001, "liveness timeout")
                     terminate(connection, PathCandidateException("liveness timeout"))
                     break
                 }
-                if (idleMillis > livenessProbeMillis && !sendHeartbeatEnvelope(connection, Envelope.ping(System.currentTimeMillis().toDouble()))) {
+                if (idleMillis <= livenessProbeMillis || (now - lastProbe) / 1_000_000L < livenessProbeMillis) continue
+                lastProbe = now
+                if (!sendHeartbeatEnvelope(connection, Envelope.ping(System.currentTimeMillis().toDouble()))) {
                     terminate(connection, PathCandidateException("heartbeat send failed"))
                     break
                 }
@@ -1991,6 +2018,7 @@ class BridgeClient(
         localNetworkGeneration.value = newGeneration
         routeBook.onNetworkGenerationChanged(newGeneration, active?.candidate?.candidateId)
         log.write("LINK", "network generation advanced $previous -> $newGeneration")
+        if (_link.value is LinkState.Retrying) reconnectRequests.trySend(Unit)
         signalCandidatePoolChanged()
     }
 

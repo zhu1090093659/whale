@@ -22,4 +22,6 @@
     <string name="create_v2_attachment_note_cwd">The new session runs in directory %1$s.</string>
     <string name="create_v2_refresh_workspaces">Refresh workspaces</string>
     <string name="create_v2_refresh_presets">Refresh presets</string>
+    <string name="create_v2_not_supported">This host does not support creating sessions.</string>
+    <string name="create_v2_result_unknown">Creation could not be confirmed. Check the session list before trying again to avoid a duplicate.</string>
 </resources>

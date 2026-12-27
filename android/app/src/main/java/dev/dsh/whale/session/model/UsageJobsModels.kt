@@ -162,6 +162,8 @@ object JobsReducer {
         val key = JobsBox.key(scope, targetSession)
         return state.copy(
             scope = scope, sessionId = targetSession, wanted = key,
+            jobs = if (key == state.wanted) state.jobs else emptyList(),
+            errorMessage = null,
             requested = state.requested + key, loading = true,
         )
     }

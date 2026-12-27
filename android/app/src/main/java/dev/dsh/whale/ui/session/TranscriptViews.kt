@@ -172,12 +172,17 @@ fun TranscriptTimeline(
     // Built from the shown rows: a hidden first member would take the group's header down with it.
     val toolGroups = remember(shownItems) { toolRunGroups(shownItems) }
     val toolGroupByMember = remember(toolGroups) { toolGroups.flatMap { group -> group.members.map { it.key to group } }.toMap() }
-    val manualToolGroups = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
-    val runningToolGroups = remember(sessionId) { mutableStateOf(emptySet<String>()) }
-    val runningGroupKeys = toolGroups.filter { it.running }.mapTo(LinkedHashSet()) { it.key }
-    LaunchedEffect(runningGroupKeys) {
-        for (key in runningToolGroups.value - runningGroupKeys) manualToolGroups.remove(key)
-        runningToolGroups.value = runningGroupKeys
+    val phase = remember(shownItems) { currentToolPhase(shownItems, toolGroupByMember) }
+    val phaseKeys = remember(phase) { phase.mapTo(mutableSetOf()) { it.expansionKey } }
+    val turnActive = state.turnRunning || state.sessions.any { it.id == sessionId && it.agentRunning }
+    val autoOpen = if (turnActive) phaseKeys else phase.filter { it.running }.mapTo(mutableSetOf()) { it.expansionKey }
+    val expandedGroups = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
+    var previousPhase by remember(sessionId) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(sessionId, phaseKeys, autoOpen) {
+        // Latch the first automatic opening, but never override a tap between two calls.
+        for (key in previousPhase - phaseKeys) expandedGroups.remove(key)
+        for (key in autoOpen) if (key !in expandedGroups) expandedGroups[key] = true
+        previousPhase = phaseKeys
     }
     // A tap on the text is invisible to a screen reader, so every message keeps its actions while one is exploring.
     val context = LocalContext.current
@@ -312,14 +317,14 @@ fun TranscriptTimeline(
                     items(items = timelineItems, key = { it.key }, contentType = { it::class }) { entry ->
                         if (entry.key in hiddenKeys) return@items
                         val group = toolGroupByMember[entry.key]
-                        val groupExpanded = group?.let { manualToolGroups[it.key] ?: it.running } ?: true
+                        val groupExpanded = group?.let { expandedGroups[it.expansionKey] ?: (it.expansionKey in autoOpen) } ?: true
                         if (group != null && entry.key != group.key && !groupExpanded) return@items
                         // An open group is one card: its header is the top edge, so no member opens a card of its own.
                         val edge = edges[entry.key]?.let { if (group == null || !it.opens) it else if (it.closes) RunEdge.LAST else RunEdge.MIDDLE }
                         Column {
                         if (group != null && entry.key == group.key) {
                             Spacer(Modifier.height(14.dp))
-                            ToolGroupHeader(group = group, expanded = groupExpanded, onToggle = { manualToolGroups[group.key] = !groupExpanded })
+                            ToolGroupHeader(group = group, expanded = groupExpanded, onToggle = { expandedGroups[group.expansionKey] = !groupExpanded })
                         }
                         if (group == null || groupExpanded) Box(modifier = Modifier.padding(top = if (edge != null && !edge.opens) 0.dp else 14.dp)) { when (entry) {
                             is TimelineItem.Row -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

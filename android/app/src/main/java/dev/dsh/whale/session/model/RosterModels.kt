@@ -910,7 +910,7 @@ sealed interface SessionCreateOutcome {
     val report: String? get() = (this as? NotCreated)?.text
 
     data class Created(val id: String) : SessionCreateOutcome
-    data class NotCreated(val text: String) : SessionCreateOutcome
+    data class NotCreated(val text: String, val resultUnknown: Boolean = false) : SessionCreateOutcome
 }
 
 sealed interface SessionAdminOutcome {

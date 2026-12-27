@@ -98,7 +98,8 @@ internal class TranscriptController(
         get() {
             val held = heldBaseline ?: return null
             val marker = held.marker ?: return null
-            return if (readState().transcript.any { it.id == marker }) held else null
+            // Older caches could anchor on an uncommitted live row. Repair those with a whole snapshot.
+            return held.takeIf { readState().transcript.any { it.id == marker && it.seq != null } }
         }
 
     fun cancelBackgroundJobs() {
@@ -563,6 +564,8 @@ internal class TranscriptController(
                     }
                 }
             }
+            val beforeFetch = readState().transcript
+            val beforeTail = if (sinceSeq != null) beforeFetch.drop(beforeFetch.indexOfFirst { it.id == preMarker } + 1) else emptyList()
             var payload = fetchBaselineWithRetry(sessionId, sinceSeq, reason)
             if (sinceSeq != null && SessionHistory.incrementCannotContinue(sinceSeq, payload)) {
                 log.write("SYNC", "snapshot(" + reason + ") since " + sinceSeq + " cannot continue; re-reading whole window")
@@ -605,26 +608,12 @@ internal class TranscriptController(
                         val markerIdx = if (marker != null) latest.transcript.indexOfFirst { it.id == marker } else -1
                         if (marker != null && markerIdx >= 0 && heldBaseline != null && heldBaseline?.seq == targetSince) {
                             val durable = latest.transcript.subList(0, markerIdx + 1).toList()
-                            val mergedBase = SnapshotMerge.merged(durable, rendered)
-                            val existingKeys = HashSet<Any?>()
-                            val existingCallIds = HashSet<String>()
-                            for (row in mergedBase) {
-                                existingKeys.add(listOf(row.kind, row.callId, row.seq, row.text))
-                                if (row.callId.isNotEmpty()) existingCallIds.add(row.callId)
-                            }
-                            val liveExtra = ArrayList<TranscriptItem>()
-                            for (row in latest.transcript.subList(markerIdx + 1, latest.transcript.size)) {
-                                if (row.delivery != null) continue
-                                val key = listOf(row.kind, row.callId, row.seq, row.text)
-                                if (key in existingKeys) continue
-                                if (row.callId.isNotEmpty() && row.callId in existingCallIds) continue
-                                existingKeys.add(key)
-                                if (row.callId.isNotEmpty()) existingCallIds.add(row.callId)
-                                liveExtra.add(row)
-                            }
+                            val live = latest.transcript.subList(markerIdx + 1, latest.transcript.size)
+                            val mergedBase = SnapshotMerge.merged(durable, rendered, live)
+                            val liveExtra = SnapshotMerge.liveTail(beforeTail, live, rendered)
                             val mergedAll = mergedBase + liveExtra
                             val withOutbox = appendOutboxRows(mergedAll, latest.outbox, sessionId)
-                            heldBaseline = HeldBaseline(rendered.lastSeq, mergedAll.lastOrNull()?.id)
+                            heldBaseline = HeldBaseline(rendered.lastSeq, mergedBase.lastOrNull()?.id)
                             updateState { cur ->
                                 cur.copy(
                                     transcript = withOutbox,
@@ -632,8 +621,6 @@ internal class TranscriptController(
                                     threads = cur.threads.merge(rendered.threads.threads),
                                     lastAlignedSeq = rendered.lastSeq,
                                     lastSnapshotAt = nowMillis(),
-                                    turnRunning = false,
-                                    busy = false,
                                     errorMessage = null,
                                     snapshotErrorCode = null,
                                     historyStatus = HistoryStatus.READY,
@@ -644,7 +631,10 @@ internal class TranscriptController(
                                     canLoadOlderHistory = pager.hasMore && !pager.unsupported,
                                 )
                             }
+                            // Reconciliation is not a turn-end. Do not make the next steer start a new turn.
+                            val insideTurn = turnCursor.insideTurn
                             rebaseTurnLocked()
+                            turnCursor.insideTurn = insideTurn
                             persistCacheLocked(sessionId, rendered.lastSeq, heldBaseline?.marker)
                             landed = true
                             applied = true
