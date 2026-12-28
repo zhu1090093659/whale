@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,9 +57,7 @@ import dev.dsh.whale.ui.components.MarkdownText
 import dev.dsh.whale.ui.components.MetaTag
 import dev.dsh.whale.ui.components.PrimaryButton
 import dev.dsh.whale.ui.components.QuietButton
-import dev.dsh.whale.ui.components.RowDivider
 import dev.dsh.whale.ui.components.SecondaryButton
-import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.StatusPill
 import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.components.WhaleSheet
@@ -234,75 +231,95 @@ internal fun SessionQueueStrip(
     onRemove: (String) -> Unit,
     onResume: () -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<QueueItem?>(null) }
-    SectionCard(modifier = Modifier.fillMaxWidth().testTag("session-queue-strip")) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.weight(1f).clickable { expanded = !expanded }.padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    // Nothing queued, nothing loading, nothing wrong: the chat stays the chat.
+    if (items.isEmpty() && !loading && error == null) return
+    val colors = WhaleTheme.colors
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var draft by remember { mutableStateOf("") }
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("session-queue-strip"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(WhaleIcons.Queued, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.textMuted)
+            Text(stringResource(R.string.ops_host_queue), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+            if (items.isNotEmpty()) MetaTag(items.size.toString())
+            if (loading) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.weight(1f))
+            if (queueEditable && items.isNotEmpty()) {
+                QuietButton(onClick = onResume) { Text(stringResource(R.string.ops_resume)) }
+            }
+            IconAction(
+                icon = WhaleIcons.Refresh,
+                contentDescription = stringResource(R.string.session_retry),
+                onClick = onRefresh,
+                size = 32.dp,
+                iconSize = 16.dp,
+                tint = colors.textMuted,
+            )
+        }
+        error?.let {
+            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2, modifier = Modifier.padding(horizontal = 4.dp))
+        }
+        // Each queued prompt reads as one more message in this chat, with its own pencil.
+        items.take(20).forEach { item ->
+            val isEditing = editingId == item.itemId
+            Column(modifier = Modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End) {
+                Surface(
+                    modifier = Modifier.testTag("queue-item-" + item.itemId),
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp),
+                    color = if (colors.isDark) colors.pressed else colors.accentSoft,
+                    contentColor = colors.text,
                 ) {
-                    Icon(WhaleIcons.Queued, contentDescription = null, modifier = Modifier.size(18.dp), tint = WhaleTheme.colors.textMuted)
-                    Text(stringResource(R.string.ops_host_queue), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    if (items.isNotEmpty()) MetaTag(items.size.toString())
-                    if (loading) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                    FoldChevron(open = expanded, contentDescription = null)
+                    Box(modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)) {
+                        if (isEditing) {
+                            WhaleTextField(
+                                value = draft,
+                                onValueChange = { draft = it },
+                                singleLine = false,
+                                minLines = 2,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            Text(item.text, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                 }
-                if (queueEditable) {
-                    QuietButton(onClick = onResume) { Text(stringResource(R.string.ops_resume)) }
-                }
-                IconAction(
-                    icon = WhaleIcons.Refresh,
-                    contentDescription = stringResource(R.string.session_retry),
-                    onClick = onRefresh,
-                    size = 32.dp,
-                    iconSize = 16.dp,
-                    tint = WhaleTheme.colors.textMuted,
-                )
-            }
-            error?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
-            }
-            if (expanded) {
-                Spacer(Modifier.height(6.dp))
-                RowDivider(startIndent = 0.dp)
-                items.take(20).forEachIndexed { index, item ->
-                    if (index > 0) RowDivider(startIndent = 0.dp)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(item.text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        if (queueEditable) {
-                            QuietButton(onClick = { editing = item }) { Text(stringResource(R.string.ops_edit)) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    RowMetaText(stringResource(R.string.session_queued_after_turn))
+                    if (queueEditable) {
+                        if (isEditing) {
+                            QuietButton(onClick = { editingId = null }) { Text(stringResource(R.string.ops_cancel)) }
+                            QuietButton(
+                                onClick = { onEdit(item.itemId, draft); editingId = null },
+                                enabled = draft.trim().isNotEmpty(),
+                            ) { Text(stringResource(R.string.ops_save)) }
+                        } else {
+                            IconAction(
+                                icon = WhaleIcons.Edit,
+                                contentDescription = stringResource(R.string.ops_edit_queued_message),
+                                onClick = { draft = item.text; editingId = item.itemId },
+                                size = 32.dp,
+                                iconSize = 16.dp,
+                                tint = colors.textFaint,
+                            )
                             IconAction(
                                 icon = WhaleIcons.Delete,
                                 contentDescription = stringResource(R.string.ops_remove_from_queue),
                                 onClick = { onRemove(item.itemId) },
-                                size = 30.dp,
+                                size = 32.dp,
                                 iconSize = 16.dp,
-                                tint = WhaleTheme.colors.textMuted,
+                                tint = colors.textFaint,
                             )
                         }
                     }
                 }
             }
         }
-    }
-    editing?.let { item ->
-        var text by remember(item.itemId) { mutableStateOf(item.text) }
-        AlertDialog(
-            onDismissRequest = { editing = null },
-            title = { Text(stringResource(R.string.ops_edit_queued_message)) },
-            text = { WhaleTextField(value = text, onValueChange = { text = it }, singleLine = false, minLines = 2, modifier = Modifier.fillMaxWidth()) },
-            confirmButton = {
-                QuietButton(onClick = { onEdit(item.itemId, text); editing = null }, enabled = text.trim().isNotEmpty()) { Text(stringResource(R.string.ops_save)) }
-            },
-            dismissButton = { QuietButton(onClick = { editing = null }) { Text(stringResource(R.string.ops_cancel)) } },
-        )
     }
 }
 

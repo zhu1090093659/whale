@@ -349,4 +349,13 @@
     <string name="ops_pending">等待中</string>
     <string name="ops_multi_host_footer">汇总已配对宿主的审批/提问；按宿主管理推送注册与偏好。</string>
     <string name="ops_session_ops_footer">任务输出/停止、只读文件、交互式终端与定时任务也可在会话菜单中打开。</string>
+    <string name="ops_choose_a_workspace">选择一个工作区</string>
+    <string name="ops_workspace_sessions_count">%1$d 个会话</string>
+    <string name="ops_no_recorded_workspace">未记录工作区</string>
+    <string name="ops_change_workspace">切换工作区</string>
+    <string name="ops_back_to_workspaces">‹ 工作区</string>
+    <string name="ops_sessions_in_this_workspace">该工作区的会话</string>
+    <string name="ops_pick_a_workspace_to_browse">先选择一个工作区，再浏览它的只读文件。</string>
+    <string name="ops_pick_a_workspace_to_see_its_jobs">先选择一个工作区，再查看它名下的任务。</string>
+    <string name="ops_pick_a_workspace_for_terminals">先选择一个工作区，再查看它的终端。</string>
 </resources>

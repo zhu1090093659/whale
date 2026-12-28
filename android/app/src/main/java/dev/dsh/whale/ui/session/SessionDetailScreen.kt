@@ -474,7 +474,7 @@ internal fun SessionDetailPane(
                 }
             }
 
-            if (state.queueSupported && (state.queueItems.isNotEmpty() || state.queueLoading || state.queueError != null || state.turnRunning)) {
+            if (state.queueSupported) {
                 SessionQueueStrip(
                     items = state.queueItems,
                     queueEditable = state.queueEditable,
