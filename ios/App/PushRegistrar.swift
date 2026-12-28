@@ -437,7 +437,7 @@ final class PushRegistrar: NSObject, UIApplicationDelegate {
         transport: transport, preferences: NotificationPreferencesStore.shared.read(),
         host: host, hostID: activeID)
       if hostPushStatuses[activeID] == nil {
-        let state: HostPushRegistrationStatus.State = (store?()?.link.isLive ?? false) ? .pending : .offline
+        let state: HostPushRegistrationStatus.State = (store?().link.isLive ?? false) ? .pending : .offline
         hostPushStatuses[activeID] = HostPushRegistrationStatus(
           hostID: activeID, state: state,
           preferencesSynced: hostPushStatuses[activeID]?.preferencesSynced ?? false)
@@ -449,7 +449,7 @@ final class PushRegistrar: NSObject, UIApplicationDelegate {
     let known = Set(hosts.map(\.id))
     for id in hostPushStatuses.keys where !known.contains(id) { hostPushStatuses.removeValue(forKey: id) }
     if var activeStatus = activeID.flatMap({ hostPushStatuses[$0] }) {
-      let live = store?()?.link.isLive ?? false
+      let live = store?().link.isLive ?? false
       if !live, activeStatus.state != .registered { activeStatus.state = .offline }
       if let id = activeID { hostPushStatuses[id] = activeStatus }
     }
