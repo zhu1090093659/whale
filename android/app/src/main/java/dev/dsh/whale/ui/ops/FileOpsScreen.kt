@@ -101,9 +101,9 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
             OpsErrorBanner(state.errorMessage, onDismiss = { store.clearError() })
             if (state.availability.isUnavailable) {
                 val code = (state.availability as? OpsAvailability.Unavailable)?.code ?: "files.read.v1"
-                OpsUnavailableCard("Workspace files", code)
+                OpsUnavailableCard(stringResource(R.string.ops_workspace_files), code)
             } else {
-                Text("Enter the absolute workspace directory path on the host for session $fixedSessionId.", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                Text(stringResource(R.string.ops_enter_abs_path_for_session, fixedSessionId), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
                 OutlinedTextField(value = pathInput, onValueChange = { pathInput = it }, label = { Text(stringResource(R.string.ops_absolute_path)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 SecondaryButton(onClick = { scope.launch { store.openScope(fixedSessionId, pathInput.trim()) } }, enabled = WorkspacePath.isAbsolute(pathInput)) { Text(stringResource(R.string.ops_open_directory)) }
             }
@@ -151,19 +151,19 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuietButton(onClick = { store.closePreview() }) { Text(stringResource(R.string.ops_files)) }
                 Text(preview.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                MetaTag(if (preview.mode == FilePreviewMode.TEXT) "text" else "hex")
+                MetaTag(stringResource(if (preview.mode == FilePreviewMode.TEXT) R.string.ops_preview_mode_text else R.string.ops_preview_mode_hex))
             }
             Text(
                 when (preview.mode) {
-                    FilePreviewMode.TEXT -> "${preview.linesLoaded} line(s) loaded · offset ${preview.nextLineOffset}"
-                    FilePreviewMode.BINARY -> "${preview.binaryBytes.size} byte(s) read for preview"
-                } + (if (preview.eof || preview.binaryEof) " · EOF" else ""),
+                    FilePreviewMode.TEXT -> stringResource(R.string.ops_preview_status_text, preview.linesLoaded, preview.nextLineOffset)
+                    FilePreviewMode.BINARY -> stringResource(R.string.ops_preview_status_binary, preview.binaryBytes.size)
+                } + (if (preview.eof || preview.binaryEof) " · " + stringResource(R.string.ops_eof) else ""),
                 style = MaterialTheme.typography.labelSmall, color = colors.textFaint,
             )
             if (preview.versionChanged) {
                 OpsErrorBanner(
-                    "This file changed on the host while previewing. Reload to read the new version.",
-                    actionLabel = "Reload", onAction = { scope.launch { store.openPreview(preview.path, preview.name) } },
+                    stringResource(R.string.ops_file_changed_notice),
+                    actionLabel = stringResource(R.string.ops_reload_action), onAction = { scope.launch { store.openPreview(preview.path, preview.name) } },
                 )
             }
             if (preview.stalled) Text(stringResource(R.string.ops_preview_paging_stopped_host_skipped_line_offsets), color = colors.warning, style = MaterialTheme.typography.bodySmall)
@@ -178,10 +178,10 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
                 SelectionContainer {
                     Text(
                         text = when {
-                            preview.mode == FilePreviewMode.BINARY -> preview.hexText.ifEmpty { "(binary file; no bytes to display)" }
+                            preview.mode == FilePreviewMode.BINARY -> preview.hexText.ifEmpty { stringResource(R.string.ops_binary_no_bytes) }
                             preview.text.isNotEmpty() -> preview.text
-                            preview.loading -> "Reading file…"
-                            else -> "(empty file)"
+                            preview.loading -> stringResource(R.string.ops_reading_file)
+                            else -> stringResource(R.string.ops_empty_file)
                         },
                         fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = colors.text, softWrap = false,
                     )
@@ -191,7 +191,7 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
                 SecondaryButton(
                     onClick = { scope.launch { store.loadMorePreview() } },
                     enabled = !preview.loadingMore && !preview.versionChanged, modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (preview.loadingMore) "Loading…" else "Load more lines") }
+                ) { Text(stringResource(if (preview.loadingMore) R.string.ops_generic_loading else R.string.ops_load_more_lines)) }
             }
         }
         return
@@ -199,7 +199,7 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            IconAction(WhaleIcons.Back, "Parent directory", onClick = { scope.launch { store.goUp() } }, size = 32.dp, iconSize = 16.dp)
+            IconAction(WhaleIcons.Back, stringResource(R.string.ops_parent_directory), onClick = { scope.launch { store.goUp() } }, size = 32.dp, iconSize = 16.dp)
             state.breadcrumbs.forEach { (label, path) ->
                 FilterPill(selected = path == state.currentPath, onClick = { scope.launch { store.openBreadcrumb(path) } }, label = { Text(label) })
             }
@@ -237,19 +237,19 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
         }
         if (state.searchTruncated || state.searchIncomplete) {
             Text(
-                if (state.searchIncomplete) "Search scan was partial on the host; narrow the query or folder." else "More matches exist than shown; narrow the query.",
+                if (state.searchIncomplete) stringResource(R.string.ops_search_partial) else stringResource(R.string.ops_more_matches_exist),
                 style = MaterialTheme.typography.bodySmall, color = colors.warning,
             )
         }
 
         if (state.availability.isUnavailable) {
             val code = (state.availability as? OpsAvailability.Unavailable)?.code ?: "files.read.v1"
-            OpsUnavailableCard("Workspace files", code)
+            OpsUnavailableCard(stringResource(R.string.ops_workspace_files), code)
         } else if (state.directoryLoading || state.searchLoading) {
-            OpsLoadingRow(if (state.searchLoading) "Searching files…" else "Listing directory…")
+            OpsLoadingRow(stringResource(if (state.searchLoading) R.string.ops_searching_files else R.string.ops_listing_directory))
         } else if (state.searchActive) {
             if (state.searchMatches.isEmpty()) {
-                EmptyState(title = stringResource(R.string.ops_no_matches), detail = "No file or folder name matched “${state.searchQuery}” under this directory.")
+                EmptyState(title = stringResource(R.string.ops_no_matches), detail = stringResource(R.string.ops_no_match_detail, state.searchQuery))
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(state.searchMatches, key = { it.path }) { match ->
@@ -264,13 +264,13 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
                 }
             }
         } else if (state.entries.isEmpty()) {
-            EmptyState(title = stringResource(R.string.ops_empty_folder), detail = state.relativePath.ifEmpty { "This directory has no direct children, or only filtered entries." })
+            EmptyState(title = stringResource(R.string.ops_empty_folder), detail = state.relativePath.ifEmpty { stringResource(R.string.ops_empty_folder_detail) })
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 items(state.entries, key = { it.name }) { entry ->
                     ListRow(
                         title = entry.name,
-                        subtitle = if (entry.isDirectory) "directory" else formatOpsBytes(entry.size),
+                        subtitle = if (entry.isDirectory) stringResource(R.string.ops_directory) else formatOpsBytes(entry.size),
                         monoSubtitle = entry.isDirectory,
                         icon = if (entry.isDirectory) WhaleIcons.Folder else if (entry.isFile) WhaleIcons.ReadFile else WhaleIcons.Tool,
                         chevron = entry.isDirectory,

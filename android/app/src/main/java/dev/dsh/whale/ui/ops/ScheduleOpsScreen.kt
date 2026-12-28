@@ -106,14 +106,14 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
             }
             OpsErrorBanner(state.historyNotice, onDismiss = null)
             if (state.history.isEmpty() && !state.historyLoading) {
-                EmptyState(title = stringResource(R.string.ops_no_deliveries_yet), detail = state.historyNotice ?: "Recorded deliveries for this schedule appear here.")
+                EmptyState(title = stringResource(R.string.ops_no_deliveries_yet), detail = state.historyNotice ?: stringResource(R.string.ops_no_deliveries_detail))
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.history, key = { it.messageId }) { rec ->
                         SectionCard {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Delivered ${rec.deliveredAt}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text("Scheduled ${rec.scheduledAt} · to ${rec.targetSessionId}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = colors.textMuted)
+                                Text(stringResource(R.string.ops_delivered_at, rec.deliveredAt), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(stringResource(R.string.ops_scheduled_to, rec.scheduledAt, rec.targetSessionId), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = colors.textMuted)
                                 rec.prompt?.takeIf { it.isNotBlank() }?.let {
                                     Text(it.take(180), style = MaterialTheme.typography.bodySmall, color = colors.textMuted, maxLines = 4, overflow = TextOverflow.Ellipsis)
                                 }
@@ -123,7 +123,7 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
                     if (state.historyNextBefore != null) {
                         item(key = "load-earlier") {
                             SecondaryButton(onClick = { scope.launch { store.loadHistory(state.historyTaskId!!, reset = false) } }, enabled = !state.historyLoading, modifier = Modifier.fillMaxWidth()) {
-                                Text(if (state.historyLoading) "Loading…" else "Load earlier deliveries")
+                                Text(stringResource(if (state.historyLoading) R.string.ops_generic_loading else R.string.ops_load_earlier_deliveries))
                             }
                         }
                     }
@@ -137,7 +137,7 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
         Row(Modifier.fillMaxWidth().horizontalScrollRow(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ScheduleActiveFilter.entries.forEach { filter ->
                 FilterPill(selected = state.filter == filter, onClick = { scope.launch { store.load(filter) } }, label = {
-                    Text(when (filter) { ScheduleActiveFilter.ALL -> "All"; ScheduleActiveFilter.ACTIVE -> "Active"; ScheduleActiveFilter.INACTIVE -> "Inactive" })
+                    Text(when (filter) { ScheduleActiveFilter.ALL -> stringResource(R.string.ops_filter_all); ScheduleActiveFilter.ACTIVE -> stringResource(R.string.ops_filter_active); ScheduleActiveFilter.INACTIVE -> stringResource(R.string.ops_filter_inactive) })
                 })
             }
             Spacer(Modifier.weight(1f))
@@ -158,9 +158,9 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
                     Text(stringResource(R.string.ops_schedule_changed_on_another_device), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.warning)
                     val latest = conflict.latestTask
                     val conflictMsg = if (latest != null) {
-                        "Host now has “${latest.title}” updated at ${latest.updatedAt ?: "—"}. Your ${if (conflict.isDelete) "delete" else "edit"} is not applied."
+                        stringResource(R.string.ops_conflict_updated, latest.title, latest.updatedAt ?: "—", stringResource(if (conflict.isDelete) R.string.ops_conflict_delete else R.string.ops_conflict_edit))
                     } else {
-                        "Another device updated task ${conflict.taskId}. Your ${if (conflict.isDelete) "delete" else "edit"} is not applied."
+                        stringResource(R.string.ops_conflict_other_device, conflict.taskId, stringResource(if (conflict.isDelete) R.string.ops_conflict_delete else R.string.ops_conflict_edit))
                     }
                     Text(conflictMsg, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -180,11 +180,11 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
 
         if (state.availability.isUnavailable) {
             val code = (state.availability as? OpsAvailability.Unavailable)?.code ?: "schedule.v1"
-            OpsUnavailableCard("Schedules", code, onRetry = { scope.launch { store.load() } })
+            OpsUnavailableCard(stringResource(R.string.ops_schedules), code, onRetry = { scope.launch { store.load() } })
         } else if (state.loading) {
-            OpsLoadingRow("Loading schedules…")
+            OpsLoadingRow(stringResource(R.string.ops_loading_schedules))
         } else if (state.tasks.isEmpty()) {
-            EmptyState(title = stringResource(R.string.ops_no_scheduled_tasks), detail = "Schedules on this host are listed here. Use “+ New” to create one.")
+            EmptyState(title = stringResource(R.string.ops_no_scheduled_tasks), detail = stringResource(R.string.ops_no_scheduled_tasks_detail))
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(state.tasks, key = { it.id }) { task ->
@@ -198,18 +198,18 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
                                 StatusPill(task.status, if (task.isActive) colors.success else if (task.isPaused) colors.warning else colors.textMuted)
                             }
                             val targetLine = when (task.targetKind) {
-                                "session" -> "Target session: ${task.targetSessionId ?: "—"}"
-                                "new_once" -> "Target: one new session (reused)"
-                                "new" -> "Target: new session per run"
+                                "session" -> stringResource(R.string.ops_target_session_line, task.targetSessionId ?: "—")
+                                "new_once" -> stringResource(R.string.ops_target_new_once_line)
+                                "new" -> stringResource(R.string.ops_target_new_line)
                                 else -> null
                             }
                             if (targetLine != null || task.updatedAt != null) {
-                                Text(listOfNotNull(targetLine, task.updatedAt?.let { "updated $it" }).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = colors.textFaint, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(listOfNotNull(targetLine, task.updatedAt?.let { stringResource(R.string.ops_updated_at, it) }).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = colors.textFaint, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 QuietButton(onClick = { scope.launch { store.runNow(task) } }, enabled = !state.mutationInFlight) { Text(stringResource(R.string.ops_run)) }
                                 if (task.isActive || task.isPaused) {
-                                    QuietButton(onClick = { scope.launch { store.setPaused(task.isPaused, task) } }, enabled = !state.mutationInFlight) { Text(if (task.isPaused) "Resume" else "Pause") }
+                                    QuietButton(onClick = { scope.launch { store.setPaused(task.isPaused, task) } }, enabled = !state.mutationInFlight) { Text(stringResource(if (task.isPaused) R.string.ops_resume else R.string.ops_pause)) }
                                 }
                                 QuietButton(onClick = { editingTask = task; showEditor = true }, enabled = !state.mutationInFlight) { Text(stringResource(R.string.ops_edit)) }
                                 QuietButton(onClick = {
@@ -226,7 +226,7 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
                 if (state.hasMore) {
                     item(key = "schedule-more") {
                         SecondaryButton(onClick = { scope.launch { store.loadMore() } }, enabled = !state.loadingMore, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (state.loadingMore) "Loading…" else "Load more (${state.tasks.size}/${state.total})")
+                            Text(stringResource(if (state.loadingMore) R.string.ops_generic_loading else R.string.ops_load_more_count, state.tasks.size, state.total))
                         }
                     }
                 }
@@ -260,7 +260,7 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete “${target.title}”?") },
+            title = { Text(stringResource(R.string.ops_delete_schedule_q, target.title)) },
             text = { Text(stringResource(R.string.ops_deletes_this_schedule_on_the_host_with_compare_a)) },
             confirmButton = {
                 TextButton(onClick = {
@@ -338,9 +338,13 @@ private fun ScheduleEditorDialog(
         }
     }
 
+    val errSeconds = stringResource(R.string.ops_err_seconds_number)
+    val errTitle = stringResource(R.string.ops_err_title_length)
+    val errPrompt = stringResource(R.string.ops_err_prompt_blank)
+    val errTarget = stringResource(R.string.ops_err_target_session)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "New schedule" else "Edit schedule") },
+        title = { Text(stringResource(if (existing == null) R.string.ops_new_schedule else R.string.ops_edit_schedule)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(stringResource(R.string.ops_title_1_120)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -355,7 +359,7 @@ private fun ScheduleEditorDialog(
                 when (timingKind) {
                     "after", "every" -> OutlinedTextField(
                         value = secondsText, onValueChange = { secondsText = it },
-                        label = { Text(if (timingKind == "after") "Delay seconds (>0)" else "Interval seconds (>=60)") },
+                        label = { Text(stringResource(if (timingKind == "after") R.string.ops_delay_seconds else R.string.ops_interval_seconds)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth(),
                     )
                     "at" -> OutlinedTextField(value = atText, onValueChange = { atText = it }, label = { Text(stringResource(R.string.ops_rfc3339_instant_utc)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -384,7 +388,7 @@ private fun ScheduleEditorDialog(
 
                 Text(stringResource(R.string.ops_target), style = MaterialTheme.typography.labelLarge, color = WhaleTheme.colors.textMuted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("session" to "Existing session", "new_once" to "New once (reused)", "new" to "New each run").forEach { (k, label) ->
+                    listOf("session" to stringResource(R.string.ops_target_existing_session), "new_once" to stringResource(R.string.ops_target_new_once), "new" to stringResource(R.string.ops_target_new_each_run)).forEach { (k, label) ->
                         FilterPill(selected = targetKind == k, onClick = { targetKind = k }, label = { Text(label) })
                     }
                 }
@@ -397,14 +401,14 @@ private fun ScheduleEditorDialog(
         confirmButton = {
             TextButton(onClick = {
                 val timing = buildTiming()
-                if (timing == null) { localError = "Seconds must be a number."; return@TextButton }
+                if (timing == null) { localError = errSeconds; return@TextButton }
                 val problem = timing.validationMessage()
                 if (problem != null) { localError = problem; return@TextButton }
-                if (title.trim().isEmpty() || title.length > 120) { localError = "Title must be 1–120 characters."; return@TextButton }
-                if (prompt.trim().isEmpty()) { localError = "Prompt cannot be blank."; return@TextButton }
+                if (title.trim().isEmpty() || title.length > 120) { localError = errTitle; return@TextButton }
+                if (prompt.trim().isEmpty()) { localError = errPrompt; return@TextButton }
                 val target = when (targetKind) {
                     "session" -> {
-                        if (targetSessionId.isBlank()) { localError = "Enter a target sessionId."; return@TextButton }
+                        if (targetSessionId.isBlank()) { localError = errTarget; return@TextButton }
                         ScheduleTargetInput.Session(targetSessionId.trim())
                     }
                     "new" -> ScheduleTargetInput.NewSession()

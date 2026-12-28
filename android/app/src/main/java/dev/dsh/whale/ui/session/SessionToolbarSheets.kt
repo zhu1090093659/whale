@@ -1,5 +1,7 @@
 package dev.dsh.whale.ui.session
 
+import androidx.compose.ui.res.stringResource
+import dev.dsh.whale.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
@@ -38,10 +40,10 @@ fun SessionOpsToolbarMenuItems(
     MenuDivider()
     tools.forEach { tool ->
         when (tool) {
-            SessionOpsTool.JOBS -> WhaleMenuItem("Job output & stop", { onSelect(tool) }, icon = WhaleIcons.Jobs)
-            SessionOpsTool.FILES -> WhaleMenuItem("Workspace files (read-only)", { onSelect(tool) }, icon = WhaleIcons.Folder)
-            SessionOpsTool.TERMINALS -> WhaleMenuItem("Terminals", { onSelect(tool) }, icon = WhaleIcons.Command)
-            SessionOpsTool.SCHEDULES -> WhaleMenuItem("Scheduled tasks", { onSelect(tool) }, icon = WhaleIcons.Schedule)
+            SessionOpsTool.JOBS -> WhaleMenuItem(stringResource(R.string.ops_job_output_and_stop), { onSelect(tool) }, icon = WhaleIcons.Jobs)
+            SessionOpsTool.FILES -> WhaleMenuItem(stringResource(R.string.ops_workspace_files_read_only), { onSelect(tool) }, icon = WhaleIcons.Folder)
+            SessionOpsTool.TERMINALS -> WhaleMenuItem(stringResource(R.string.ops_menu_terminals), { onSelect(tool) }, icon = WhaleIcons.Command)
+            SessionOpsTool.SCHEDULES -> WhaleMenuItem(stringResource(R.string.ops_menu_scheduled_tasks), { onSelect(tool) }, icon = WhaleIcons.Schedule)
         }
     }
 }

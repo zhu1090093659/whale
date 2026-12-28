@@ -146,7 +146,7 @@ internal fun SettingsHome(
 
                 ListGroup(
                     title = stringResource(R.string.ops_multi_host_push),
-                    footer = "Aggregate approvals/questions across paired hosts; per-host push registration and preferences.",
+                    footer = stringResource(R.string.ops_multi_host_footer),
                 ) {
                     ListRow(stringResource(R.string.ops_multi_host_inbox), subtitle = stringResource(R.string.ops_cross_host_approvals_questions_and_failures_with), icon = WhaleIcons.Tasks, chevron = true, onClick = { opsDestination = SettingsOpsDestination.OVERVIEW })
                     RowDivider(49.dp)
@@ -155,7 +155,7 @@ internal fun SettingsHome(
 
                 ListGroup(
                     title = stringResource(R.string.ops_agent_operations),
-                    footer = "Jobs output/stop, read-only files, interactive terminals and schedules are also in a session's menu.",
+                    footer = stringResource(R.string.ops_session_ops_footer),
                 ) {
                     ListRow(stringResource(R.string.ops_scheduled_tasks), subtitle = stringResource(R.string.ops_host_schedule_crud_run_history_and_conflict_chec), icon = WhaleIcons.Schedule, chevron = true, onClick = { opsDestination = SettingsOpsDestination.SCHEDULES })
                     RowDivider(49.dp)

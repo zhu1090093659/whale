@@ -98,8 +98,8 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Text(
-                "Active host uses the main live store. Other hosts use one foreground-controlled secondary link each; " +
-                    "auto-refresh pauses in background and pool sockets are only best-effort (never guaranteed). Background alerts rely on push when configured.",
+                stringResource(R.string.ops_multi_host_intro),
+
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -108,16 +108,16 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
                 Text(stringResource(R.string.ops_multi_host_services_unavailable))
             } else {
                 Text(
-                    "${summary.hostCount} hosts · ${summary.liveHostCount} live · ${summary.runningCount} running · ${summary.waitingCount} waiting",
+                    stringResource(R.string.ops_hosts_summary, summary.hostCount, summary.liveHostCount, summary.runningCount, summary.waitingCount),
                     style = MaterialTheme.typography.titleSmall,
                 )
                 hosts.forEach { host ->
                     val isActive = host.id == activeId
                     val hostSummary = services.hostRuntime.poolSummaries.value[host.id]
                     ListGroup(
-                        title = host.alias + if (isActive) " (Active)" else "",
-                        footer = "Link: " + (if (isActive) "main store" else hostSummary?.linkWord ?: "connecting") +
-                            (services.hosts.hostTag(host.id)?.let { " · tag $it" } ?: ""),
+                        title = host.alias + if (isActive) " " + stringResource(R.string.ops_active_suffix) else "",
+                        footer = stringResource(R.string.ops_link_footer, if (isActive) stringResource(R.string.ops_main_store) else hostSummary?.linkWord ?: stringResource(R.string.ops_connecting)) +
+                            (services.hosts.hostTag(host.id)?.let { " · " + stringResource(R.string.ops_tag, it) } ?: ""),
                     ) {
                         ListRow(
                             title = host.origin,
@@ -130,7 +130,7 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
                         ListRow(
                             title = stringResource(R.string.ops_push_registration),
                             subtitle = push?.detail,
-                            value = push?.let { it.state.name + if (it.preferencesSynced) " · prefs ok" else "" } ?: "—",
+                            value = push?.let { it.state.name + if (it.preferencesSynced) " · " + stringResource(R.string.ops_prefs_ok) else "" } ?: "—",
                         )
                         val hostTodos = summary.todos.filter { it.hostId == host.id }
                         if (hostTodos.isEmpty()) {
@@ -201,21 +201,23 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
         )
     }
 
+    val unavailableWord = stringResource(R.string.ops_unavailable_word)
+    val notSentWord = stringResource(R.string.ops_not_sent)
     revokePhoneTarget?.let { target ->
         var revokeError by remember(target.id) { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { revokePhoneTarget = null },
             title = { Text(stringResource(R.string.ops_revoke_this_phone_on) + target.alias + "?") },
-            text = { Text(stringResource(R.string.ops_sends_one_devices_revoke_for_this_phone) + target.deviceId + ") to the host. This phone will be disconnected and must pair again. " + (revokeError ?: "")) },
+            text = { Text(stringResource(R.string.ops_revoke_phone_body, target.deviceId) + (revokeError ?: "")) },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
-                        val result = services?.revokeDeviceOnHost(target.id, target.deviceId) ?: (false to "Unavailable")
+                        val result = services?.revokeDeviceOnHost(target.id, target.deviceId) ?: (false to unavailableWord)
                         if (result.first) {
                             services?.forgetPairedHost(target.id, deleteCloudVault = true)
                             revokePhoneTarget = null
                         } else {
-                            revokeError = "Revoke failed: " + (result.second ?: "not-sent")
+                            revokeError = context.getString(R.string.ops_revoke_failed, result.second ?: notSentWord)
                         }
                     }
                 }) { Text(stringResource(R.string.ops_revoke_remotely)) }
@@ -231,7 +233,8 @@ private fun HostReadinessAndDevicesContent(host: PairedHost, onBack: () -> Unit,
     val services = (context.applicationContext as? WhaleApplication)?.services
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
-    var readinessText by remember { mutableStateOf("Checking…") }
+    val checkingWord = stringResource(R.string.ops_checking)
+    var readinessText by remember { mutableStateOf(checkingWord) }
     var readinessDetail by remember { mutableStateOf<List<String>>(emptyList()) }
     var devices by remember { mutableStateOf<List<DeviceSummary>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -242,12 +245,12 @@ private fun HostReadinessAndDevicesContent(host: PairedHost, onBack: () -> Unit,
         val transport = svc.transportForHost(host.id)
         if (transport == null || transport.link.value !is LinkState.Live) {
             loading = false
-            readinessText = "Host link is not live. Switch to this host or refresh while it is in the foreground."
+            readinessText = context.getString(R.string.ops_link_not_live)
             return
         }
         val report = HostReadinessGate.check(transport, linkIsLive = true)
         readinessText = report.summary
-        readinessDetail = report.blockers.map { "Blocker: $it" } + report.warnings.map { "Note: $it" }
+        readinessDetail = report.blockers.map { context.getString(R.string.ops_blocker, it) } + report.warnings.map { context.getString(R.string.ops_note, it) }
         val ops = DiagnosticsOpsStore(transport)
         ops.loadDevices()
         devices = ops.state.value.devices
@@ -256,21 +259,21 @@ private fun HostReadinessAndDevicesContent(host: PairedHost, onBack: () -> Unit,
 
     LaunchedEffect(host.id) { loadAll() }
 
-    OpsPageFrame(title = host.alias + " · readiness & devices", onBack = onBack, modifier = modifier) {
+    OpsPageFrame(title = stringResource(R.string.ops_readiness_and_devices, host.alias), onBack = onBack, modifier = modifier) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             ListGroup(title = stringResource(R.string.ops_host_readiness)) {
-                ListRow(title = if (loading) "Checking…" else readinessText, subtitle = message, icon = WhaleIcons.Check)
+                ListRow(title = if (loading) checkingWord else readinessText, subtitle = message, icon = WhaleIcons.Check)
                 readinessDetail.forEach { row -> RowDivider(16.dp); ListRow(title = row) }
             }
-            ListGroup(title = stringResource(R.string.ops_paired_devices), footer = "Revocation is sent once and never retried blindly. Revoking this phone disconnects it from that host.") {
+            ListGroup(title = stringResource(R.string.ops_paired_devices), footer = stringResource(R.string.ops_revocation_footer)) {
                 if (devices.isEmpty()) ListRow(title = stringResource(R.string.ops_no_devices_listed_or_devices_list_unsupported), enabled = false)
                 devices.forEach { device ->
                     RowDivider(16.dp)
                     ListRow(
-                        title = device.deviceId + if (device.isCurrent) " (this device)" else "",
+                        title = device.deviceId + if (device.isCurrent) " " + stringResource(R.string.ops_this_device_suffix) else "",
                         subtitle = device.fingerprint.take(16),
                         value = device.pushPlatform,
                     )
@@ -282,17 +285,19 @@ private fun HostReadinessAndDevicesContent(host: PairedHost, onBack: () -> Unit,
         }
     }
 
+    val unavailableWord = stringResource(R.string.ops_unavailable_word)
+    val unknownWord = stringResource(R.string.ops_unknown_word)
     revokeTarget?.let { device ->
         AlertDialog(
             onDismissRequest = { revokeTarget = null },
             title = { Text(stringResource(R.string.ops_revoke_2) + device.deviceId + "?") },
-            text = { Text(if (device.isCurrent) "This revokes THIS phone on " + host.alias + "; you will need to pair again." else "This device will no longer be able to connect to " + host.alias + ".") },
+            text = { Text(if (device.isCurrent) stringResource(R.string.ops_revoke_this_phone_on_body, host.alias) else stringResource(R.string.ops_revoke_device_body, host.alias)) },
             confirmButton = {
                 TextButton(onClick = {
                     revokeTarget = null
                     scope.launch {
-                        val result = services?.revokeDeviceOnHost(host.id, device.deviceId) ?: (false to "Unavailable")
-                        message = if (result.first) "Revoked " + device.deviceId + "." else "Revoke failed: " + (result.second ?: "unknown")
+                        val result = services?.revokeDeviceOnHost(host.id, device.deviceId) ?: (false to unavailableWord)
+                        message = if (result.first) context.getString(R.string.ops_revoked_device, device.deviceId) else context.getString(R.string.ops_revoke_failed, result.second ?: unknownWord)
                         if (result.first) {
                             if (device.isCurrent) {
                                 services?.forgetPairedHost(host.id, deleteCloudVault = true)
@@ -327,16 +332,16 @@ internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifie
             ListGroup(
                 title = stringResource(R.string.ops_delivery_mode),
                 footer = if (fcmNotConfigured)
-                    "FCM is not configured in this build (google-services.json absent). Background push cannot arrive; foreground live sockets and local notifications still work. Settings below are saved locally and synced via push.prefs to live hosts that support it."
-                else "Preferences are synced to each live host through push.prefs (push.prefs.v1). Offline hosts receive the last preferences accepted by their bridge."
+                    stringResource(R.string.ops_fcm_not_configured_footer)
+                else stringResource(R.string.ops_prefs_synced_footer)
             ) {
                 val mainState = mainPushState?.value
                 ListRow(
                     title = stringResource(R.string.ops_remote_push_status),
                     value = when {
-                        fcmNotConfigured -> "FCM off"
-                        mainState is PushRegistrationState.Registered -> "Registered"
-                        else -> mainState?.javaClass?.simpleName ?: "Idle"
+                        fcmNotConfigured -> stringResource(R.string.ops_fcm_off)
+                        mainState is PushRegistrationState.Registered -> stringResource(R.string.ops_registered)
+                        else -> mainState?.javaClass?.simpleName ?: stringResource(R.string.ops_idle)
                     },
                     icon = WhaleIcons.Info,
                 )
@@ -423,11 +428,11 @@ internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifie
                     val status = pushStates?.value?.get(host.id)
                     RowDivider(16.dp)
                     ListRow(
-                        title = host.alias + if (host.id == services?.hosts?.activeId) " (Active)" else "",
+                        title = host.alias + if (host.id == services?.hosts?.activeId) " " + stringResource(R.string.ops_active_suffix) else "",
                         subtitle = status?.detail,
                         value = status?.let { s ->
-                            s.state.name.lowercase() + if (s.preferencesSynced) " · prefs synced" else ""
-                        } ?: "pending",
+                            s.state.name.lowercase() + if (s.preferencesSynced) " · " + stringResource(R.string.ops_prefs_ok) else ""
+                        } ?: stringResource(R.string.ops_pending),
                     )
                 }
             }

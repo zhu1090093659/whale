@@ -102,21 +102,21 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
                 StatusPill(selected.status.word, statusHue(selected.status.word), live = selected.isActive)
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilterPill(selected = state.following, enabled = !state.outputEof && !state.outputAvailability.isUnavailable, onClick = { store.setFollowing(!state.following) }, label = { Text(if (state.following) "Following" else "Follow") })
+                FilterPill(selected = state.following, enabled = !state.outputEof && !state.outputAvailability.isUnavailable, onClick = { store.setFollowing(!state.following) }, label = { Text(stringResource(if (state.following) R.string.ops_following else R.string.ops_follow)) })
                 SecondaryButton(onClick = { scope.launch { store.reloadOutput() } }, enabled = !state.outputLoading && !state.outputAvailability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_reload)) }
-                SecondaryButton(onClick = { scope.launch { store.loadMoreOutput() } }, enabled = !state.outputEof && !state.outputLoadingMore && !state.outputLoading, compact = true) { Text(if (state.outputLoadingMore) "Reading…" else "Load more") }
+                SecondaryButton(onClick = { scope.launch { store.loadMoreOutput() } }, enabled = !state.outputEof && !state.outputLoadingMore && !state.outputLoading, compact = true) { Text(stringResource(if (state.outputLoadingMore) R.string.ops_reading else R.string.ops_load_more)) }
                 PrimaryButton(
                     onClick = { confirmKill = true },
                     enabled = selected.isActive && !state.killInFlight && !state.killAvailability.isUnavailable,
                     tone = ButtonTone.Danger, compact = true,
-                ) { Text(if (state.killInFlight) "Stopping…" else "Stop job") }
+                ) { Text(stringResource(if (state.killInFlight) R.string.ops_stopping else R.string.ops_stop_job)) }
             }
             Text(
                 buildString {
-                    append("Byte cursor: ${state.nextCursor ?: 0L}")
-                    if (state.outputEof) append(" · EOF")
-                    if (state.outputPages > 0) append(" · ${state.outputPages} page(s)")
-                    if (state.killAvailability.isUnavailable) append(" · Stop unsupported")
+                    append(stringResource(R.string.ops_byte_cursor, state.nextCursor ?: 0L))
+                    if (state.outputEof) append(" · " + stringResource(R.string.ops_eof))
+                    if (state.outputPages > 0) append(" · " + stringResource(R.string.ops_output_pages, state.outputPages))
+                    if (state.killAvailability.isUnavailable) append(" · " + stringResource(R.string.ops_stop_unsupported))
                 },
                 style = MaterialTheme.typography.labelSmall, color = colors.textFaint,
             )
@@ -128,7 +128,7 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
             OpsErrorBanner(state.outputError, onDismiss = { store.clearFeedback() })
             if (state.outputAvailability.isUnavailable) {
                 val code = (state.outputAvailability as? OpsAvailability.Unavailable)?.code ?: "jobs.output.v1"
-                OpsUnavailableCard("Job output streaming", code, onRetry = { scope.launch { store.reloadOutput() } })
+                OpsUnavailableCard(stringResource(R.string.ops_job_output_streaming), code, onRetry = { scope.launch { store.reloadOutput() } })
             } else {
                 val vertical = rememberScrollState()
                 val horizontal = rememberScrollState()
@@ -143,8 +143,8 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
                         Text(
                             text = when {
                                 state.outputText.isNotEmpty() -> state.outputText
-                                state.outputLoading -> "Reading job output…"
-                                else -> "(no output yet)"
+                                state.outputLoading -> stringResource(R.string.ops_reading_job_output)
+                                else -> stringResource(R.string.ops_no_output_yet)
                             },
                             fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = colors.text, softWrap = false,
                         )
@@ -178,11 +178,11 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
             OpsErrorBanner(state.rosterError, onDismiss = { store.clearFeedback() })
             if (state.rosterAvailability.isUnavailable) {
                 val code = (state.rosterAvailability as? OpsAvailability.Unavailable)?.code ?: "jobs.v1"
-                OpsUnavailableCard("Background jobs", code, onRetry = { scope.launch { store.loadJobs(selectedTab, chosenSessionId) } })
+                OpsUnavailableCard(stringResource(R.string.ops_background_jobs), code, onRetry = { scope.launch { store.loadJobs(selectedTab, chosenSessionId) } })
             } else if (state.rosterLoading) {
-                OpsLoadingRow("Loading jobs…")
+                OpsLoadingRow(stringResource(R.string.ops_loading_jobs))
             } else if (state.jobs.isEmpty()) {
-                EmptyState(title = stringResource(R.string.ops_no_jobs_in_this_scope), detail = "Background jobs owned by this session (or unowned jobs) appear here while they run and after they settle.")
+                EmptyState(title = stringResource(R.string.ops_no_jobs_in_this_scope), detail = stringResource(R.string.ops_no_jobs_detail))
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.jobs, key = { it.id }) { job ->

@@ -128,8 +128,8 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
                 buildString {
                     append("${activeAtt.cols}×${activeAtt.rows}")
                     if (!activeAtt.writable) append(" · " + readOnlyLabel)
-                    activeAtt.inputRefusal?.let { append(" · input refused: $it") }
-                    append(" · cursor ${activeAtt.cursorRow},${activeAtt.cursorCol}")
+                    activeAtt.inputRefusal?.let { append(" · " + stringResource(R.string.ops_input_refused, it)) }
+                    append(" · " + stringResource(R.string.ops_cursor_pos, activeAtt.cursorRow, activeAtt.cursorCol))
                 },
                 style = MaterialTheme.typography.labelSmall, color = colors.textMuted,
             )
@@ -145,7 +145,7 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
             }
             OpsNoticeBanner(activeAtt.notice, onDismiss = { store.clearAttachmentNotice(activeAtt.id) })
             if (activeAtt.ended) {
-                OpsErrorBanner("Attachment stream ended (${activeAtt.endReason ?: "ended"})${activeAtt.endDetail?.let { ": $it" } ?: ""}. Input is disabled and never replayed.")
+                OpsErrorBanner(stringResource(R.string.ops_attachment_ended, activeAtt.endReason ?: stringResource(R.string.ops_status_ended), activeAtt.endDetail?.let { ": $it" } ?: ""))
             }
 
             Box(
@@ -290,6 +290,8 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
         var rowsText by remember { mutableStateOf("30") }
         var shellPath by remember { mutableStateOf<String?>(null) }
         var err by remember { mutableStateOf<String?>(null) }
+        val errColsRows = stringResource(R.string.ops_err_cols_rows)
+        val errIdFormat = stringResource(R.string.ops_err_id_format)
         AlertDialog(
             onDismissRequest = { showCreate = false },
             title = { Text(stringResource(R.string.ops_new_terminal_2)) },
@@ -316,8 +318,8 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
                     val rows = rowsText.trim().toIntOrNull()
                     val sid = chosenSessionId ?: return@TextButton
                     when {
-                        cols == null || rows == null || cols < 2 || rows < 1 -> err = "Columns must be >= 2 and rows >= 1."
-                        !Regex("^[A-Za-z0-9_-]{1,128}$").matches(newId) -> err = "Id must be 1–128 letters, digits, _ or -."
+                        cols == null || rows == null || cols < 2 || rows < 1 -> err = errColsRows
+                        !Regex("^[A-Za-z0-9_-]{1,128}$").matches(newId) -> err = errIdFormat
                         else -> {
                             err = null
                             scope.launch {

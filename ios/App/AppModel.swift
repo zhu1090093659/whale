@@ -139,7 +139,8 @@ final class AppModel {
        let url = normalise(value) { return url }
     return nil
   }
-  private static func normalise(_ text: String) -> URL? {
+  // Pure string work, so the transport factory below can call it off the main actor.
+  private nonisolated static func normalise(_ text: String) -> URL? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
     if let parsed = BootstrapToken.parse(trimmed), let origin = parsed.origin { return origin }
@@ -1082,8 +1083,10 @@ final class AppModel {
     guard !others.isEmpty else { return OthersAsked(count: 0, verdict: .nowhere) }
     if let pool = hostAggregation {
       await pool.sync(hosts: hosts, activeID: active)
-      var transports: [String: any OpsTransport] = [:]
-      for host in others { if let transport = pool.transport(for: host.id) { transports[host.id] = transport } }
+      var built: [String: any OpsTransport] = [:]
+      for host in others { if let transport = pool.transport(for: host.id) { built[host.id] = transport } }
+      // The resolver runs its probe concurrently, so it may only capture an immutable map.
+      let transports = built
       let verdict = await SessionHome.resolve(in: others.map(\.id)) { hostID in
         guard let transport = transports[hostID] else { return .unreachable }
         if let client = transport as? BridgeClient {
