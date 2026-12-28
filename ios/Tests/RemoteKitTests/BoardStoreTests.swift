@@ -202,7 +202,7 @@ private func boardBody(revision: Int, token: String, tasks: [JSONValue]) -> JSON
   @Test func modelSelectionPatchOnlySendsModelAndNeverClearsEffort() throws {
     let realBody = decodeJSON(#"{"catalog":{"groups":[{"id":"acme","models":[{"id":"coder","reasoning":{"efforts":[{"id":"low"},{"id":"high"}],"defaultEffort":"high"}},{"id":"writer"}]}]}}"#)
     let catalog = try #require(BoardOptions.parse(realBody)?.catalog)
-    let switchModel = BoardRules.modelPatch(provider: "acme", model: "writer", currentEffort: "high", catalog: catalog)
+    let switchModel = BoardRules.modelPatch(provider: "acme", model: "writer")
     #expect(switchModel.model == "acme/writer" && switchModel.reasoningEffort == nil)
     #expect(switchModel.json["model"]?.stringValue == "acme/writer" && switchModel.json["reasoningEffort"] == nil)
     let keepBase = BoardSnapshot(revision: 1, tasks: [BoardTask(id: "t1", title: "T", status: "todo", model: "acme/coder", reasoningEffort: "high")])

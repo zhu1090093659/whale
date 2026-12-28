@@ -9,7 +9,7 @@ final class OpsCallRecorder: SessionOpsTransport, @unchecked Sendable {
   private let handler: Handler
   init(_ handler: @escaping Handler) { self.handler = handler }
   func request(_ method: String, payload: JSONValue) async throws -> JSONValue {
-    lock.lock(); callsStorage.append((method, payload)); lock.unlock()
+    lock.withLock { callsStorage.append((method, payload)) }
     return try await handler(method, payload)
   }
   var calls: [(String, JSONValue)] { lock.lock(); defer { lock.unlock() }; return callsStorage }
@@ -238,7 +238,7 @@ private final class LockAnswerSpy: PendingCardAnswerTransport, @unchecked Sendab
   private var storage: [JSONValue] = []
   var sent: [JSONValue] { lock.lock(); defer { lock.unlock() }; return storage }
   func request(_ method: String, payload: JSONValue) async throws -> JSONValue {
-    lock.lock(); storage.append(payload); lock.unlock()
+    lock.withLock { storage.append(payload) }
     return .object(["ok": .bool(true)])
   }
 }
@@ -249,7 +249,7 @@ private final class AnswerCounter: PendingCardAnswerTransport, @unchecked Sendab
   var count: Int { lock.lock(); defer { lock.unlock() }; return payloads.count }
   var ids: [String] { lock.lock(); defer { lock.unlock() }; return payloads.compactMap { $0["id"]?.stringValue } }
   func request(_ method: String, payload: JSONValue) async throws -> JSONValue {
-    lock.lock(); payloads.append(payload); lock.unlock()
+    lock.withLock { payloads.append(payload) }
     return .object(["ok": .bool(true)])
   }
 }
