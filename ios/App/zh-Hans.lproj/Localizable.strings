@@ -1,4 +1,4 @@
-/* Whale — Simplified Chinese, the App's own screen copy. 1386 entries.
+/* Whale — Simplified Chinese, the App's own screen copy. 1450 entries.
    Key: the English source in its runtime form. SwiftUI renders an Int interpolation as
    "%lld", so a source "%@" that takes an Int is keyed "%lld" here.
    Value: merged from build/i18n/zh (7 fragments) and build/i18n/zh2 (route-a/b/c);
@@ -210,6 +210,7 @@
 "A question expired unanswered" = "有一个提问过期没答";
 "A question is waiting" = "有提问待处理";
 "A route set here clears the effort pin: the ladder belongs to the model." = "在此设置路由会清除推理力度的固定值：力度阶梯属于模型本身。";
+"A run for this schedule is already pending." = "该定时任务已有一次运行在排队。";
 "A session appears here once the host has listed it." = "宿主列出会话后，它会出现在这里。";
 "A strip on the page; tap it to open" = "页面上的条带，点按打开";
 "A target set here is this card's own; an unset one follows the board's defaults." = "在这里设置的目标属于这张卡片本身；未设置的则沿用任务板的默认值。";
@@ -240,6 +241,7 @@
 "All" = "全部";
 "Allow notifications for Whale in the iOS Settings app." = "在 iOS 设置中允许 Whale 发送通知。";
 "Allow once" = "允许一次";
+"An absolute directory path and session are required." = "必须提供绝对目录路径和会话。";
 "An agent" = "Agent";
 "An agent appears here when its host registers with the hub. Until then an issue can be assigned to a member." = "Agent 所在的宿主向中枢注册后才会出现在这里。在那之前，工单可以指派给成员。";
 "An agent asked a question" = "有 Agent 提问";
@@ -285,6 +287,7 @@
 "Available" = "可用";
 "Back" = "返回";
 "Background job" = "后台任务";
+"Background job failed" = "后台任务失败";
 "Background jobs" = "后台任务";
 "Background jobs (%lld)" = "后台任务（%lld）";
 "Backlog" = "待规划";
@@ -357,11 +360,14 @@
 "Cron" = "Cron 表达式";
 "Cron %@" = "Cron 表达式 %@";
 "Cron (5 fields)" = "Cron（五段式）";
+"Cron needs five fields: minute hour day month weekday." = "Cron 需要五段：分 时 日 月 周。";
 "Current" = "当前";
 "Cursor %lld" = "游标 %lld";
 "Daily" = "每日";
+"Date must be YYYY-MM-DD." = "日期格式必须为 YYYY-MM-DD。";
 "Day of the week" = "星期几";
 "DeepSeek balance" = "DeepSeek 余额";
+"Delay must be at least 1 second." = "延迟至少为 1 秒。";
 "Delay seconds" = "延迟秒数";
 "Delete" = "删除";
 "Delete %@" = "删除 %@";
@@ -383,6 +389,7 @@
 "Details" = "详情";
 "Device key" = "设备密钥";
 "Device management unavailable" = "设备管理不可用";
+"Device revoked and its active connections closed." = "设备已吊销，其活动连接已关闭。";
 "Devices" = "设备";
 "Diagnostics & readiness" = "诊断与就绪度";
 "Diagnostics unavailable" = "诊断不可用";
@@ -409,7 +416,10 @@
 "End of job output" = "任务输出已结束";
 "Ended" = "已结束";
 "Ended: %@" = "已结束：%@";
+"Enter a future time." = "请输入将来的时间。";
+"Enter a non-empty search query of at most 512 characters." = "请输入不超过 512 个字符的非空搜索词。";
 "Enter a numeric delay/interval." = "请输入数字形式的延迟或间隔秒数。";
+"Enter an absolute workspace directory path, e.g. /Users/me/project." = "请输入绝对工作区目录路径，例如 /Users/me/project。";
 "Event log" = "事件日志";
 "Events that arrived while the socket was down are not replayed." = "套接字断开期间到达的事件不会重放。";
 "Every %@ at %@" = "每%1$@ %2$@";
@@ -433,6 +443,7 @@
 "Failed" = "失败";
 "Failure" = "失败";
 "File" = "文件";
+"File attachments need a connection so the host can stage them before sending." = "文件附件需要连接，以便宿主在发送前完成暂存。";
 "File preview" = "文件预览";
 "File scan was incomplete — narrow the query." = "文件扫描未完成——请缩小搜索关键词范围。";
 "Files" = "文件";
@@ -443,6 +454,7 @@
 "Find files" = "查找文件";
 "Finished its runs" = "运行次数已用尽";
 "First message (optional)" = "首条消息（可选）";
+"Fixed intervals must be at least 60 seconds." = "固定间隔至少为 60 秒。";
 "Folded" = "折叠";
 "Folder" = "文件夹";
 "Follow" = "跟随输出";
@@ -471,6 +483,7 @@
 "Generate image" = "生成图片";
 "Get a new code on the Mac, then tap Pair again." = "在 Mac 上生成新的配对码，然后再次点配对。";
 "GitHub" = "GitHub";
+"Global search is not available on this host right now." = "该宿主当前不可用全局搜索。";
 "Goal for the Lead (optional)" = "给 Lead 的目标（可选）";
 "Goal run" = "以目标运行";
 "Granted" = "赠送";
@@ -495,6 +508,7 @@
 "Host context. Collapses it." = "宿主上下文。折叠。";
 "Host context. Expands it in full." = "宿主上下文。展开全部。";
 "Host default" = "宿主默认";
+"Host did not confirm this phone was revoked (revoked:true missing). Local pairing was kept and nothing was forgotten on this phone; refresh the paired device list on the host to confirm before trying again." = "宿主未确认本机已被吊销（缺少 revoked:true）。本机配对已保留，未做任何清理；请在宿主上刷新已配对设备列表确认后再试。";
 "Host domain readiness" = "宿主各域就绪度";
 "Host domains, gateway latency and endpoints" = "宿主各域状态、网关延迟与端点挂载情况";
 "Host holds %lld matching task(s); active tasks come first." = "宿主有 %lld 个匹配任务，活动任务排在前面。";
@@ -520,6 +534,7 @@
 "In review" = "复核中";
 "Inactive" = "未激活";
 "Input" = "输入";
+"Input control returned to the Agent." = "输入控制权已交还给智能体。";
 "Insert" = "插入";
 "Insert folder path into the draft" = "将文件夹路径插入草稿";
 "Interactive card" = "交互卡片";
@@ -534,6 +549,7 @@
 "It is no longer in the host's squad definitions, so there is nothing left to run here." = "它已不在宿主的小队定义里，因此这里没有可运行的内容。";
 "It starts when %@'s host comes online." = "%@ 的宿主上线后开始。";
 "Its credential is removed from this phone, and its record is removed from your account." = "它的配对凭据会从本机移除，账号里的记录也会被删除。";
+"Job had already finished" = "任务已结束";
 "Job output controls are unavailable in this preview." = "此预览中无法使用任务输出控制。";
 "Jobs this session owns, plus work no session owns. Other sessions' jobs are not here, and this is not a count of everything the host is running." = "本会话拥有的后台任务，加上不属于任何会话的工作。其他会话的后台任务不在此列；这里也不是宿主正在运行的全部内容的计数。";
 "Judge" = "判定";
@@ -687,6 +703,7 @@
 "Notifications" = "通知";
 "Off" = "关闭";
 "Offline" = "离线";
+"Older deliveries are unavailable or pruned by host retention." = "更早的投递记录不可用或已被宿主保留策略清理。";
 "Older history didn't load" = "更早的历史没有加载出来";
 "Older turns are still on the host." = "更早的回合仍在宿主上。";
 "On" = "开启";
@@ -701,6 +718,7 @@
 "One line per block, and tapping it opens the block in full" = "每块一行，点一下展开全文";
 "One run at a single instant. A one-shot carries its own budget: one run." = "一次运行落在某个时刻上。单次计划自带预算：一次运行。";
 "Only questions and approvals" = "仅提问与审批";
+"Only regular files can be previewed (symlinks are not followed)." = "只能预览普通文件（不跟随符号链接）。";
 "Only the strip" = "只留条带";
 "Open" = "打开";
 "Open %lld hidden questions" = "打开 %lld 个已隐藏的提问";
@@ -733,6 +751,8 @@
 "Other files are staged with the host and sent as file receipts." = "其他文件会先在宿主侧暂存，再以文件回执形式发送。";
 "Other filesystem entry — cannot be previewed" = "其他文件系统条目——无法预览";
 "Other squads" = "其他小队";
+"Outcome unknown: the revoke timed out or disconnected before confirmation. Refresh the device list to confirm; it was not retried automatically." = "结果未知：吊销在确认前超时或断开。请刷新设备列表确认；未自动重试。";
+"Outcome unknown: this phone's revoke timed out or disconnected before confirmation. Refresh the device list to confirm; self-revoke is not yet confirmed." = "结果未知：本机吊销在确认前超时或断开。请刷新设备列表确认；自吊销尚未确认。";
 "Output" = "输出";
 "Overall ready: %@ · minor %lld" = "总体就绪：%1$@ · 小版本 %2$lld";
 "Owned by %@" = "由 %@ 所有";
@@ -805,6 +825,7 @@
 "RFC 3339 UTC time (e.g. 2026-12-29T09:00:00Z)" = "RFC 3339 UTC 时间（如 2026-12-29T09:00:00Z）";
 "RRULE" = "RRULE 重复规则";
 "RRULE text" = "RRULE 规则文本";
+"RRULE text cannot be empty." = "RRULE 不能为空。";
 "Re-attach (fresh snapshot)" = "重新附加（获取新快照）";
 "Read" = "读取";
 "Read again" = "重新读取";
@@ -827,6 +848,7 @@
 "Reading this host's catalog" = "正在读取宿主的目录";
 "Reading this session's history" = "正在读取本会话的历史记录";
 "Reading your team" = "正在读取你的团队";
+"Reapplied to the latest version" = "已基于最新版本重新应用";
 "Reapply mine" = "重新应用我的修改";
 "Reapply my draft to latest" = "基于最新版本重新应用我的草稿";
 "Reasoning effort" = "推理力度";
@@ -894,6 +916,7 @@
 "Run member" = "运行成员";
 "Run now" = "立即执行";
 "Run squad" = "运行小队";
+"Run started — delivery was handed to the target." = "已开始运行——投递已交给目标。";
 "Run the squad" = "运行小队";
 "Running" = "运行中";
 "Running here" = "本机运行中";
@@ -916,6 +939,13 @@
 "Scan pairing code" = "扫描配对码";
 "Schedule" = "定时";
 "Schedule changed on another device" = "定时任务已在另一台设备上变更";
+"Schedule created" = "定时任务已创建";
+"Schedule deleted" = "定时任务已删除";
+"Schedule no longer exists on the host." = "宿主上已不存在该定时任务。";
+"Schedule paused" = "定时任务已暂停";
+"Schedule resumed" = "定时任务已恢复";
+"Schedule saved" = "定时任务已保存";
+"Schedule was already removed" = "定时任务已被移除";
 "Scheduled runs" = "定时运行";
 "Schedules" = "定时任务";
 "Schedules not supported" = "不支持定时任务";
@@ -999,9 +1029,12 @@
 "Stop" = "停止";
 "Stop is sent once to the host after confirmation. It never runs from this phone and is never retried blindly." = "确认后只向宿主发送一次停止指令。命令绝不会从手机本地执行，也绝不盲目重试。";
 "Stop job" = "停止任务";
+"Stop requested on the host" = "已向宿主请求停止";
 "Stop this job" = "停止此后台任务";
 "Stop this job?" = "停止此后台任务？";
 "Stopped" = "已停止";
+"Stopped paging because the file page sequence moved." = "文件分页序号发生变化，已停止翻页。";
+"Stopping this job needs its session; unowned jobs cannot be stopped from this page." = "停止该任务需要其所属会话；无归属任务无法在此页面停止。";
 "Stopping…" = "正在停止…";
 "Storage" = "存储";
 "Subagent" = "子代理";
@@ -1009,6 +1042,7 @@
 "Subagent runs" = "子代理运行";
 "Subagent runs (%lld)" = "子代理运行（%lld）";
 "Subagent runs this session spawned. A run opens from this list, and from the tool call that started it, on the transcript." = "本会话派生的子代理运行。某次运行可以从这个列表打开，也可以在对话记录里从发起它的那次工具调用打开。";
+"Subagent sessions accept text and image parts only, not file receipts." = "子代理会话只接受文本和图片，不支持文件回执。";
 "Subagent sessions can't be opened here" = "子代理会话无法在此打开";
 "Subagent stopped" = "子代理已停止";
 "Submit for review" = "提交复核";
@@ -1034,6 +1068,11 @@
 "Team cards, reviews and agent questions show up beside your own tasks." = "团队卡片、复核与 Agent 提问会与你的任务并列显示。";
 "Team hub" = "团队中枢";
 "Terminal" = "终端";
+"Terminal closed and its shell process was stopped." = "终端已关闭，其 shell 进程已终止。";
+"Terminal input is read-only" = "终端输入为只读";
+"Terminal is not attached. Re-attach to type; earlier input is not replayed." = "终端未附加。重新附加后才能输入；之前的输入不会重放。";
+"Terminal renamed" = "终端已重命名";
+"Terminal shell is not running" = "终端 shell 未在运行";
 "Terminals" = "终端";
 "Terminals not supported" = "不支持终端";
 "Terminals unavailable" = "终端不可用";
@@ -1044,6 +1083,11 @@
 "That approval is no longer waiting on the host." = "该审批在宿主上已不再等待处理。";
 "That attachment didn't upload" = "那个附件没有上传成功";
 "That device is no longer paired on this phone" = "该设备已不再与这台手机配对";
+"That device was not found on the host; nothing was revoked. Refresh the device list to confirm." = "宿主上找不到该设备；未吊销任何设备。请刷新设备列表确认。";
+"That file is empty. Pick a non-empty file." = "该文件为空。请选择非空文件。";
+"That file is too large. Files must fit within 6 MB of base64 each." = "该文件过大。每个文件的 base64 不能超过 6 MB。";
+"That file name cannot be sent to the host." = "该文件名无法发送给宿主。";
+"That history cursor is no longer retained." = "该历史游标已不再保留。";
 "That image is no longer in the session" = "那张图片已不在会话里";
 "That path cannot be written as a mention." = "该路径无法作为 @ 引用写入。";
 "That question is no longer open" = "该提问已经关闭";
@@ -1088,11 +1132,14 @@
 "The host is connected, and its session roster has not come back yet." = "宿主已连接，其会话名册尚未返回。";
 "The host is sending this session's baseline." = "宿主正在发送本会话的基线。";
 "The host moved on" = "宿主已继续";
+"The host no longer lists this job. Refreshing output." = "宿主已不再列出该任务。正在刷新输出。";
 "The host prepends a label's prompt prefix to a run when the label carries one." = "标签带有提示词前缀时，宿主会在一次运行前加上它。";
 "The host refused this prompt." = "宿主拒绝了这个提示词。";
 "The host removes the card and its execution history. This cannot be undone from the phone." = "宿主会删除这张卡片及其执行历史，本机无法撤销。";
 "The host removes the task and its saved delivery history." = "宿主将删除该定时任务及其已保存的投递历史。";
 "The host removes this device's credential and closes its active sockets. The device must pair again to reconnect." = "宿主将移除此设备的凭据并关闭其活动连接。该设备必须重新配对才能再次连接。";
+"The host returned an unreadable message queue." = "宿主返回了无法解析的消息队列。";
+"The host returned an unreadable search page." = "宿主返回了无法解析的搜索结果页。";
 "The host stops this background job and records the reason as cancelled by the user." = "宿主将停止此后台任务，并把原因记录为用户取消。";
 "The host stores this name and stops generating one for this session." = "宿主会保存此名称，并停止为这个会话自动生成名称。";
 "The host took the code and sent no device token back. Pair again from the Mac." = "宿主接受了配对码，但没有回设备令牌。请在 Mac 上重新配对。";
@@ -1116,6 +1163,7 @@
 "The new card lands in the backlog; its execution targets and schedule are set on the card itself." = "新卡片落在待规划列；其执行目标与定时计划在卡片上设置。";
 "The phone arms one of three presets and never writes a cron expression by hand." = "本机只启用三种预设之一，从不手写 cron 表达式。";
 "The prompt is what a run is asked to do; saving sends only the fields that changed, as an update patch." = "提示词是一次运行要做的事；保存只把改动过的字段作为更新补丁发出。";
+"The schedule no longer exists; it was not modified." = "该定时任务已不存在；未做任何修改。";
 "The session is created in %@ and attached to that workspace on the host." = "会话会在 %@ 中创建，并在宿主上挂到那个工作区。";
 "The session is created in %@. This host has no workspace registry, so it is not attached to one." = "会话会在 %@ 中创建。这个宿主没有工作区注册表，因此不挂到工作区。";
 "The session list didn't load" = "会话列表没有加载出来";
@@ -1148,6 +1196,7 @@
 "This deletes your account, its sessions and its saved pairing vault from the server. It cannot be undone. An App Store subscription is cancelled in your Apple ID settings, not here." = "这会从服务器删除你的账号、账号下的会话和已保存的配对保险库，无法恢复。App Store 订阅需在 Apple ID 设置里取消，不在这里。";
 "This deployment serves no Agent Teams, so a card cannot be run as one." = "这个部署不提供 Agent Teams，因此卡片不能作为一个团队来运行。";
 "This device cannot read a code (no camera, or older than A12). Type or paste the token instead." = "此设备无法读取配对码（没有相机，或早于 A12）。请改为输入或粘贴 token。";
+"This entry is no longer there." = "该条目已不存在。";
 "This execution carries no acceptance record: the card ran without the gate, or the host froze none." = "本次执行没有验收记录：卡片未经验收闸门就运行，或宿主没有留存。";
 "This file changed on the host while you were reading it." = "阅读期间此文件已在宿主上发生变化。";
 "This host answered, and it has no task board: its board plugin is not mounted. Nothing is wrong with the link: there is simply no board on that Mac to read." = "宿主有应答，但没有任务板：它的看板插件没有挂载。链路没有问题，那台 Mac 上没有可读的看板。";
@@ -1156,6 +1205,7 @@
 "This host does not expose background tasks." = "此宿主不提供后台任务。";
 "This host does not expose remote job kill." = "此宿主未提供远程停止任务接口。";
 "This host does not serve pluginInventory/list (diagnostics.v1 / plugins-unavailable)." = "此宿主未提供 pluginInventory/list（diagnostics.v1 / plugins-unavailable）。";
+"This host does not support file attachments yet." = "该宿主暂不支持文件附件。";
 "This host does not support reading job output." = "此宿主不支持读取后台任务输出。";
 "This host has no squad channel" = "此宿主没有小队通道";
 "This host has no task board" = "此宿主没有任务板";
@@ -1174,6 +1224,8 @@
 "This kills the shell process on the host. Detaching instead leaves the shell running." = "这会终止宿主上的 shell 进程；若只想离开终端，请选择分离以保持 shell 运行。";
 "This member states no preset, permission, model or effort, so it runs under the host's own defaults." = "该成员未指定预设、权限、模型或推理力度，因此按宿主自身的默认值运行。";
 "This model declares a single effort level, so there is nothing to choose." = "这个模型只声明一档推理力度，因此没有可选项。";
+"This path is not a directory." = "该路径不是目录。";
+"This path is outside the session workspace roots." = "该路径位于会话工作区根目录之外。";
 "This phone" = "本机（这台手机）";
 "This phone does not stop jobs: it reads the list and nothing else." = "本机不会停止任务：它只读取列表，不做其他操作。";
 "This phone is already paired as %@, and the link is live." = "本机已配对为 %@，链路已连接。";
@@ -1188,9 +1240,13 @@
 "This phone is on the host and not paired to it, so the host will not answer for its squads yet. Pair it from the status mark in the bar; the list comes back on its own once the pairing lands." = "本机连上了宿主但还没配对，宿主还不会回小队。用状态栏的状态标记配对；配对落地后列表会自己回来。";
 "This phone is paired as device %@" = "本机已配对为设备 %@";
 "This phone reads the job list for this scope." = "本机将读取此范围下的任务列表。";
+"This phone was unpaired from the host. This connection will close and pairing is needed again." = "本机已从宿主解除配对。当前连接将断开，需要重新配对。";
 "This phone's device id is missing." = "缺少这台手机的设备 ID。";
 "This phone's pairing can't be read" = "本机的配对凭据读不出来";
 "This removes the token from this phone." = "这会从本机移除 token。";
+"This schedule changed on another device. Reload or reapply your change." = "该定时任务已在其他设备上被修改。请重新加载或重新应用你的修改。";
+"This schedule is already running." = "该定时任务正在运行。";
+"This schedule no longer exists." = "该定时任务已不存在。";
 "This session didn't open" = "这个会话没有打开";
 "This session is created with %@. Tap it again to leave the field out." = "该会话按 %@ 创建。再次点按即可取消选择。";
 "This session is too large to open here" = "这个会话太大，无法在此打开";
@@ -1202,12 +1258,15 @@
 "This slice of the board holds one card that is a subtask, and subtasks are hidden right now. Open a parent card to read it inside it, or show subtasks on the board." = "本层看板只有一张子任务卡，而子任务当前是隐藏的。打开父卡片就能在卡内读到它，或者在看板上显示子任务。";
 "This squad defines no member, so there is nobody to run on their own. A member is a definition in the squad, written in the dsh-agents plugin on the Mac." = "该小队未定义任何成员，因此没有可以单独启动的对象。成员是小队中的定义，写在 Mac 上的 dsh-agents 插件里。";
 "This squad is gone" = "这个小队已不存在";
+"This terminal cannot be handed back right now." = "当前无法交还该终端。";
 "Threads this phone forked off this session. A thread also opens from the head it left on the transcript." = "本机从此会话分叉出的话题串。也可以从它在对话记录上留下的那个标记打开。";
 "Threshold" = "阈值";
 "Thu" = "周四";
 "Thursday" = "周四";
 "Time HH:mm:ss" = "时间 HH:mm:ss";
+"Time must be HH:mm or HH:mm:ss." = "时间格式必须为 HH:mm 或 HH:mm:ss。";
 "Time of day" = "时间";
+"Time zone is required." = "必须填写时区。";
 "Timing" = "触发时机";
 "Title" = "标题";
 "To" = "结束";
@@ -1244,7 +1303,9 @@
 "Unpaired" = "未配对";
 "Unsupported" = "不支持";
 "Untitled card" = "未命名卡片";
+"Untitled schedule" = "未命名定时任务";
 "Untitled session" = "未命名会话";
+"Up to 16 files can be sent in one message." = "一条消息最多可发送 16 个文件。";
 "Update the app and the host to their latest versions." = "把 App 和宿主都更新到最新版本。";
 "Update the host on the Mac, then reconnect." = "在 Mac 上更新宿主，然后重连。";
 "Updated" = "更新";
@@ -1258,6 +1319,7 @@
 "Version" = "版本";
 "Waiting cards" = "等待卡片";
 "Waiting for a host to claim it." = "等宿主来领取。";
+"Waiting for an answer" = "等待回答";
 "Waiting for host" = "等待宿主";
 "Waiting for terminal screen…" = "正在等待终端画面…";
 "Waiting for the execution host" = "等待执行宿主";
@@ -1266,6 +1328,7 @@
 "Waiting on you %lld of %lld" = "待你处理 %1$lld，共 %2$lld";
 "Wed" = "周三";
 "Wednesday" = "周三";
+"Weekdays must be unique values from 1 (Monday) to 7 (Sunday)." = "星期必须是 1（周一）到 7（周日）之间的不重复取值。";
 "Weekly" = "每周";
 "Whale keeps your subscription and your paired hosts on your account, so a new phone picks them up instead of starting over." = "Whale 把订阅和已配对的宿主都记在你的账号上，换新手机时会直接带上，不必从头开始。";
 "What" = "内容";
@@ -1385,6 +1448,7 @@
 "remembered" = "已记录";
 "restored" = "已恢复";
 "retrying" = "重试中";
+"root" = "根目录";
 "rows=%lld atTail=%lld" = "rows=%1$lld atTail=%2$lld";
 "running" = "运行中";
 "running a subagent" = "正在运行一个子代理";
