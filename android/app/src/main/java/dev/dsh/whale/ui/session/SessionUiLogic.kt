@@ -1,5 +1,7 @@
 package dev.dsh.whale.ui.session
 
+
+
 import dev.dsh.whale.session.DeepLink
 import dev.dsh.whale.session.model.AgentPreset
 import dev.dsh.whale.session.model.AgentPresetRoster
@@ -386,20 +388,27 @@ data class ShareAttachmentPlan(val attachments: List<DraftAttachment>, val failu
  * Converts shared files into draft attachments atomically: any unreadable or refused file rejects the whole set,
  * so a shared draft never silently loses an image. Combined base64 frame size is checked via AttachmentLimits.
  */
-fun planShareAttachments(files: List<ShareFileInput>, text: String = ""): ShareAttachmentPlan {
+/** Localizable refusal copy; composables pass the localized set. The file name fills the placeholder. */
+data class ShareAttachmentWords(
+    val unreadable: String = "“%1\$s” could not be read from the share container.",
+    val unsupported: String = "“%1\$s” isn't a supported image. Attach a PNG, JPEG, WebP or GIF image.",
+    val empty: String = "“%1\$s” is empty. Pick another image.",
+)
+
+fun planShareAttachments(files: List<ShareFileInput>, text: String = "", words: ShareAttachmentWords = ShareAttachmentWords()): ShareAttachmentPlan {
     val failures = ArrayList<String>()
     val drafts = ArrayList<DraftAttachment>()
     for (file in files) {
         val bytes = file.bytes
         if (bytes == null) {
-            failures += "“${file.name}” could not be read from the share container."
+            failures += words.unreadable.format(file.name)
             continue
         }
         val media = file.mediaType.lowercase(Locale.ROOT)
         val draft = DraftAttachment(mediaType = media, data = bytes, name = file.name)
         val rejection = when {
-            !AttachmentLimits.isSupported(media) -> "“${file.name}” isn't a supported image. Attach a PNG, JPEG, WebP or GIF image."
-            bytes.isEmpty() -> "“${file.name}” is empty. Pick another image."
+            !AttachmentLimits.isSupported(media) -> words.unsupported.format(file.name)
+            bytes.isEmpty() -> words.empty.format(file.name)
             else -> AttachmentLimits.perAttachmentRefusal(draft)?.message
         }
         if (rejection != null) {

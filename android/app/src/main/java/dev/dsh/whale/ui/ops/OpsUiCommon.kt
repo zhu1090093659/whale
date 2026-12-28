@@ -80,7 +80,7 @@ internal fun OpsPageFrame(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier.fillMaxSize().background(WhaleTheme.colors.canvas)) {
-        WhaleTopBar(title = title, onBack = onBack, backDescription = "Back", actions = actions)
+        WhaleTopBar(title = title, onBack = onBack, backDescription = stringResource(R.string.ops_back_description), actions = actions)
         content()
     }
 }
@@ -103,7 +103,7 @@ internal fun OpsSheetFrame(
                     Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 actions()
-                IconAction(WhaleIcons.Close, "Close", onClose, size = 36.dp, iconSize = 18.dp, tint = WhaleTheme.colors.textMuted)
+                IconAction(WhaleIcons.Close, stringResource(R.string.ops_close_description), onClose, size = 36.dp, iconSize = 18.dp, tint = WhaleTheme.colors.textMuted)
             }
             Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), content = content)
         }
@@ -114,8 +114,8 @@ internal fun OpsSheetFrame(
 internal fun OpsUnavailableCard(title: String, code: String, onRetry: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth()) {
         EmptyState(
-            title = "$title unavailable on this host",
-            detail = "The host did not offer this capability ($code). Older hosts or unmounted host domains answer this way; nothing was changed.",
+            title = stringResource(R.string.ops_unavailable_title, title),
+            detail = stringResource(R.string.ops_unavailable_detail, code),
         )
         if (onRetry != null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -133,7 +133,7 @@ internal fun OpsErrorBanner(message: String?, onDismiss: (() -> Unit)? = null, a
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         tone = NoticeTone.Error,
         actionLabel = actionLabel, onAction = onAction,
-        dismissDescription = "Dismiss", onDismiss = onDismiss,
+        dismissDescription = stringResource(R.string.ops_dismiss_description), onDismiss = onDismiss,
     )
 }
 
@@ -144,7 +144,7 @@ internal fun OpsNoticeBanner(message: String?, onDismiss: (() -> Unit)? = null) 
         text = message,
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         tone = NoticeTone.Neutral,
-        dismissDescription = "Dismiss", onDismiss = onDismiss,
+        dismissDescription = stringResource(R.string.ops_dismiss_description), onDismiss = onDismiss,
     )
 }
 

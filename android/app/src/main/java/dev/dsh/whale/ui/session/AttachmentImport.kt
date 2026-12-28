@@ -153,7 +153,7 @@ suspend fun importPickedFiles(context: Context, uris: List<Uri>, sessionStore: S
             continue
         }
         val staged = sessionStore.stageFileAttachment(name = name, data = raw)
-        if (staged != null) added += 1 else failures += sessionStore.state.value.composerError ?: "Could not stage $name"
+        if (staged != null) added += 1 else failures += sessionStore.state.value.composerError ?: context.getString(R.string.session_attachment_stage_failed, name)
     }
     if (uris.size > selected.size) {
         failures += context.getString(R.string.session_attachment_partial_added, remaining, uris.size, MAX_COMPOSER_ATTACHMENTS)

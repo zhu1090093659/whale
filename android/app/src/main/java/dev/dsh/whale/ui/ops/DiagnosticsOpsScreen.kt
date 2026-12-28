@@ -150,17 +150,17 @@ private fun DiagnosticsOpsBody(
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(stringResource(R.string.ops_link_bridge), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 if (state.linkAvailability.isUnavailable) {
-                                    Text("Not available on this host (${(state.linkAvailability as? OpsAvailability.Unavailable)?.code}).", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                                    Text(stringResource(R.string.ops_not_available_on_this_host, (state.linkAvailability as? OpsAvailability.Unavailable)?.code ?: "—"), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
                                 } else state.link?.let { link ->
                                     Text("${link.server} · proto ${link.proto} / minor ${link.minor}${link.hostTag?.let { " · $it" } ?: ""}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                                    Text("Paired: ${link.paired} · push: ${link.pushMode} (${if (link.pushEnabled) "on" else "off"}) · uptime ${link.uptimeMs?.let { "${it / 1000}s" } ?: "—"}", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                                    Text(stringResource(R.string.ops_link_summary, stringResource(if (link.paired) R.string.ops_yes else R.string.ops_no), link.pushMode, stringResource(if (link.pushEnabled) R.string.ops_on else R.string.ops_off), link.uptimeMs?.let { "${it / 1000}s" } ?: "—"), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        StatusPill(if (link.gatewayOk) "gateway ${link.gatewayLatencyMs} ms" else "gateway error", if (link.gatewayOk) colors.success else colors.danger)
+                                        StatusPill(if (link.gatewayOk) stringResource(R.string.ops_gateway_ms, link.gatewayLatencyMs) else stringResource(R.string.ops_gateway_error), if (link.gatewayOk) colors.success else colors.danger)
                                         link.gatewayErrorCode?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.danger) }
                                     }
                                     Text(stringResource(R.string.ops_endpoint_mount_flags), style = MaterialTheme.typography.labelSmall, color = colors.textFaint)
                                     FlowEndpointChips(link.endpoints)
-                                } ?: OpsLoadingRow("Checking link diagnostics…")
+                                } ?: OpsLoadingRow(stringResource(R.string.ops_checking_link_diagnostics))
                                 state.linkError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
                             }
                         }
@@ -171,17 +171,19 @@ private fun DiagnosticsOpsBody(
                     if (state.readinessAvailability.isUnavailable) {
                         item(key = "readiness-unavailable") {
                             val code = (state.readinessAvailability as? OpsAvailability.Unavailable)?.code ?: "host.ops.v1"
-                            OpsUnavailableCard("Host readiness", code, onRetry = { scope.launch { store.loadReadiness() } })
+                            OpsUnavailableCard(stringResource(R.string.ops_host_readiness), code, onRetry = { scope.launch { store.loadReadiness() } })
                         }
                     } else state.readiness?.let { r ->
                         items(r.domains, key = { it.name }) { domain ->
+                            val yesWord = stringResource(R.string.ops_yes)
+                            val noWord = stringResource(R.string.ops_no)
                             ListRow(
                                 title = domain.name,
-                                subtitle = domain.flags.filterKeys { it != "available" }.entries.joinToString(", ") { (k, v) -> "$k=${if (v) "yes" else "no"}" } + (domain.mode?.let { " mode=$it" } ?: ""),
-                                trailing = { StatusPill(if (domain.available) "available" else "unavailable", if (domain.available) colors.success else colors.warning) },
+                                subtitle = domain.flags.filterKeys { it != "available" }.entries.joinToString(", ") { (k, v) -> "$k=${if (v) yesWord else noWord}" } + (domain.mode?.let { " mode=$it" } ?: ""),
+                                trailing = { StatusPill(stringResource(if (domain.available) R.string.ops_status_available else R.string.ops_status_unavailable), if (domain.available) colors.success else colors.warning) },
                             )
                         }
-                    } ?: item(key = "readiness-loading") { OpsLoadingRow("Checking host readiness…") }
+                    } ?: item(key = "readiness-loading") { OpsLoadingRow(stringResource(R.string.ops_checking_host_readiness)) }
                 }
             }
 
@@ -195,10 +197,10 @@ private fun DiagnosticsOpsBody(
                     when {
                         state.devicesAvailability.isUnavailable -> {
                             val code = (state.devicesAvailability as? OpsAvailability.Unavailable)?.code ?: "host.ops.v1"
-                            OpsUnavailableCard("Paired devices", code, onRetry = { scope.launch { store.loadDevices() } })
+                            OpsUnavailableCard(stringResource(R.string.ops_paired_devices), code, onRetry = { scope.launch { store.loadDevices() } })
                         }
-                        state.devicesLoading && state.devices.isEmpty() -> OpsLoadingRow("Loading paired devices…")
-                        state.devices.isEmpty() -> EmptyState(title = stringResource(R.string.ops_no_paired_devices_listed), detail = state.devicesError ?: "Devices paired to this bridge appear here (tokens and grants are never returned).")
+                        state.devicesLoading && state.devices.isEmpty() -> OpsLoadingRow(stringResource(R.string.ops_loading_paired_devices))
+                        state.devices.isEmpty() -> EmptyState(title = stringResource(R.string.ops_no_paired_devices_listed), detail = state.devicesError ?: stringResource(R.string.ops_no_paired_devices_detail))
                         else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(state.devices, key = { it.deviceId }) { dev ->
                                 SectionCard {
@@ -207,15 +209,15 @@ private fun DiagnosticsOpsBody(
                                             Text(dev.shortFingerprint.ifEmpty { dev.deviceId.take(12) }, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                             if (dev.isCurrent) MetaTag(stringResource(R.string.ops_this_phone), emphasized = true)
                                         }
-                                        Text("Created ${formatOpsTime(dev.createdAt)} · last seen ${formatOpsTime(dev.lastSeenAt)}", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
-                                        val pushLine = dev.pushPlatform?.let { "Push: $it${dev.pushEnvironment?.let { env -> " ($env)" } ?: ""}" } ?: "Push: not registered"
+                                        Text(stringResource(R.string.ops_created_last_seen, formatOpsTime(dev.createdAt), formatOpsTime(dev.lastSeenAt)), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                        val pushLine = dev.pushPlatform?.let { platform -> stringResource(R.string.ops_push_registered, platform) + (dev.pushEnvironment?.let { env -> " ($env)" } ?: "") } ?: stringResource(R.string.ops_push_not_registered)
                                         Text(pushLine, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                             SecondaryButton(
                                                 onClick = { confirmRevoke = dev },
                                                 enabled = state.revokingId == null,
                                                 tone = ButtonTone.Danger, compact = true,
-                                            ) { Text(if (state.revokingId == dev.deviceId) "Revoking…" else "Revoke access") }
+                                            ) { Text(stringResource(if (state.revokingId == dev.deviceId) R.string.ops_revoking else R.string.ops_revoke_access)) }
                                         }
                                     }
                                 }
@@ -232,32 +234,34 @@ private fun DiagnosticsOpsBody(
                     when {
                         state.pluginsAvailability.isUnavailable -> {
                             val code = (state.pluginsAvailability as? OpsAvailability.Unavailable)?.code ?: "diagnostics.v1"
-                            OpsUnavailableCard("Plugin inventory", code, onRetry = { scope.launch { store.loadPlugins() } })
+                            OpsUnavailableCard(stringResource(R.string.ops_plugin_inventory), code, onRetry = { scope.launch { store.loadPlugins() } })
                         }
-                        plugins == null || state.pluginsLoading -> OpsLoadingRow("Loading plugin inventory…")
+                        plugins == null || state.pluginsLoading -> OpsLoadingRow(stringResource(R.string.ops_loading_plugin_inventory))
                         else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             item(key = "plugins-summary") {
                                 Text(
-                                    "${plugins.entries.size} loader entries · ${plugins.activeCount} active${plugins.managementAvailable?.let { " · management=" + it } ?: ""}",
+                                    stringResource(R.string.ops_plugins_summary, plugins.entries.size, plugins.activeCount) + (plugins.managementAvailable?.let { " · " + stringResource(R.string.ops_plugins_management, it) } ?: ""),
                                     style = MaterialTheme.typography.bodySmall, color = colors.textMuted,
                                 )
                             }
                             items(plugins.entries, key = { it.entryId }) { entry ->
+                                val fiberNone = stringResource(R.string.ops_none)
+                                val fiberLabel = stringResource(R.string.ops_fiber_phase, entry.fiberPhase ?: fiberNone)
                                 ListRow(
                                     title = entry.title ?: entry.moduleName,
                                     subtitle = buildString {
                                         append(entry.moduleName)
-                                        append(" · fiber ${entry.fiberPhase ?: "none"}")
+                                        append(" · $fiberLabel")
                                         entry.diagnostic?.let { append(" · $it") }
                                     },
                                     icon = WhaleIcons.Tool,
                                     trailing = {
                                         StatusPill(
                                             label = when {
-                                                entry.diagnostic != null || entry.fiberPhase == "failed" -> "failed"
-                                                !entry.enabled -> "disabled"
-                                                entry.fiberPhase == "active" -> "active"
-                                                else -> entry.fiberPhase ?: "inactive"
+                                                entry.diagnostic != null || entry.fiberPhase == "failed" -> stringResource(R.string.ops_status_failed)
+                                                !entry.enabled -> stringResource(R.string.ops_status_disabled)
+                                                entry.fiberPhase == "active" -> stringResource(R.string.ops_status_active)
+                                                else -> entry.fiberPhase ?: stringResource(R.string.ops_status_inactive)
                                             },
                                             color = when {
                                                 entry.diagnostic != null || entry.fiberPhase == "failed" -> colors.danger
@@ -278,9 +282,9 @@ private fun DiagnosticsOpsBody(
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Text(group.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                                 if (group.isDefault) MetaTag(stringResource(R.string.ops_default_2))
-                                                MetaTag("${group.rows.size} rows")
+                                                MetaTag(stringResource(R.string.ops_rows_count, group.rows.size))
                                             }
-                                            group.broken?.let { Text("Composition error: $it", color = colors.danger, style = MaterialTheme.typography.bodySmall) }
+                                            group.broken?.let { Text(stringResource(R.string.ops_composition_error, it), color = colors.danger, style = MaterialTheme.typography.bodySmall) }
                                             group.rows.take(40).forEach { row ->
                                                 Text("• ${row.moduleName} [${row.enabledLabel}${row.fiberPhase?.let { ", $it" } ?: ""}]", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = colors.textMuted)
                                             }
@@ -298,12 +302,12 @@ private fun DiagnosticsOpsBody(
     confirmRevoke?.let { target ->
         AlertDialog(
             onDismissRequest = { confirmRevoke = null },
-            title = { Text(if (target.isCurrent) "Revoke THIS phone?" else "Revoke this device?") },
+            title = { Text(stringResource(if (target.isCurrent) R.string.ops_revoke_this_phone_q else R.string.ops_revoke_this_device_q)) },
             text = {
                 Text(
                     if (target.isCurrent)
-                        "This removes the calling phone itself from the host roster. The host closes this socket right after answering; you will need to pair again."
-                    else "The device is removed from the host roster immediately and all of its live sockets are closed (code 1008). It cannot reconnect with its old token."
+                        stringResource(R.string.ops_revoke_self_body)
+                    else stringResource(R.string.ops_revoke_other_body)
                 )
             },
             confirmButton = {
@@ -331,7 +335,7 @@ private fun FlowEndpointChips(endpoints: Map<String, Boolean>) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 pair.forEach { (name, mounted) ->
                     Text(
-                        "$name: ${if (mounted) "mounted" else "off"}",
+                        "$name: ${if (mounted) stringResource(R.string.ops_mounted) else stringResource(R.string.ops_off)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (mounted) colors.success else colors.textFaint,
                     )

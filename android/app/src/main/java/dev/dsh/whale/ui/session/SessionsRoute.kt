@@ -125,7 +125,12 @@ fun SessionsRoute(
         val inputs: List<ShareFileInput> = withContext(Dispatchers.IO) {
             draft.attachments.map { attachment -> prepareShareFileInput(attachment) }
         }
-        val plan = planShareAttachments(inputs, draft.text)
+        val words = ShareAttachmentWords(
+            unreadable = context.getString(R.string.session_share_file_unreadable),
+            unsupported = context.getString(R.string.session_share_file_unsupported),
+            empty = context.getString(R.string.session_share_file_empty),
+        )
+        val plan = planShareAttachments(inputs, draft.text, words)
         if (!plan.isUsable) {
             val message = context.getString(R.string.session_share_attachments_failed, plan.failures.joinToString("\n"))
             shareNotice = SessionNoticeMessage(message, isError = true)

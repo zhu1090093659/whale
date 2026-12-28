@@ -382,7 +382,7 @@ internal fun SubagentStoppedCard(
                     modifier = Modifier.weight(1f),
                 )
                 StatusPill(stringResource(R.string.session_settled), WhaleTheme.colors.success)
-                FoldChevron(open = expanded, contentDescription = if (expanded) "Collapse closing message" else "Expand closing message")
+                FoldChevron(open = expanded, contentDescription = stringResource(if (expanded) R.string.ops_collapse_closing_message else R.string.ops_expand_closing_message))
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 formatClock(time)?.let { RowMetaText(it) }
@@ -471,7 +471,7 @@ internal fun GlobalSearchSheet(
                     QuietButton(
                         onClick = { scope.launch { sessionStore.searchGlobal(search.query, loadMore = true) } },
                         enabled = !search.loadingMore,
-                    ) { Text(if (search.loadingMore) "Loading…" else "Load more") }
+                    ) { Text(stringResource(if (search.loadingMore) R.string.ops_generic_loading else R.string.ops_load_more)) }
                 }
             }
         }

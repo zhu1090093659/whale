@@ -303,8 +303,8 @@ internal fun SessionDetailPane(
                     IconAction(WhaleIcons.More, stringResource(R.string.session_menu_cd), { overflowMenu = true })
                     WhaleMenu(expanded = overflowMenu, onDismissRequest = { overflowMenu = false }) {
                         WhaleMenuItem(stringResource(R.string.session_jump_to_turn), { overflowMenu = false; activeSheet = DetailSheet.TURNS }, icon = WhaleIcons.Turn)
-                        if (state.searchSupported) WhaleMenuItem("Search all sessions", { overflowMenu = false; activeSheet = DetailSheet.GLOBAL_SEARCH }, icon = WhaleIcons.Search)
-                        if (state.queueSupported) WhaleMenuItem("Host queue", { overflowMenu = false; scope.launch { sessionStore.refreshQueue(sessionId) } }, icon = WhaleIcons.Queued)
+                        if (state.searchSupported) WhaleMenuItem(stringResource(R.string.ops_search_all_sessions), { overflowMenu = false; activeSheet = DetailSheet.GLOBAL_SEARCH }, icon = WhaleIcons.Search)
+                        if (state.queueSupported) WhaleMenuItem(stringResource(R.string.ops_host_queue), { overflowMenu = false; scope.launch { sessionStore.refreshQueue(sessionId) } }, icon = WhaleIcons.Queued)
                         WhaleMenuItem(stringResource(R.string.session_subagent_runs), { overflowMenu = false; activeSheet = DetailSheet.THREADS }, icon = WhaleIcons.Agent)
                         WhaleMenuItem(stringResource(R.string.session_background_jobs), { overflowMenu = false; activeSheet = DetailSheet.JOBS }, icon = WhaleIcons.Jobs)
                         WhaleMenuItem(stringResource(R.string.session_topic_threads), { overflowMenu = false; activeSheet = DetailSheet.TOPIC_THREADS }, icon = WhaleIcons.Thread)
@@ -681,7 +681,7 @@ internal fun SessionDetailPane(
                                     icon = WhaleIcons.Attach,
                                 )
                                 if (state.promptFilesSupported) WhaleMenuItem(
-                                    label = "Attach files",
+                                    label = stringResource(R.string.ops_attach_files),
                                     onClick = { attachMenu = false; pickFilesLauncher.launch("*/*") },
                                     icon = WhaleIcons.Download,
                                 )
