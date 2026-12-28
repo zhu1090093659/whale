@@ -208,8 +208,8 @@ struct ScheduleOpsTests {
 
   @Test func listPaginationAndFilterPayloads() async {
     let fake = FakeOpsTransport(capabilities: [ProtocolV1.scheduleCapability])
-    let list1 = .object(["items": .array([scheduleEntry(id: "a"), scheduleEntry(id: "b")]), "shown": .int(2), "total": .int(3), "limit": .int(2), "offset": .int(0)])
-    let list2 = .object(["items": .array([scheduleEntry(id: "c", title: "Third")]), "shown": .int(1), "total": .int(3), "limit": .int(2), "offset": .int(2)])
+    let list1: JSONValue = .object(["items": .array([scheduleEntry(id: "a"), scheduleEntry(id: "b")]), "shown": .int(2), "total": .int(3), "limit": .int(2), "offset": .int(0)])
+    let list2: JSONValue = .object(["items": .array([scheduleEntry(id: "c", title: "Third")]), "shown": .int(1), "total": .int(3), "limit": .int(2), "offset": .int(2)])
     await fake.succeed(list1, for: ScheduleOpsMethod.list)
     await fake.succeed(list2, for: ScheduleOpsMethod.list)
     let store = ScheduleOpsStore(transport: fake, pageSize: 2)
@@ -290,7 +290,7 @@ struct ScheduleOpsTests {
 
   @Test func scheduleChangedSignalRefreshesAndHistoryDeduplicates() async throws {
     let fake = FakeOpsTransport()
-    let page1 = .object(["items": .array([scheduleEntry()]), "shown": .int(1), "total": .int(1), "limit": .int(50), "offset": .int(0)])
+    let page1: JSONValue = .object(["items": .array([scheduleEntry()]), "shown": .int(1), "total": .int(1), "limit": .int(50), "offset": .int(0)])
     await fake.succeed(page1, for: ScheduleOpsMethod.list)
     await fake.succeed(page1, for: ScheduleOpsMethod.list)
     let store = ScheduleOpsStore(transport: fake)
@@ -299,8 +299,8 @@ struct ScheduleOpsTests {
     try await Task.sleep(for: .milliseconds(450))
     #expect(await fake.calls(for: ScheduleOpsMethod.list).count == 2)
 
-    let r1 = .object(["messageId": .string("m2"), "targetSessionId": .string("s1"), "deliveredAt": .string("t2"), "scheduledAt": .string("t2")])
-    let r2 = .object(["messageId": .string("m1"), "targetSessionId": .string("s1"), "deliveredAt": .string("t1"), "scheduledAt": .string("t1")])
+    let r1: JSONValue = .object(["messageId": .string("m2"), "targetSessionId": .string("s1"), "deliveredAt": .string("t2"), "scheduledAt": .string("t2")])
+    let r2: JSONValue = .object(["messageId": .string("m1"), "targetSessionId": .string("s1"), "deliveredAt": .string("t1"), "scheduledAt": .string("t1")])
     await fake.succeed(.object(["records": .array([r1]), "nextBefore": .string("m2"), "retention": .object(["days": .int(7), "records": .int(100)])]), for: ScheduleOpsMethod.history)
     await fake.succeed(.object(["records": .array([r1, r2]), "retention": .object(["days": .int(7), "records": .int(100)])]), for: ScheduleOpsMethod.history)
     await store.loadHistory(id: "sc-1", reset: true)
@@ -611,7 +611,7 @@ struct DiagnosticsAndDevicesTests {
   }
 
   @Test func pluginMetaLocalizedAndPresetRowsParse() {
-    let snap = .object([
+    let snap: JSONValue = .object([
       "managementAvailable": .bool(false),
       "entries": .array([
         .object(["entryId": .string("e1"), "moduleName": .string("@scope/mod-a"), "enabled": .bool(true), "fiberPhase": .string("active"), "meta": .object(["title": .string("Alpha"), "description": .object(["en": .string("Desc en")])])]),
@@ -630,7 +630,7 @@ struct DiagnosticsAndDevicesTests {
 
   @Test func devicesRevokeRemovesRowAndSelfRevokeIsHandledWithoutRetry() async {
     let fake = FakeOpsTransport()
-    let listJSON = .object(["devices": .array([
+    let listJSON: JSONValue = .object(["devices": .array([
       .object(["deviceId": .string("dev-self"), "fingerprint": .string("abcdef0123456789"), "current": .bool(true), "lastSeenAt": .double(1_700_000_000_000)]),
       .object(["deviceId": .string("dev-other"), "fingerprint": .string("ffeeddccbbaa"), "createdAt": .int(1_700_000_000_000)]),
     ])])
@@ -666,7 +666,7 @@ struct DiagnosticsAndDevicesTests {
 
   @Test func devicesRevokeRequiresRevokedTrueAndNeverConfirmsUncertainSelfRevoke() async {
     let fake = FakeOpsTransport()
-    let listJSON = .object(["devices": .array([
+    let listJSON: JSONValue = .object(["devices": .array([
       .object(["deviceId": .string("dev-self"), "fingerprint": .string("abcdef0123456789"), "current": .bool(true)]),
       .object(["deviceId": .string("dev-other"), "fingerprint": .string("ffeeddccbbaa")]),
     ])])

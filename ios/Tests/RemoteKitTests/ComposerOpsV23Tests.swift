@@ -8,7 +8,7 @@ private final class PromptPayloadBox: SessionPromptTransport, @unchecked Sendabl
   private let reply: JSONValue
   init(reply: JSONValue = .object(["accepted": .bool(true)])) { self.reply = reply }
   func sendPrompt(_ payload: JSONValue) async throws -> JSONValue {
-    lock.lock(); sent.append(payload); lock.unlock()
+    lock.withLock { sent.append(payload) }
     return reply
   }
   var payloads: [JSONValue] { lock.lock(); defer { lock.unlock() }; return sent }
@@ -407,9 +407,10 @@ private final class QueueSessionOpsBox: SessionOpsTransport, @unchecked Sendable
   func set(_ reply: JSONValue) { lock.lock(); self.reply = reply; lock.unlock() }
   var queueCallCount: Int { lock.lock(); defer { lock.unlock() }; return calls }
   func request(_ method: String, payload: JSONValue) async throws -> JSONValue {
-    lock.lock(); defer { lock.unlock() }
-    if method == ProtocolV1.Method.sessionQueue { calls += 1 }
-    return reply
+    return lock.withLock {
+      if method == ProtocolV1.Method.sessionQueue { calls += 1 }
+      return reply
+    }
   }
 }
 
@@ -418,7 +419,7 @@ private final class DisconnectedPromptBox: SessionPromptTransport, @unchecked Se
   private var sent = 0
   var count: Int { lock.lock(); defer { lock.unlock() }; return sent }
   func sendPrompt(_ payload: JSONValue) async throws -> JSONValue {
-    lock.lock(); sent += 1; lock.unlock()
+    lock.withLock { sent += 1 }
     throw BridgeRequestFailure.disconnected(method: ProtocolV1.Method.sessionPrompt)
   }
 }
