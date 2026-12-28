@@ -81,7 +81,7 @@ public enum FileMentionGrammar {
   public static func isAbsolutePath(_ path: String) -> Bool {
     if path.hasPrefix("/") || path.hasPrefix("\\\\") { return true }
     let scalars = Array(path.unicodeScalars)
-    guard scalars.count >= 3, scalars[0].properties.isLetter, scalars[1] == ":" else { return false }
+    guard scalars.count >= 3, scalars[0].properties.isAlphabetic, scalars[1] == ":" else { return false }
     return scalars[2] == "/" || scalars[2] == "\\"
   }
 

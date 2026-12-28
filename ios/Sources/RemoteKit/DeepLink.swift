@@ -129,8 +129,9 @@ final class ApprovalDeepLinkInbox: @unchecked Sendable {
     values[sessionID] = approvalID
     while order.count > 32 { let oldest = order.removeFirst(); values.removeValue(forKey: oldest) }
     lock.unlock()
-    DispatchQueue.main.async { [notificationName] in
-      NotificationCenter.default.post(name: notificationName, object: nil)
+    let name = Self.notificationName
+    DispatchQueue.main.async {
+      NotificationCenter.default.post(name: name, object: nil)
     }
   }
 
