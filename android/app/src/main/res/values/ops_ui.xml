@@ -349,4 +349,13 @@
     <string name="ops_pending">pending</string>
     <string name="ops_multi_host_footer">Aggregate approvals/questions across paired hosts; per-host push registration and preferences.</string>
     <string name="ops_session_ops_footer">Jobs output/stop, read-only files, interactive terminals and schedules are also in a session\'s menu.</string>
+    <string name="ops_choose_a_workspace">Choose a workspace</string>
+    <string name="ops_workspace_sessions_count">%1$d session(s)</string>
+    <string name="ops_no_recorded_workspace">No recorded workspace</string>
+    <string name="ops_change_workspace">Change workspace</string>
+    <string name="ops_back_to_workspaces">‹ Workspaces</string>
+    <string name="ops_sessions_in_this_workspace">Sessions in this workspace</string>
+    <string name="ops_pick_a_workspace_to_browse">Pick a workspace to browse its read-only files.</string>
+    <string name="ops_pick_a_workspace_to_see_its_jobs">Pick a workspace to see the jobs it owns.</string>
+    <string name="ops_pick_a_workspace_for_terminals">Pick a workspace to see its terminals.</string>
 </resources>

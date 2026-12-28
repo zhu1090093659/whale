@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.dsh.whale.ops.OpsAvailability
+import dev.dsh.whale.ops.SessionScopeOption
 import dev.dsh.whale.ops.TerminalAttachmentState
 import dev.dsh.whale.ops.TerminalOpsStore
 import dev.dsh.whale.ui.components.ButtonTone
@@ -86,6 +87,7 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
     val waitingLabel = stringResource(R.string.ops_waiting_for_snapshot)
     val shellLabel = stringResource(R.string.ops_shell)
     var chosenSessionId by remember(fixedSessionId) { mutableStateOf(fixedSessionId) }
+    var chosenOption by remember { mutableStateOf<SessionScopeOption?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<String?>(null) }
     var closeTarget by remember { mutableStateOf<String?>(null) }
@@ -204,14 +206,19 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
     } else {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (chosenSessionId == null) {
+                // Entry: the workspace list first, the same shape as the session list.
                 if (transport != null) {
-                    SessionScopePicker(
-                        transport = transport, selectedSessionId = chosenSessionId,
-                        onSelect = { opt -> chosenSessionId = opt.id },
+                    WorkspaceScopePicker(
+                        transport = transport,
+                        onSelect = { opt -> chosenOption = opt; chosenSessionId = opt.id },
                     )
                 }
-                Text(stringResource(R.string.ops_terminals_are_scoped_to_a_session_agentid_pick_o), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
             } else {
+                ScopeHeader(
+                    title = chosenOption?.title ?: chosenSessionId.orEmpty(),
+                    subtitle = chosenOption?.cwd,
+                    onChange = { chosenOption = null; chosenSessionId = null },
+                )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     SecondaryButton(onClick = {
                         scope.launch { store.list(chosenSessionId!!); store.loadShells(chosenSessionId!!) }

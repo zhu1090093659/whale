@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.dsh.whale.ops.JobOpsStore
 import dev.dsh.whale.ops.OpsAvailability
+import dev.dsh.whale.ops.SessionScopeOption
 import dev.dsh.whale.session.model.JobScope
 import dev.dsh.whale.session.model.JobView
 import dev.dsh.whale.ui.components.ButtonTone
@@ -79,6 +80,7 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
     val scope = rememberCoroutineScope()
     val colors = WhaleTheme.colors
     var chosenSessionId by remember(fixedSessionId) { mutableStateOf(fixedSessionId) }
+    var chosenOption by remember { mutableStateOf<SessionScopeOption?>(null) }
     var selectedTab by remember(chosenSessionId) { mutableStateOf(if (chosenSessionId != null) JobScope.SESSION else JobScope.UNOWNED) }
     var confirmKill by remember { mutableStateOf(false) }
 
@@ -152,20 +154,31 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
                 }
             }
         }
+    } else if (fixedSessionId == null && chosenSessionId == null) {
+        // Entry: the workspace list first, then this page's own tabs.
+        val transport = rememberBridgeOpsTransport()
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OpsErrorBanner(state.rosterError, onDismiss = { store.clearFeedback() })
+            Text(stringResource(R.string.ops_pick_a_workspace_to_see_its_jobs), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+            if (transport != null) {
+                WorkspaceScopePicker(
+                    transport = transport,
+                    onSelect = { opt ->
+                        chosenOption = opt
+                        chosenSessionId = opt.id
+                        selectedTab = JobScope.SESSION
+                    },
+                )
+            }
+        }
     } else {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (fixedSessionId == null) {
-                val transport = rememberBridgeOpsTransport()
-                if (transport != null) {
-                    SessionScopePicker(
-                        transport = transport,
-                        selectedSessionId = chosenSessionId,
-                        onSelect = { opt ->
-                            chosenSessionId = opt.id
-                            selectedTab = JobScope.SESSION
-                        },
-                    )
-                }
+                ScopeHeader(
+                    title = chosenOption?.title ?: chosenSessionId.orEmpty(),
+                    subtitle = chosenOption?.cwd,
+                    onChange = { chosenOption = null; chosenSessionId = null },
+                )
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterPill(selected = selectedTab == JobScope.SESSION, enabled = chosenSessionId != null, onClick = { selectedTab = JobScope.SESSION }, label = { Text(stringResource(R.string.ops_this_session)) })

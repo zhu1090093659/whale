@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import dev.dsh.whale.ops.FileOpsStore
 import dev.dsh.whale.ops.FilePreviewMode
 import dev.dsh.whale.ops.OpsAvailability
+import dev.dsh.whale.ops.SessionScopeOption
 import dev.dsh.whale.ops.WorkspacePath
 import dev.dsh.whale.ui.components.EmptyState
 import dev.dsh.whale.ui.components.FilterPill
@@ -79,6 +80,8 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
     var showPathInput by remember { mutableStateOf(false) }
     var pathInput by remember { mutableStateOf("") }
     var pendingCwdSession by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    var chosenOption by remember { mutableStateOf<SessionScopeOption?>(null) }
+    var picking by remember { mutableStateOf(false) }
 
     var scopeLookupDone by remember(fixedSessionId, initialPath) { mutableStateOf(false) }
     LaunchedEffect(fixedSessionId, initialPath, transport) {
@@ -110,37 +113,47 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
         }
         return
     }
-    if (state.scopeId == null && fixedSessionId == null) {
+    if (fixedSessionId == null && (state.scopeId == null || picking)) {
+        val chosen = pendingCwdSession
+        if (chosen == null) {
+            // Entry: the workspace list first, the same shape as the session list.
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(stringResource(R.string.ops_pick_a_workspace_to_browse), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                if (transport != null) {
+                    WorkspaceScopePicker(
+                        transport = transport,
+                        onSelect = { opt ->
+                            chosenOption = opt
+                            pendingCwdSession = opt.id to opt.cwd
+                            if (opt.cwd != null) {
+                                scope.launch { store.openScope(opt.id, opt.cwd); picking = false }
+                            } else {
+                                pathInput = ""
+                                showPathInput = true
+                            }
+                        },
+                    )
+                }
+            }
+            return
+        }
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(stringResource(R.string.ops_choose_a_session_to_browse_its_read_only_workspa), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
-            if (transport != null) {
-                SessionScopePicker(
-                    transport = transport, selectedSessionId = pendingCwdSession?.first,
-                    onSelect = { opt ->
-                        pendingCwdSession = opt.id to opt.cwd
-                        if (opt.cwd != null) {
-                            scope.launch { store.openScope(opt.id, opt.cwd) }
-                        } else {
-                            pathInput = ""
-                            showPathInput = true
-                        }
-                    },
-                )
-            }
-            if (pendingCwdSession?.second == null && pendingCwdSession != null) {
-                Text(stringResource(R.string.ops_this_session_has_no_recorded_cwd_enter_an_absolu), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
-            }
+            ScopeHeader(
+                title = chosenOption?.title ?: chosen.first,
+                subtitle = stringResource(R.string.ops_no_recorded_workspace),
+                onChange = { chosenOption = null; pendingCwdSession = null },
+            )
+            Text(stringResource(R.string.ops_this_session_has_no_recorded_cwd_enter_an_absolu), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
             OutlinedTextField(
                 value = pathInput, onValueChange = { pathInput = it },
                 label = { Text(stringResource(R.string.ops_absolute_directory_path)) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             )
             SecondaryButton(onClick = {
-                val scopeId = pendingCwdSession?.first ?: fixedSessionId
-                if (scopeId != null && WorkspacePath.isAbsolute(pathInput)) {
-                    scope.launch { store.openScope(scopeId, pathInput.trim()) }
+                if (WorkspacePath.isAbsolute(pathInput)) {
+                    scope.launch { store.openScope(chosen.first, pathInput.trim()); picking = false }
                     showPathInput = false
                 }
-            }, enabled = WorkspacePath.isAbsolute(pathInput) && pendingCwdSession != null) { Text(stringResource(R.string.ops_open_directory)) }
+            }, enabled = WorkspacePath.isAbsolute(pathInput)) { Text(stringResource(R.string.ops_open_directory)) }
         }
         return
     }
@@ -198,6 +211,13 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
     }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (fixedSessionId == null) {
+            ScopeHeader(
+                title = chosenOption?.title ?: state.scopeId.orEmpty(),
+                subtitle = chosenOption?.cwd,
+                onChange = { picking = true },
+            )
+        }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             IconAction(WhaleIcons.Back, stringResource(R.string.ops_parent_directory), onClick = { scope.launch { store.goUp() } }, size = 32.dp, iconSize = 16.dp)
             state.breadcrumbs.forEach { (label, path) ->
