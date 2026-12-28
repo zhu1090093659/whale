@@ -472,6 +472,31 @@ data class BoardTask(
     val hidden: Boolean = false,
     val team: BoardTeamPayload? = null,
 ) {
+    fun applying(patch: BoardTaskPatch, nowMillis: Long): BoardTask {
+        fun target(value: String?): String? = value?.trim()?.takeIf { it.isNotEmpty() }
+        val nextTags = when (val update = patch.tags) {
+            BoardTagUpdate.Unchanged -> tags
+            BoardTagUpdate.Clear -> emptyList()
+            is BoardTagUpdate.Set -> update.tags
+        }
+        return copy(
+            title = patch.title?.trim() ?: title,
+            description = patch.description?.trim() ?: description,
+            prompt = patch.prompt?.trim() ?: prompt,
+            updatedAt = nowMillis,
+            tags = nextTags,
+            workspaceId = if (patch.workspaceId != null) target(patch.workspaceId) else workspaceId,
+            mode = if (patch.mode != null) target(patch.mode) else mode,
+            permission = if (patch.permission != null) target(patch.permission) else permission,
+            model = if (patch.model != null) target(patch.model) else model,
+            reasoningEffort = if (patch.reasoningEffort != null) target(patch.reasoningEffort) else reasoningEffort,
+            reuseSession = patch.reuseSession ?: reuseSession,
+            teamRun = patch.teamRun ?: teamRun,
+            goalRun = patch.goalRun ?: goalRun,
+            skipVerification = patch.skipVerification ?: skipVerification,
+        )
+    }
+
     val column: BoardColumn? get() = BoardColumn.fromWire(status)
     val isArchived: Boolean get() = archivedAt != null
     val isOnBoard: Boolean get() = !isArchived && !hidden
@@ -734,8 +759,8 @@ data class BoardSnapshot(
     )
 
     /**
-     * Optimistic local projection for UI-only reversible moves. Actions that create executions,
-     * mutate content or change schedules never fake a local result and return null.
+     * Optimistic local projection for reversible card field edits. Actions that create executions
+     * or change schedules never fake a local result and return null.
      */
     fun projecting(action: BoardAction, nowMillis: Long = System.currentTimeMillis()): BoardSnapshot? {
         return when (action) {
@@ -764,8 +789,14 @@ data class BoardSnapshot(
                 if (tasks.none { it.id == action.taskId }) return null
                 copy(tasks = tasks.filterNot { it.id == action.taskId })
             }
+            is BoardAction.Update -> {
+                val index = tasks.indexOfFirst { it.id == action.taskId }
+                if (index < 0) return null
+                copy(tasks = tasks.toMutableList().also { list ->
+                    list[index] = list[index].applying(action.patch, nowMillis)
+                })
+            }
             is BoardAction.Create,
-            is BoardAction.Update,
             is BoardAction.Settle,
             is BoardAction.ResetVerification,
             is BoardAction.RecordExternalOutcome,
@@ -823,25 +854,38 @@ data class BoardSnapshot(
 
 data class BoardOptions(
     val acceptance: BoardAcceptanceOptions? = null,
+    val directCatalog: BoardModelCatalog? = null,
+    val legacyCatalog: BoardModelCatalog? = null,
     val sessionDefaultPermission: String? = null,
     val cardDefaults: BoardCardDefaults? = null,
     val maxSubtaskDepth: Int? = null,
     val teamRunAvailable: Boolean? = null,
     val goalRunEnabled: Boolean? = null,
 ) {
-    val catalog: BoardModelCatalog? get() = acceptance?.catalog
+    val catalog: BoardModelCatalog?
+        get() = directCatalog ?: legacyCatalog
+            ?: acceptance?.catalog?.takeIf { it.defaultRoute != null || it.groups.isNotEmpty() }
 
     companion object {
         fun parse(value: JsonElement?): BoardOptions? {
             val obj = value as? JsonObject ?: return null
             val meta = obj.wireObj("meta")
+            val acceptance = BoardAcceptanceOptions.parse(obj["verification"])
+            val directCatalog = (obj["catalog"] as? JsonObject)?.let(BoardModelCatalog::parse)
+                ?.takeIf { it.defaultRoute != null || it.groups.isNotEmpty() }
+            val legacyCatalog = (obj.wireObj("verification")?.get("catalog") as? JsonObject)
+                ?.let(BoardModelCatalog::parse)
             return BoardOptions(
-                acceptance = BoardAcceptanceOptions.parse(obj["verification"]),
-                sessionDefaultPermission = meta?.wireString("sessionDefaultPermission"),
-                cardDefaults = BoardCardDefaults.parse(meta?.get("cardDefaults")),
-                maxSubtaskDepth = meta?.wireInt("maxSubtaskDepth"),
-                teamRunAvailable = meta?.wireBool("teamRunAvailable"),
-                goalRunEnabled = meta?.wireBool("goalRunEnabled"),
+                acceptance = acceptance,
+                directCatalog = directCatalog,
+                legacyCatalog = legacyCatalog,
+                sessionDefaultPermission = meta?.wireString("sessionDefaultPermission")
+                    ?: obj.wireString("sessionDefaultPermission"),
+                cardDefaults = BoardCardDefaults.parse(meta?.get("cardDefaults"))
+                    ?: BoardCardDefaults.parse(obj["cardDefaults"]),
+                maxSubtaskDepth = meta?.wireInt("maxSubtaskDepth") ?: obj.wireInt("maxSubtaskDepth"),
+                teamRunAvailable = meta?.wireBool("teamRunAvailable") ?: obj.wireBool("teamRunAvailable"),
+                goalRunEnabled = meta?.wireBool("goalRunEnabled") ?: obj.wireBool("goalRunEnabled"),
             )
         }
     }

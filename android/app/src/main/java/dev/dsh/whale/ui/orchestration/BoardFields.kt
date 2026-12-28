@@ -142,7 +142,8 @@ internal fun ModelSelectField(
 ) {
     var showPicker by remember { mutableStateOf(false) }
     val label = if (qualifiedModel.isNullOrBlank()) stringResource(R.string.orch_board_default) else modelDisplayLabel(modelOptions, qualifiedModel)
-    val isOutsideCatalog = !qualifiedModel.isNullOrBlank() && !BoardRules.isCatalogModel(catalog, qualifiedModel)
+    val isOutsideCatalog = catalog != null && catalog.groups.isNotEmpty() && !qualifiedModel.isNullOrBlank() &&
+        !BoardRules.isCatalogModel(catalog, qualifiedModel)
     Column(modifier = modifier) {
         SelectableValueRow(
             title = title,

@@ -859,3 +859,88 @@ func TestFCMLogsNeverLeakSecrets(t *testing.T) {
 		t.Fatal("log leaked private key PEM body")
 	}
 }
+
+func TestFCMRelayMetadataWhitelist(t *testing.T) {
+	t.Parallel()
+
+	t.Run("FCM data mirrors whitelist metadata and category", func(t *testing.T) {
+		t.Parallel()
+		f := newFCMFixture(t, nil)
+		h := f.harness
+		_, rt := f.registerAndroidRelay("fcm-meta-wl", nil)
+		qcat := "dev.dsh.Whale.category.question.ee8dcfd4f2014210"
+		cases := []struct {
+			name      string
+			event     string
+			extra     map[string]any
+			wantExtra map[string]string
+		}{
+			{
+				name:      "approval with hostTag and approvalId",
+				event:     "approval",
+				extra:     map[string]any{"hostTag": "mac", "approvalId": "ap-9"},
+				wantExtra: map[string]string{"category": pushApprovalCategory, "hostTag": "mac", "approvalId": "ap-9"},
+			},
+			{
+				name:      "question derives category from questionKey",
+				event:     "question",
+				extra:     map[string]any{"questionKey": "s-1/c-1", "hostTag": "studio"},
+				wantExtra: map[string]string{"category": qcat, "questionKey": "s-1/c-1", "hostTag": "studio"},
+			},
+			{
+				name:  "question explicit category and invalid extras dropped",
+				event: "question",
+				extra: map[string]any{
+					"category":    pushQuestionCategoryPrefix + "0123456789abcdef",
+					"questionKey": 123, "hostTag": strings.Repeat("h", pushMaxHostTagLen+1),
+					"approvalId": map[string]any{"bad": true},
+				},
+				wantExtra: map[string]string{"category": pushQuestionCategoryPrefix + "0123456789abcdef"},
+			},
+			{
+				name:      "invalid category dropped",
+				event:     "question",
+				extra:     map[string]any{"category": pushQuestionCategoryPrefix + "BAD"},
+				wantExtra: map[string]string{},
+			},
+			{
+				name:  "legacy turn-end omits metadata and category",
+				event: "turn-end",
+				extra: map[string]any{
+					"category": pushApprovalCategory,
+					"text":     "SECRET_TEXT", "content": "SECRET_CONTENT", "tool": "Bash", "path": "/secret/path",
+				},
+				wantExtra: map[string]string{},
+			},
+		}
+		for i, tc := range cases {
+			p := map[string]any{"event": tc.event, "sessionId": "fcm-meta-" + fmt.Sprint(i)}
+			for k, v := range tc.extra {
+				p[k] = v
+			}
+			res := f.relay(rt, p)
+			h.expectStatus(res, http.StatusOK, tc.name)
+			h.check(res.body["delivered"] == 1.0, "%s delivered: %v", tc.name, res.body)
+		}
+		sends := f.fcm.sends()
+		h.check(len(sends) == len(cases), "send count %d want %d", len(sends), len(cases))
+		for i, tc := range cases {
+			msg := sends[i].Body["message"].(map[string]any)
+			_, hasNotif := msg["notification"]
+			data := msg["data"].(map[string]any)
+			h.check(!hasNotif && len(data) == 5+len(tc.wantExtra), "%s data key set: %v", tc.name, data)
+			h.check(data["s"] == "fcm-meta-"+fmt.Sprint(i) && data["st"] == tc.event, "%s base fields: %v", tc.name, data)
+			for k, want := range tc.wantExtra {
+				v, ok := data[k].(string)
+				h.check(ok && v == want, "%s data[%s] = %v want %q", tc.name, k, data[k], want)
+			}
+			for k, v := range data {
+				_, isStr := v.(string)
+				h.check(isStr, "%s data value %s must be string: %T", tc.name, k, v)
+			}
+			for _, leaked := range []string{"SECRET_TEXT", "SECRET_CONTENT", "/secret/path", `"tool"`} {
+				h.check(!strings.Contains(sends[i].Raw, leaked), "%s leaked %s: %s", tc.name, leaked, sends[i].Raw)
+			}
+		}
+	})
+}

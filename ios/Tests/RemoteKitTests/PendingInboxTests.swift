@@ -61,16 +61,17 @@ private func drawnRows(_ sessions: [RemoteSession], run: SessionRun, pending: Pe
     let rows = Roster.sections(sessions, query: RosterQuery()).first?.rows ?? []
     #expect(rows.map(\.waitingOnYou) == [false])
   }
-  @Test("an approval gets one row per session, and the newest summary is the one it shows") func oneApprovalRowPerSession() {
+  @Test("each approval id gets its own row, even when one session has several open cards") func oneApprovalRowPerApproval() {
     let sessions = [row("a"), row("b")]
     let inbox = PendingInbox.build(sessions: sessions, questions: [], approvals: [approval("ap1", session: "a", summary: "run the tests once"), approval("ap2", session: "b", summary: "read the logs"), approval("ap3", session: "a", summary: "run the tests twice")], names: [:], run: run(sessions))
-    #expect(inbox.approvals.count == 2)
+    #expect(inbox.approvals.count == 3)
     #expect(inbox.waitingCount == 2)
-    let first = inbox.approvals.first { $0.sessionID == "a" }
-    #expect(first?.key == "ap3")
-    #expect(first?.headline == "run the tests twice")
-    #expect(first?.detail == "bash")
-    #expect(inbox.approvals.map(\.sessionID) == ["a", "b"])
+    #expect(inbox.approvals.map(\.key) == ["ap1", "ap2", "ap3"])
+    #expect(Set(inbox.approvals.map(\.id)).count == 3)
+    let secondForA = inbox.approvals.filter { $0.sessionID == "a" }.last
+    #expect(secondForA?.key == "ap3")
+    #expect(secondForA?.headline == "run the tests twice")
+    #expect(secondForA?.detail == "bash")
   }
   @Test("an approval the host did not describe still says what it is asking") func undescribedApproval() {
     let sessions = [row("a")]

@@ -9,6 +9,7 @@ final class IntentRuntime {
   private let log: EventLog
   private let secrets: SecretStore
   private var store: SessionStore?
+  private var bridgeClient: BridgeClient?
   init(
     descriptor: ConnectionDescriptor? = nil,
     log: EventLog = EventLog(fileStem: "dsh-remote-intents"),
@@ -55,6 +56,11 @@ final class IntentRuntime {
       let row = try Self.row(store, draft.sessionID)
       await store.open(sessionID: draft.sessionID)
       self.log.write("INTENT", "prompt requestId=" + draft.requestID + " (\(draft.text.count) char(s))")
+      if let transport = bridgeClient {
+        let readiness = await LongRunReadinessGate.check(transport: transport, linkIsLive: store.link.isLive)
+        log.write("INTENT", "readiness before send: \(readiness.summary)")
+        guard readiness.canProceed else { throw ShortcutFailure.refused(report: readiness.summary) }
+      }
       let sent = await store.send(draft.text)
       guard sent else { throw ShortcutFailure.refused(report: store.composerError ?? store.errorMessage ?? "宿主没有接受这条消息。") }
       return self.entity(for: row, in: store, running: Roster.runningIDs(store.sessions))
@@ -94,6 +100,11 @@ final class IntentRuntime {
       let text = (firstMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       if !text.isEmpty {
         await store.open(sessionID: sessionID)
+        if let transport = bridgeClient {
+          let readiness = await LongRunReadinessGate.check(transport: transport, linkIsLive: store.link.isLive)
+          log.write("INTENT", "readiness before first message: \(readiness.summary)")
+          guard readiness.canProceed else { throw ShortcutFailure.refused(report: readiness.summary) }
+        }
         guard await store.send(text) else { throw ShortcutFailure.refused(report: store.composerError ?? "会话建好了，但首条消息没有发出去。") }
       }
       if let row = store.sessions.first(where: { $0.id == sessionID }) {
@@ -219,6 +230,7 @@ final class IntentRuntime {
       cache: nil,
       launchCache: nil)
     self.store = store
+    self.bridgeClient = client
     await store.adoptStoredToken()
     log.write("INTENT", action + ": dialling " + target.origin.absoluteString
       + (target.lan.map { ", lan=\($0.absoluteString)" } ?? "")
@@ -247,6 +259,7 @@ final class IntentRuntime {
     guard let store else { return }
     store.stop()
     self.store = nil
+    self.bridgeClient = nil
     log.write("INTENT", action + ": socket closed")
   }
   private func lockedBeforeFirstUnlock(_ vault: any DeviceCredentialVault) -> ShortcutFailure? {

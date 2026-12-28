@@ -6,6 +6,7 @@ import dev.dsh.whale.session.cache.CachedPendingApproval
 import dev.dsh.whale.session.cache.CachedPendingQuestion
 import dev.dsh.whale.session.cache.CachedUISurface
 import dev.dsh.whale.session.cache.SessionCacheStore
+import dev.dsh.whale.session.model.ApprovalListAnswer
 import dev.dsh.whale.session.model.ApprovalPrompt
 import dev.dsh.whale.session.model.QuestionRequest
 import dev.dsh.whale.session.model.Questions
@@ -43,6 +44,7 @@ internal class CardsController(
     private val questionArrivalGen = HashMap<String, Long>()
     private val uiArrivalGen = HashMap<String, Long>()
     private val approvalArrivedAt = HashMap<String, Double>()
+    private val approvalArrivalGen = HashMap<String, Long>()
     private val questionSortAt = HashMap<String, Double>()
     private val uiSortAt = HashMap<String, Double>()
     private val questionRetiredGen = HashMap<String, Long>()
@@ -94,6 +96,7 @@ internal class CardsController(
             val expiredSet = expired.toSet()
             for (id in expired) {
                 approvalArrivedAt.remove(id)
+                approvalArrivalGen.remove(id)
                 approvalRetiredGen[id] = nextGenLocked()
             }
             updateState { s -> s.copy(approvals = s.approvals.filterNot { it.id in expiredSet }) }
@@ -119,15 +122,22 @@ internal class CardsController(
         synchronized(lock) {
             pruneExpiredApprovals()
             approvalRetiredGen.remove(prompt.id)
+            approvalArrivalGen[prompt.id] = nextGenLocked()
             val nowMs = nowMillis()
             val arrivedAt = approvalArrivedAt[prompt.id] ?: (nowMs.toDouble()).also { approvalArrivedAt[prompt.id] = it }
-            val exists = readState().approvals.any { it.id == prompt.id }
+            val existing = readState().approvals.firstOrNull { it.id == prompt.id }
+            val merged = prompt.copy(
+                callId = prompt.callId ?: existing?.callId,
+                reason = prompt.reason ?: existing?.reason,
+                createdAt = prompt.createdAt ?: existing?.createdAt,
+            )
+            val exists = existing != null
             updateState { s ->
-                val next = if (exists) s.approvals.map { if (it.id == prompt.id) prompt else it } else s.approvals + prompt
+                val next = if (exists) s.approvals.map { if (it.id == merged.id) merged else it } else s.approvals + merged
                 s.copy(approvals = next)
             }
             cache?.let { store ->
-                val card = CachedPendingApproval(prompt.id, prompt.sessionID, prompt.summary, prompt.toolName, arrivedAt)
+                val card = CachedPendingApproval(merged.id, merged.sessionID, merged.summary, merged.toolName, arrivedAt, merged.callId, merged.reason, merged.createdAt)
                 enqueueWrite { store.savePendingApproval(card) }
             }
             log.write("EVENT", "approval.request id=" + prompt.id + " state=" + prompt.state)
@@ -137,6 +147,7 @@ internal class CardsController(
     private fun retireApproval(id: String) {
         synchronized(lock) {
             approvalArrivedAt.remove(id)
+            approvalArrivalGen.remove(id)
             approvalRetiredGen[id] = nextGenLocked()
             updateState { s -> s.copy(approvals = s.approvals.filterNot { it.id == id }) }
             cache?.let { store -> enqueueWrite { store.removePendingApproval(id) } }
@@ -161,6 +172,71 @@ internal class CardsController(
             reportError(e, "approval.resolve")
             return false
         }
+    }
+
+    suspend fun refreshPendingApprovals(reason: String): List<String> {
+        if (!isLinkLive()) {
+            log.write("CACHE", "approval.list not asked (" + reason + "): link not live")
+            return emptyList()
+        }
+        if (!readState().hasCapability(ProtocolV1.Capability.APPROVALS_QUERY)) return emptyList()
+        val startedGen = synchronized(lock) { cardArrivalGen }
+        val answer = try {
+            wire.approvalList()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            val code = e.bridgeCodeOrNull()
+            if (code == ProtocolV1.Code.UNKNOWN_METHOD || code == ProtocolV1.Code.APPROVAL_LIST_UNAVAILABLE) {
+                updateState { it.copy(withdrawnCapabilities = it.withdrawnCapabilities + ProtocolV1.Capability.APPROVALS_QUERY) }
+            }
+            log.write("WARN", "approval.list failed (" + reason + "): " + (code ?: e.message) + "; approval cards left untouched")
+            return emptyList()
+        }
+        val list = ApprovalListAnswer.parse(answer)
+        if (list == null) {
+            log.write("WARN", "approval.list answered without approvals array; cards left untouched")
+            return emptyList()
+        }
+        var adopted = 0
+        val retired = ArrayList<String>()
+        synchronized(lock) {
+            for (row in list.rows) {
+                if ((approvalRetiredGen[row.id] ?: 0L) > startedGen) continue
+                val existing = readState().approvals.firstOrNull { it.id == row.id }
+                if (existing == null) {
+                    approvalArrivalGen.putIfAbsent(row.id, startedGen)
+                    approvalArrivedAt.putIfAbsent(row.id, nowMillis().toDouble())
+                    updateState { s -> s.copy(approvals = s.approvals + row) }
+                    adopted += 1
+                    cache?.let { store ->
+                        val arrived = approvalArrivedAt[row.id] ?: nowMillis().toDouble()
+                        enqueueWrite {
+                            store.savePendingApproval(CachedPendingApproval(row.id, row.sessionID, row.summary, row.toolName, arrived, row.callId, row.reason, row.createdAt))
+                        }
+                    }
+                } else {
+                    val merged = row.copy(
+                        callId = row.callId ?: existing.callId,
+                        reason = row.reason ?: existing.reason,
+                        createdAt = row.createdAt ?: existing.createdAt,
+                    )
+                    updateState { s -> s.copy(approvals = s.approvals.map { if (it.id == row.id) merged else it }) }
+                }
+            }
+            if (list.isUsableForReconciliation) {
+                val listed = list.ids
+                val heldIds = readState().approvals.map { it.id }
+                for (id in heldIds.filter { it !in listed }.sorted()) {
+                    if ((approvalArrivalGen[id] ?: 0L) > startedGen) continue
+                    if ((approvalRetiredGen[id] ?: 0L) > startedGen) continue
+                    retireApproval(id)
+                    retired.add(id)
+                }
+            }
+        }
+        log.write("CACHE", "approval.list (" + reason + "): adopted=" + adopted + " retired=" + retired.size + " complete=" + list.complete)
+        return retired
     }
 
     // ---------- Questions (§11, §24) ----------
@@ -490,6 +566,7 @@ internal class CardsController(
             uiRetiredGen.clear()
             approvalRetiredGen.clear()
             approvalArrivedAt.clear()
+            approvalArrivalGen.clear()
             questionSortAt.clear()
             uiSortAt.clear()
             updateState { it.copy(approvals = emptyList(), questions = emptyList(), hiddenQuestionKeys = emptySet(), uiSurfaces = emptyMap()) }

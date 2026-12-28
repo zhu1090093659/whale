@@ -395,3 +395,176 @@ func TestPushRelayDeadDedupQuotaLiveActivityAndNotConfigured(t *testing.T) {
 		noSec.harness.check(rNS.body["code"] == notConfiguredCode, "no secret: %v", rNS.body)
 	})
 }
+
+func TestPushMetadataWhitelist(t *testing.T) {
+	t.Parallel()
+
+	t.Run("question category matches bridge FNV vectors and bounds", func(t *testing.T) {
+		t.Parallel()
+		if got := questionCategoryForKey("s-1/c-1"); got != "dev.dsh.Whale.category.question.ee8dcfd4f2014210" {
+			t.Fatalf("bridge vector mismatch: %s", got)
+		}
+		if got := questionCategoryForKey("a"); got != "dev.dsh.Whale.category.question.af63dc4c8601ec8c" {
+			t.Fatalf("a vector mismatch: %s", got)
+		}
+		valid := []string{
+			pushQuestionCategoryPrefix + "0",
+			pushQuestionCategoryPrefix + "ee8dcfd4f2014210",
+			pushQuestionCategoryPrefix + "0123456789abcdef",
+		}
+		for _, c := range valid {
+			if !validQuestionCategory(c) {
+				t.Fatalf("expected valid category: %q", c)
+			}
+		}
+		invalid := []string{
+			"", pushApprovalCategory, pushQuestionCategoryPrefix,
+			pushQuestionCategoryPrefix + "0123456789abcdef0",
+			pushQuestionCategoryPrefix + "ABC", pushQuestionCategoryPrefix + "xyz",
+			"evil.category." + pushQuestionCategoryPrefix + "abcd",
+		}
+		for _, c := range invalid {
+			if validQuestionCategory(c) {
+				t.Fatalf("expected invalid category: %q", c)
+			}
+		}
+	})
+
+	t.Run("builders sanitize direct metadata and derive question category", func(t *testing.T) {
+		t.Parallel()
+		p := buildAlertPayload("question", "s-u", nil, nil, pushMetadata{
+			HostTag: strings.Repeat("h", pushMaxHostTagLen+1), ApprovalID: "ap-ok",
+			QuestionKey: "s-1/c-1", Category: "not-a-category",
+		})
+		if p.HostTag != "" || p.ApprovalID != "ap-ok" || p.QuestionKey != "s-1/c-1" ||
+			p.APS.Category != "dev.dsh.Whale.category.question.ee8dcfd4f2014210" {
+			t.Fatalf("unexpected alert payload: %+v", p)
+		}
+		turn := buildAlertPayload("turn-end", "s-t", nil, nil, pushMetadata{
+			HostTag: "mac", ApprovalID: "ap", QuestionKey: "k", Category: pushApprovalCategory,
+		})
+		if turn.APS.Category != "" || turn.HostTag != "mac" || turn.ApprovalID != "ap" || turn.QuestionKey != "k" {
+			t.Fatalf("turn-end category must be omitted, metadata kept: %+v", turn)
+		}
+		fcm := buildFCMMessage("tok", "question", "s-f", nil, nil, pushMetadata{QuestionKey: "s-1/c-1", HostTag: "mac"})
+		if fcm.Message.Data["category"] != "dev.dsh.Whale.category.question.ee8dcfd4f2014210" ||
+			fcm.Message.Data["questionKey"] != "s-1/c-1" || fcm.Message.Data["hostTag"] != "mac" {
+			t.Fatalf("unexpected fcm data: %v", fcm.Message.Data)
+		}
+	})
+
+	t.Run("APNs relay forwards whitelist and drops invalid metadata", func(t *testing.T) {
+		t.Parallel()
+		f := newPushHarness(t, nil)
+		_, rt := f.registerRelay("push-meta-wl", nil)
+		qcat := "dev.dsh.Whale.category.question.ee8dcfd4f2014210"
+		cases := []struct {
+			name       string
+			extra      map[string]any
+			wantFields map[string]string
+			wantCateg  string
+		}{
+			{
+				name:       "approval metadata and category",
+				extra:      map[string]any{"event": "approval", "hostTag": "mac-studio", "approvalId": "ap-123", "questionKey": "s/c"},
+				wantFields: map[string]string{"hostTag": "mac-studio", "approvalId": "ap-123", "questionKey": "s/c"},
+				wantCateg:  pushApprovalCategory,
+			},
+			{
+				name:       "question derives category from questionKey",
+				extra:      map[string]any{"event": "question", "questionKey": "s-1/c-1", "hostTag": "studio"},
+				wantFields: map[string]string{"questionKey": "s-1/c-1", "hostTag": "studio"},
+				wantCateg:  qcat,
+			},
+			{
+				name:       "question explicit 16 hex category",
+				extra:      map[string]any{"event": "question", "category": pushQuestionCategoryPrefix + "0123456789abcdef", "questionKey": "s/c2"},
+				wantFields: map[string]string{"questionKey": "s/c2"},
+				wantCateg:  pushQuestionCategoryPrefix + "0123456789abcdef",
+			},
+			{
+				name:       "question unpadded category from aps.category",
+				extra:      map[string]any{"event": "question", "aps": map[string]any{"category": pushQuestionCategoryPrefix + "abc", "mutable-content": 1}},
+				wantFields: map[string]string{},
+				wantCateg:  pushQuestionCategoryPrefix + "abc",
+			},
+			{
+				name:       "non-string metadata dropped",
+				extra:      map[string]any{"event": "question", "hostTag": 42, "approvalId": true, "questionKey": []any{"q"}, "category": 99},
+				wantFields: map[string]string{},
+			},
+			{
+				name: "overlong and control characters dropped",
+				extra: map[string]any{
+					"event": "question", "hostTag": strings.Repeat("h", pushMaxHostTagLen+1),
+					"approvalId":  strings.Repeat("a", pushMaxApprovalIDLen+1),
+					"questionKey": strings.Repeat("q", pushMaxQuestionKeyLen+1),
+					"category":    "bad\ncategory",
+				},
+				wantFields: map[string]string{},
+			},
+			{
+				name:       "invalid question categories dropped",
+				extra:      map[string]any{"event": "question", "category": pushQuestionCategoryPrefix + "ABCDEF"},
+				wantFields: map[string]string{},
+			},
+			{
+				name:       "approval category rejected as question category",
+				extra:      map[string]any{"event": "question", "category": pushApprovalCategory},
+				wantFields: map[string]string{},
+			},
+			{
+				name:       "17 hex digits rejected",
+				extra:      map[string]any{"event": "question", "category": pushQuestionCategoryPrefix + "0123456789abcdef0"},
+				wantFields: map[string]string{},
+			},
+			{
+				name:       "non-decision event never carries category",
+				extra:      map[string]any{"event": "turn-end", "category": pushQuestionCategoryPrefix + "abcdef", "hostTag": "tag"},
+				wantFields: map[string]string{"hostTag": "tag"},
+			},
+		}
+		for i, tc := range cases {
+			sid := "meta-s-" + strconv.Itoa(i)
+			p := map[string]any{
+				"event": "question", "sessionId": sid, "title": "标题",
+				"body": "SECRET_BODY_MUST_NOT_PASS", "text": "SECRET_TEXT_MUST_NOT_PASS",
+				"toolName": "Bash", "path": "/secret/path", "token": "SECRET_TOKEN_MUST_NOT_PASS",
+			}
+			for k, v := range tc.extra {
+				p[k] = v
+			}
+			res := f.relay(rt, p)
+			f.harness.expectStatus(res, http.StatusOK, tc.name)
+			f.harness.check(res.body["delivered"] == 1.0, "%s delivered: %v", tc.name, res.body)
+		}
+		calls := f.apns.snapshot()
+		f.harness.check(len(calls) == len(cases), "APNs call count %d want %d", len(calls), len(cases))
+		allowedKeys := map[string]bool{"aps": true, "s": true, "st": true, "url": true, "hostTag": true, "approvalId": true, "questionKey": true}
+		for i, tc := range cases {
+			c := calls[i]
+			for k := range c.Body {
+				f.harness.check(allowedKeys[k], "%s unexpected top-level key %s: %v", tc.name, k, c.Body)
+			}
+			for _, secret := range []string{"SECRET_", "/secret/path", `"mutable-content"`, `"toolName"`} {
+				f.harness.check(!strings.Contains(c.Raw, secret), "%s leaked %s: %s", tc.name, secret, c.Raw)
+			}
+			for k, want := range tc.wantFields {
+				f.harness.check(c.Body[k] == want, "%s field %s = %v want %q", tc.name, k, c.Body[k], want)
+			}
+			for _, k := range []string{"hostTag", "approvalId", "questionKey"} {
+				if _, want := tc.wantFields[k]; !want {
+					_, has := c.Body[k]
+					f.harness.check(!has, "%s must omit %s: %v", tc.name, k, c.Body)
+				}
+			}
+			aps := c.Body["aps"].(map[string]any)
+			cat, hasCat := aps["category"]
+			if tc.wantCateg == "" {
+				f.harness.check(!hasCat, "%s must omit aps.category: %v", tc.name, aps)
+			} else {
+				f.harness.check(hasCat && cat == tc.wantCateg, "%s category = %v want %s", tc.name, cat, tc.wantCateg)
+			}
+		}
+	})
+}

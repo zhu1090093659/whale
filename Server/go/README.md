@@ -105,6 +105,7 @@ CGO_ENABLED=0 go build -trimpath -o relay-service ./cmd/relayservice
 - 中心侧三档去重：同一事件 30 秒、同一会话 10 秒、同一设备每分钟 30 条；被挡下的请求回 `{"ok":true,"delivered":0,"dead":0}`，不落标记、不排队、不补发。
 - APNs 的 410 / `BadDeviceToken` / `Unregistered` 清令牌：通知删整行，实况卡只摘那一张卡。
 - FCM 只有明确 `UNREGISTERED` / `NOT_FOUND` 才删整行；其它错误不删、不重试。Android 通知为 data-only，服务账号私钥与 OAuth token 不入库、不进日志。
+- 通知元数据白名单（minor 23）：`/v1/push/relay` 只按显式结构提取 `hostTag`（≤128 字节）、`approvalId`（≤200 字节）、`questionKey`（≤512 字节）字符串与 `category`（≤48 字节，读顶层 `category`，为空时回退读字符串 `aps.category`）。非字符串、空串、超长或含 Unicode 控制字符的字段一律**单个丢弃并省略**，不让整次推送失败；`title`/`workspace` 之外的未知字段（如 `body`、`text`、`content`、`tool`、`token`）与原始 `aps` 对象绝不透传（只把字符串 `aps.category` 作为候选分类读取校验）。APNs 在顶层输出 `hostTag`/`approvalId`/`questionKey`（空则 `omitempty`）；`aps.category` 仅 `approval` 固定为 `dev.dsh.Whale.category.approval`、`question` 接受 `dev.dsh.Whale.category.question.` 加 1–16 位小写 hex（桥与 iOS 的 FNV-1a 64 无前导零 hex，满 16 位为常见形式），若未给合法 `category` 但 `questionKey` 合法则由中继按同一 FNV-1a 64 公式派生；其它事件省略 `category`。FCM data 同步字符串 `hostTag`/`approvalId`/`questionKey` 及非空 `category`。
 - 通知入账的幂等键是 `notificationUUID`，没有时退回整段载荷的 sha256；x5c 三级链必须收敛到两张固定的 Apple 根，任一环不合就是 401 `bad_signature`。
 - `GET /v1/me` 只在权益空或已过期、且同一行 60 秒内没查过时打一次 App Store Server API；查不到、查失败都只打一行 warn，本次响应照旧 200。
 

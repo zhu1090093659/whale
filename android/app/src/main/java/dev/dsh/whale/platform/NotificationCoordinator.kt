@@ -62,7 +62,7 @@ class NotificationCoordinator(
         visibleSessions.update { if (visible) it + sessionId else it - sessionId }
         if (visible) {
             synchronized(lock) { turnJobs.remove(sessionId) }?.cancel()
-            notifications.cancel("turn:$sessionId")
+            notifications.cancel(NotificationController.turnKey(sessionId))
         }
     }
 
@@ -79,7 +79,7 @@ class NotificationCoordinator(
     private fun approval(payload: JsonObject) {
         val session = payload.string("sessionId") ?: return
         val id = payload.string("id") ?: return
-        val key = "approval:$id"
+        val key = NotificationController.approvalKey(id)
         if (payload.string("state") == "settled") {
             synchronized(lock) { shownApprovals.remove(key) }
             notifications.cancel(key)

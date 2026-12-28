@@ -163,7 +163,7 @@ public actor BridgeClient {
   private var upgradeLoop: Task<Void, Never>?
   private var skipBackoffArmed = false, stopped = false, gaveUp = false, sessionPromptWritten = false
   private var consecutiveFailures = 0, nextRequestID = 1
-  private var signalsContinuation: AsyncStream<BridgeSignal>.Continuation?
+  private var signalsContinuations: [UInt64: AsyncStream<BridgeSignal>.Continuation] = [:]
   private var signalsStreamID: UInt64 = 0
   private var pending: [Int: CheckedContinuation<Result<WireAnswer, BridgeRequestFailure>, Never>] = [:]
   private var pendingGenerations: [Int: UInt64] = [:]
@@ -345,9 +345,12 @@ public actor BridgeClient {
   public func signals() -> AsyncStream<BridgeSignal> {
     signalsStreamID &+= 1; let streamID = signalsStreamID
     return AsyncStream { continuation in
-      signalsContinuation = continuation
+      signalsContinuations[streamID] = continuation
       continuation.onTermination = { [weak self] _ in Task { await self?.clearSignals(id: streamID) } }
     }
+  }
+  public func draftHostKey() -> String {
+    pinnedHostIdentityForRouting() ?? configuration.origin.absoluteString
   }
   public func state() -> LinkState { currentState }
   public func hostCapabilities() -> Set<String> { declaredCapabilities }
@@ -365,6 +368,13 @@ public actor BridgeClient {
     ProtocolV1.Method.jobsList, ProtocolV1.Method.sessionCommands, ProtocolV1.Method.squadsState,
     ProtocolV1.Method.squadsList, ProtocolV1.Method.squadsRuns, ProtocolV1.Method.usageSession,
     ProtocolV1.Method.usageBalance, ProtocolV1.Method.usageStats, ProtocolV1.Method.uiList,
+    ProtocolV1.Method.approvalList, ProtocolV1.Method.hostReadiness, ProtocolV1.Method.devicesList,
+    ProtocolV1.Method.jobsOutput, ProtocolV1.Method.scheduleDeliveryLimits,
+    ProtocolV1.Method.scheduleCatalog, ProtocolV1.Method.scheduleList, ProtocolV1.Method.scheduleView,
+    ProtocolV1.Method.scheduleHistory, ProtocolV1.Method.sessionQueue, ProtocolV1.Method.searchGlobal,
+    ProtocolV1.Method.sessionFileReferences, ProtocolV1.Method.filesList, ProtocolV1.Method.filesRead,
+    ProtocolV1.Method.filesStat, ProtocolV1.Method.filesReadBytes, ProtocolV1.Method.filesSearch,
+    ProtocolV1.Method.diagnosticsLink, ProtocolV1.Method.pluginsList,
   ]
   nonisolated static func isBusinessWrite(_ method: String) -> Bool {
     method != ProtocolV1.Method.transportRendezvous && !readOnlyMethods.contains(method)
@@ -591,7 +601,7 @@ public actor BridgeClient {
         if method == Self.relayGrantMethod {
           log.write("SEND", "req id=\(id) m=\(method) bytes=\(text.utf8.count)")
         } else {
-          log.writeSent(text, detail: "req id=\(id) m=\(method)")
+          log.write("SEND", "req id=\(id) m=\(method) bytes=\(text.utf8.count)")
         }
       }
       let budget = requestTimeout
@@ -2525,11 +2535,11 @@ public actor BridgeClient {
           }
           if outcome.becameReady, self.socket === socket { aeadConfirmSent = true }
           for inner in outcome.innerTexts {
-            do { let frame = try Envelope.decode(inner); dispatchFrame(frame, byteCount: inner.utf8.count, socket: socket) { log.writeReceived(inner, detail: $0) } }
+            do { let frame = try Envelope.decode(inner); dispatchFrame(frame, byteCount: inner.utf8.count, socket: socket) { detail in log.write("RECV", detail) } }
             catch { log.write("WARN", "undecodable inner frame: \(error.localizedDescription)") }
           }
         } else {
-          do { let frame = try Envelope.decode(text); dispatchFrame(frame, byteCount: text.utf8.count, socket: socket) { log.writeReceived(text, detail: $0) } }
+          do { let frame = try Envelope.decode(text); dispatchFrame(frame, byteCount: text.utf8.count, socket: socket) { detail in log.write("RECV", detail) } }
           catch { log.write("WARN", "undecodable frame: \(error.localizedDescription)") }
         }
       case .data(let compressed):
@@ -2538,7 +2548,7 @@ public actor BridgeClient {
           failAead(error, on: socket)
           throw error
         }
-        do { let d = try Envelope.decodeDeflated(compressed); dispatchFrame(d.frame, byteCount: d.utf8Data.count, socket: socket) { log.writeReceived(utf8Data: d.utf8Data, detail: $0) } }
+        do { let d = try Envelope.decodeDeflated(compressed); dispatchFrame(d.frame, byteCount: d.utf8Data.count, socket: socket) { detail in log.write("RECV", "bytes=\(d.utf8Data.count) " + detail) } }
         catch { log.write("WARN", "undecodable frame: \(error.localizedDescription)") }
       @unknown default: log.write("WARN", "undecodable frame: unsupported WebSocket message kind")
       }
@@ -2684,7 +2694,7 @@ public actor BridgeClient {
     do { try await sendProtocolText(text, socket: socket, generation: connectionGeneration) } catch { return }
     // CE-18 (RK-06): re-check socket identity and cancel any concurrent probe started during await.
     guard currentState.isLive, let currentSocket = self.socket, currentSocket === socket else { return }
-    stopForegroundProbe(); log.writeSent(text, detail: "ping foreground")
+    stopForegroundProbe(); log.write("SEND", "ping foreground")
     foregroundProbe = Task { [weak self] in
       try? await Task.sleep(for: Self.foregroundProbeDeadline)
       guard !Task.isCancelled else { return }
@@ -2723,11 +2733,12 @@ public actor BridgeClient {
     emit(.link(next))
     if becameLive { liveHandler?(Date()) }
   }
-  private func emit(_ signal: BridgeSignal) { signalsContinuation?.yield(signal) }
+  private func emit(_ signal: BridgeSignal) {
+    for continuation in signalsContinuations.values { continuation.yield(signal) }
+  }
   private func clearSignals(id: UInt64) {
-    // CE-18: only clear active continuation when this termination belongs to current stream.
-    guard signalsStreamID == id else { return }
-    signalsContinuation = nil
+    // CE-18: terminating one subscriber never touches any other subscriber's stream.
+    signalsContinuations.removeValue(forKey: id)
   }
   private static func describe(_ verdict: SeqTracker.Verdict) -> String {
     switch verdict {

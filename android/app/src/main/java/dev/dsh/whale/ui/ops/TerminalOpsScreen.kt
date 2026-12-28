@@ -1,0 +1,393 @@
+package dev.dsh.whale.ui.ops
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.dsh.whale.ops.OpsAvailability
+import dev.dsh.whale.ops.TerminalAttachmentState
+import dev.dsh.whale.ops.TerminalOpsStore
+import dev.dsh.whale.ui.components.ButtonTone
+import dev.dsh.whale.ui.components.EmptyState
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.ListRow
+import dev.dsh.whale.ui.components.MetaTag
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.SectionCard
+import dev.dsh.whale.ui.components.SecondaryButton
+import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.theme.WhaleTheme
+import kotlinx.coroutines.launch
+
+@Composable
+fun TerminalOpsSheet(store: TerminalOpsStore, sessionId: String? = null, onDismiss: () -> Unit) {
+    OpsSheetFrame(title = "Terminals", onClose = onDismiss) {
+        TerminalOpsBody(store = store, fixedSessionId = sessionId)
+    }
+}
+
+@Composable
+fun TerminalOpsScreen(store: TerminalOpsStore, onBack: (() -> Unit)? = null, fixedSessionId: String? = null) {
+    OpsPageFrame(title = "Terminals", onBack = onBack) {
+        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+            TerminalOpsBody(store = store, fixedSessionId = fixedSessionId)
+        }
+    }
+}
+
+@Composable
+private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
+    val state by store.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    val colors = WhaleTheme.colors
+    val transport = rememberBridgeOpsTransport()
+    var chosenSessionId by remember(fixedSessionId) { mutableStateOf(fixedSessionId) }
+    var showCreate by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<String?>(null) }
+    var closeTarget by remember { mutableStateOf<String?>(null) }
+    var handBackConfirm by remember { mutableStateOf<String?>(null) }
+    var showResize by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { store.start() }
+    LaunchedEffect(chosenSessionId) {
+        chosenSessionId?.let {
+            store.list(it)
+            store.loadShells(it)
+        }
+    }
+
+    val activeId = state.activeTerminalId
+    val activeAtt = activeId?.let { state.attachments[it] }
+    BackHandler(enabled = activeAtt != null) { store.setActiveTerminal(null) }
+
+    if (activeAtt != null) {
+        val canType = activeAtt.attached && activeAtt.writable && activeAtt.inputRefusal == null && !activeAtt.ended
+        var inputText by remember(activeAtt.id) { mutableStateOf("") }
+        val vertical = rememberScrollState()
+        val horizontal = rememberScrollState()
+
+        LaunchedEffect(activeAtt.screenText) { vertical.scrollTo(vertical.maxValue) }
+
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                QuietButton(onClick = { store.setActiveTerminal(null) }) { Text("‹ Terminals") }
+                Text(activeAtt.info?.title ?: activeAtt.id, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                val (label, hue) = when {
+                    activeAtt.ended -> "ended" to colors.textMuted
+                    activeAtt.attaching -> "attaching" to colors.warning
+                    activeAtt.attached -> "attached" to colors.success
+                    else -> "detached" to colors.warning
+                }
+                StatusPill(label, hue, live = activeAtt.attached && !activeAtt.ended)
+            }
+            Text(
+                buildString {
+                    append("${activeAtt.cols}×${activeAtt.rows}")
+                    if (!activeAtt.writable) append(" · read-only view")
+                    activeAtt.inputRefusal?.let { append(" · input refused: $it") }
+                    append(" · cursor ${activeAtt.cursorRow},${activeAtt.cursorCol}")
+                },
+                style = MaterialTheme.typography.labelSmall, color = colors.textMuted,
+            )
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SecondaryButton(onClick = {
+                    scope.launch { store.attach(activeAtt.sessionId, activeAtt.id, activeAtt.cols, activeAtt.rows) }
+                }, enabled = !activeAtt.attaching, compact = true) { Text(if (activeAtt.attached) "Re-attach" else "Re-attach (fresh snapshot)") }
+                SecondaryButton(onClick = { showResize = true }, enabled = activeAtt.attached, compact = true) { Text("Resize") }
+                SecondaryButton(onClick = { scope.launch { store.detach(activeAtt.id) } }, enabled = activeAtt.attached || activeAtt.attaching, compact = true) { Text("Detach (keep shell)") }
+                SecondaryButton(onClick = { closeTarget = activeAtt.id }, tone = ButtonTone.Danger, enabled = activeAtt.sessionId.isNotBlank(), compact = true) { Text("Close process") }
+            }
+            OpsNoticeBanner(activeAtt.notice, onDismiss = { store.clearAttachmentNotice(activeAtt.id) })
+            if (activeAtt.ended) {
+                OpsErrorBanner("Attachment stream ended (${activeAtt.endReason ?: "ended"})${activeAtt.endDetail?.let { ": $it" } ?: ""}. Input is disabled and never replayed.")
+            }
+
+            Box(
+                Modifier.weight(1f).fillMaxWidth().background(Color(0xFF0E1116), RoundedCornerShape(12.dp))
+                    .verticalScroll(vertical).horizontalScroll(horizontal).padding(10.dp)
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = activeAtt.screenText.ifEmpty { if (activeAtt.attaching) "Waiting for snapshot…" else " " },
+                        fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Color(0xFFE6EDF3), softWrap = false,
+                    )
+                }
+            }
+
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(
+                    Triple("Enter", "\r", true),
+                    Triple("Tab", "\t", true),
+                    Triple("Esc", "\u001b", true),
+                    Triple("Ctrl+C", "\u0003", true),
+                    Triple("Ctrl+D", "\u0004", true),
+                    Triple("↑", "\u001b[A", true),
+                    Triple("↓", "\u001b[B", true),
+                    Triple("←", "\u001b[D", true),
+                    Triple("→", "\u001b[C", true),
+                ).forEach { (label, seq, typedFlag) ->
+                    FilterPill(selected = false, enabled = canType, onClick = { scope.launch { store.sendInput(activeAtt.id, seq, typed = typedFlag) } }, label = { Text(label) })
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    value = inputText, onValueChange = { inputText = it },
+                    enabled = canType, singleLine = true, modifier = Modifier.weight(1f),
+                    placeholder = { Text(if (canType) "Input (not replayed)" else "Input unavailable") },
+                )
+                QuietButton(
+                    onClick = {
+                        val payload = inputText
+                        scope.launch {
+                            if (store.sendInput(activeAtt.id, payload)) inputText = ""
+                        }
+                    },
+                    enabled = canType && inputText.isNotEmpty(),
+                ) { Text("Send") }
+                PrimaryButton(
+                    onClick = {
+                        val payload = inputText + "\r"
+                        scope.launch {
+                            if (store.sendInput(activeAtt.id, payload)) inputText = ""
+                        }
+                    },
+                    enabled = canType, compact = true,
+                ) { Text("Line ↵") }
+            }
+        }
+    } else {
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (chosenSessionId == null) {
+                if (transport != null) {
+                    SessionScopePicker(
+                        transport = transport, selectedSessionId = chosenSessionId,
+                        onSelect = { opt -> chosenSessionId = opt.id },
+                    )
+                }
+                Text("Terminals are scoped to a session (agentId). Pick one above.", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SecondaryButton(onClick = {
+                        scope.launch { store.list(chosenSessionId!!); store.loadShells(chosenSessionId!!) }
+                    }, enabled = !state.listLoading && !state.availability.isUnavailable, compact = true) { Text("Refresh") }
+                    PrimaryButton(onClick = { showCreate = true }, enabled = !state.creating && !state.availability.isUnavailable, compact = true) { Text("+ New terminal") }
+                }
+            }
+            OpsErrorBanner(state.listError, onDismiss = { store.clearMessages() })
+            OpsNoticeBanner(state.notice, onDismiss = { store.clearMessages() })
+
+            if (state.attachments.isNotEmpty()) {
+                Text("Attached on this phone (tap to switch):", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((id, att) in state.attachments) {
+                        FilterPill(selected = id == activeId, onClick = { store.setActiveTerminal(id) }, label = { Text(id) })
+                    }
+                }
+            }
+
+            if (state.availability.isUnavailable) {
+                val code = (state.availability as? OpsAvailability.Unavailable)?.code ?: "terminal.v1"
+                OpsUnavailableCard("Interactive terminals", code)
+            } else if (chosenSessionId == null) {
+                // Awaiting session choice; picker above.
+            } else if (state.listLoading) {
+                OpsLoadingRow("Loading terminals…")
+            } else if (state.terminals.isEmpty()) {
+                EmptyState(title = "No terminals for this session", detail = "Open a terminal to attach with a fresh snapshot, type interactively or detach without killing the shell.")
+            } else {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.terminals, key = { it.id }) { term ->
+                        val isAttachedHere = state.attachments[term.id]?.attached == true
+                        SectionCard {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(term.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                        Text(term.shellName ?: term.shellPath ?: "shell", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                                        if (term.cwd.isNotBlank()) Text(term.cwd, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = colors.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    StatusPill(term.state, if (term.state == "running") colors.success else colors.textMuted)
+                                }
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    QuietButton(onClick = {
+                                        if (isAttachedHere) store.setActiveTerminal(term.id)
+                                        else scope.launch { store.attach(termSessionId(term, chosenSessionId), term.id, term.cols, term.rows) }
+                                    }) { Text(if (isAttachedHere) "Switch to open" else "Attach") }
+                                    QuietButton(onClick = { renameTarget = term.id }, enabled = term.id !in state.busyIds) { Text("Rename") }
+                                    QuietButton(onClick = {
+                                        val sid = termSessionId(term, chosenSessionId)
+                                        scope.launch {
+                                            val outcome = store.handBack(sid, term.id, confirmed = false)
+                                            if (outcome != null && outcome.contains("needs-confirmation")) handBackConfirm = term.id
+                                        }
+                                    }, enabled = term.id !in state.busyIds) { Text("Hand back") }
+                                    QuietButton(onClick = { closeTarget = term.id }, enabled = term.id !in state.busyIds) { Text("Close", color = colors.danger) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreate && chosenSessionId != null) {
+        var newId by remember { mutableStateOf("m-" + (100000..999999).random()) }
+        var colsText by remember { mutableStateOf("100") }
+        var rowsText by remember { mutableStateOf("30") }
+        var shellPath by remember { mutableStateOf<String?>(null) }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showCreate = false },
+            title = { Text("New terminal") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = newId, onValueChange = { newId = it }, label = { Text("Id ([A-Za-z0-9_-])") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (state.shells.isNotEmpty()) {
+                        Text("Shell (optional)", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FilterPill(selected = shellPath == null, onClick = { shellPath = null }, label = { Text("Default") })
+                            for (sh in state.shells) {
+                                FilterPill(selected = shellPath == sh.path, onClick = { shellPath = sh.path }, label = { Text(sh.name) })
+                            }
+                        }
+                    }
+                    OutlinedTextField(value = colsText, onValueChange = { colsText = it }, label = { Text("Columns (>=2)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = rowsText, onValueChange = { rowsText = it }, label = { Text("Rows (>=1)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    err?.let { Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cols = colsText.trim().toIntOrNull()
+                    val rows = rowsText.trim().toIntOrNull()
+                    val sid = chosenSessionId ?: return@TextButton
+                    when {
+                        cols == null || rows == null || cols < 2 || rows < 1 -> err = "Columns must be >= 2 and rows >= 1."
+                        !Regex("^[A-Za-z0-9_-]{1,128}$").matches(newId) -> err = "Id must be 1–128 letters, digits, _ or -."
+                        else -> {
+                            err = null
+                            scope.launch {
+                                val info = store.create(sid, newId, cols, rows, shellPath)
+                                if (info != null) {
+                                    showCreate = false
+                                    store.attach(sid, info.id, info.cols, info.rows)
+                                }
+                            }
+                        }
+                    }
+                }) { Text("Create & attach") }
+            },
+            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } },
+        )
+    }
+
+    renameTarget?.let { id ->
+        var newTitle by remember(id) { mutableStateOf(state.terminals.firstOrNull { it.id == id }?.title ?: id) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename terminal") },
+            text = { OutlinedTextField(value = newTitle, onValueChange = { newTitle = it }, label = { Text("Title (1–120)") }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val sid = state.attachments[id]?.sessionId ?: chosenSessionId ?: return@TextButton
+                    scope.launch { if (store.rename(sid, id, newTitle)) renameTarget = null }
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } },
+        )
+    }
+
+    closeTarget?.let { id ->
+        AlertDialog(
+            onDismissRequest = { closeTarget = null },
+            title = { Text("Kill terminal process?") },
+            text = { Text("This calls terminal.close and kills the host shell process. To keep the shell alive and only disconnect this phone, use Detach instead.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val sid = state.attachments[id]?.sessionId ?: chosenSessionId
+                    closeTarget = null
+                    if (sid != null) scope.launch { store.closeTerminal(sid, id) }
+                }) { Text("Kill process", color = colors.danger) }
+            },
+            dismissButton = { TextButton(onClick = { closeTarget = null }) { Text("Cancel") } },
+        )
+    }
+
+    handBackConfirm?.let { id ->
+        AlertDialog(
+            onDismissRequest = { handBackConfirm = null },
+            title = { Text("Confirm hand back?") },
+            text = { Text("The host asked for confirmation to hand terminal input control back to the agent.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val sid = state.attachments[id]?.sessionId ?: chosenSessionId
+                    handBackConfirm = null
+                    if (sid != null) scope.launch { store.handBack(sid, id, confirmed = true) }
+                }) { Text("Confirm") }
+            },
+            dismissButton = { TextButton(onClick = { handBackConfirm = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (showResize && activeAtt != null) {
+        var c by remember(activeAtt.id) { mutableStateOf(activeAtt.cols.toString()) }
+        var r by remember(activeAtt.id) { mutableStateOf(activeAtt.rows.toString()) }
+        AlertDialog(
+            onDismissRequest = { showResize = false },
+            title = { Text("Resize terminal") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = c, onValueChange = { c = it }, label = { Text("Columns") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                    OutlinedTextField(value = r, onValueChange = { r = it }, label = { Text("Rows") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ci = c.toIntOrNull() ?: return@TextButton
+                    val ri = r.toIntOrNull() ?: return@TextButton
+                    scope.launch { if (store.resize(activeAtt.id, ci, ri)) showResize = false }
+                }) { Text("Resize") }
+            },
+            dismissButton = { TextButton(onClick = { showResize = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+private fun termSessionId(term: dev.dsh.whale.ops.WebTerminalInfo, chosen: String?): String = chosen ?: ""

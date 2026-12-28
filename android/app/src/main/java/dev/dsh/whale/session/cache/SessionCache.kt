@@ -46,8 +46,11 @@ data class CachedPendingApproval(
     val summary: String,
     val toolName: String,
     val arrivedAt: Double,
+    val callId: String? = null,
+    val reason: String? = null,
+    val createdAt: Long? = null,
 ) {
-    fun toPrompt(): ApprovalPrompt = ApprovalPrompt(id, sessionID, summary, toolName, ApprovalPrompt.OPEN_STATE)
+    fun toPrompt(): ApprovalPrompt = ApprovalPrompt(id, sessionID, summary, toolName, ApprovalPrompt.OPEN_STATE, callId, reason, createdAt)
 
     fun toJson(): JsonObject = buildJsonObject {
         put("id", id)
@@ -55,6 +58,9 @@ data class CachedPendingApproval(
         put("summary", summary)
         put("toolName", toolName)
         put("arrivedAt", arrivedAt)
+        callId?.let { put("callId", it) }
+        reason?.let { put("reason", it) }
+        createdAt?.let { put("createdAt", it) }
     }
 
     companion object {
@@ -62,10 +68,19 @@ data class CachedPendingApproval(
             val id = obj.string("id") ?: return null
             val session = obj.string("sessionId") ?: return null
             val arrived = obj["arrivedAt"].doubleOrNull ?: return null
-            return CachedPendingApproval(id, session, obj.string("summary") ?: "", obj.string("toolName") ?: "", arrived)
+            return CachedPendingApproval(
+                id, session, obj.string("summary") ?: "", obj.string("toolName") ?: "", arrived,
+                obj.string("callId")?.takeIf { it.isNotEmpty() },
+                obj.string("reason")?.takeIf { it.isNotEmpty() },
+                obj["createdAt"].doubleOrNull?.toLong(),
+            )
         }
     }
 }
+
+data class CachedDraft(val text: String, val updatedAt: Double)
+
+internal fun draftCacheKey(hostKey: String, sessionId: String): String = "${hostKey.length}:$hostKey$sessionId"
 
 data class CachedUISurface(
     val key: String,
@@ -108,6 +123,10 @@ interface SessionCacheStore {
     suspend fun loadRosterCache(): CachedRoster?
     suspend fun saveRosterCache(cached: CachedRoster)
     suspend fun clearRosterCache()
+
+    suspend fun loadDraft(hostKey: String, sessionId: String): CachedDraft? = null
+    suspend fun saveDraft(hostKey: String, sessionId: String, draft: CachedDraft) {}
+    suspend fun removeDraft(hostKey: String, sessionId: String) {}
 }
 
 class InMemorySessionCache(
@@ -120,6 +139,7 @@ class InMemorySessionCache(
     private val approvals = LinkedHashMap<String, CachedPendingApproval>()
     private val outbox = LinkedHashMap<String, OutboxEntry>()
     private val uiSurfaces = LinkedHashMap<String, CachedUISurface>()
+    private val drafts = LinkedHashMap<String, CachedDraft>()
     private var roster: CachedRoster? = null
 
     override suspend fun loadTranscript(sessionId: String): CachedTranscript? = synchronized(lock) { transcripts[sessionId] }
@@ -193,6 +213,19 @@ class InMemorySessionCache(
     override suspend fun loadRosterCache(): CachedRoster? = synchronized(lock) { roster }
     override suspend fun saveRosterCache(cached: CachedRoster) { synchronized(lock) { roster = cached } }
     override suspend fun clearRosterCache() { synchronized(lock) { roster = null } }
+
+    override suspend fun loadDraft(hostKey: String, sessionId: String): CachedDraft? = synchronized(lock) {
+        drafts[draftCacheKey(hostKey, sessionId)]
+    }
+    override suspend fun saveDraft(hostKey: String, sessionId: String, draft: CachedDraft): Unit = synchronized(lock) {
+        val key = draftCacheKey(hostKey, sessionId)
+        if (draft.text.isEmpty()) drafts.remove(key) else drafts[key] = draft
+        Unit
+    }
+    override suspend fun removeDraft(hostKey: String, sessionId: String): Unit = synchronized(lock) {
+        drafts.remove(draftCacheKey(hostKey, sessionId))
+        Unit
+    }
 }
 
 interface KeyValueStore {
@@ -277,6 +310,9 @@ interface SessionCacheDao {
 
     @Query("SELECT * FROM session_pending_record WHERE kind = :kind ORDER BY sortAt ASC, recordKey ASC")
     suspend fun pendingRecords(kind: String): List<PendingRecordEntity>
+
+    @Query("SELECT * FROM session_pending_record WHERE kind = :kind AND recordKey = :recordKey LIMIT 1")
+    suspend fun pendingRecord(kind: String, recordKey: String): PendingRecordEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putPendingRecord(entity: PendingRecordEntity)
@@ -436,11 +472,32 @@ class RoomSessionCache(
 
     override suspend fun clearRosterCache() = dao.deleteKv(KEY_ROSTER)
 
+    override suspend fun loadDraft(hostKey: String, sessionId: String): CachedDraft? {
+        val key = draftCacheKey(hostKey, sessionId)
+        val entity = dao.pendingRecord(KIND_DRAFT, key) ?: return null
+        val obj = runCatching { WireJson.parseToJsonElement(entity.payloadJson) as? JsonObject }.getOrNull() ?: return null
+        return CachedDraft(obj.string("text") ?: "", entity.sortAt)
+    }
+
+    override suspend fun saveDraft(hostKey: String, sessionId: String, draft: CachedDraft) {
+        val key = draftCacheKey(hostKey, sessionId)
+        if (draft.text.isEmpty()) {
+            dao.deletePendingRecord(KIND_DRAFT, key)
+        } else {
+            dao.putPendingRecord(PendingRecordEntity(KIND_DRAFT, key, draft.updatedAt, buildJsonObject { put("text", draft.text) }.toString()))
+        }
+    }
+
+    override suspend fun removeDraft(hostKey: String, sessionId: String) {
+        dao.deletePendingRecord(KIND_DRAFT, draftCacheKey(hostKey, sessionId))
+    }
+
     private companion object {
         const val KIND_QUESTION = "question"
         const val KIND_APPROVAL = "approval"
         const val KIND_OUTBOX = "outbox"
         const val KIND_UI = "ui"
+        const val KIND_DRAFT = "draft"
         const val KEY_ROSTER = "roster"
     }
 }

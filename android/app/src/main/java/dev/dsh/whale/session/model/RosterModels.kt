@@ -103,6 +103,7 @@ data class RosterRow(
     val connectionRunning: Boolean = false,
     val waitingOnYou: Boolean = false,
     val depth: Int,
+    val isSubagent: Boolean = false,
 ) {
     val isRunning: Boolean get() = agentRunning || subagentRunning || connectionRunning
     val runningWord: String?
@@ -155,7 +156,7 @@ object Roster {
     ): List<RosterSection> {
         val running = runningIDs(sessions) + extraRunningIds + (run?.extraRunningIDs ?: emptySet())
         val needle = nonEmpty(query.needle) ?: ""
-        val kept = sessions.filter { passes(it, query, needle, running) }
+        val kept = filtered(sessions, query, needle, running)
         val ordered = ordered(kept, query.ordering, query.manualOrder, query.pinned.orEmpty())
         return when (query.grouping) {
             RosterGrouping.SINGLE -> {
@@ -176,6 +177,15 @@ object Roster {
 
     fun hasName(forSession: RemoteSession, names: Map<String, String>): Boolean =
         nonEmpty(names[forSession.id]) != null || nonEmpty(forSession.title) != null
+
+    /** Number of root rows a roster draws; child subagent rows never inflate the header count. */
+    fun topLevelRowCount(sections: List<RosterSection>): Int =
+        sections.sumOf { section -> section.rows.count { it.depth == 0 } }
+
+    fun topLevelSessionCount(sessions: List<RemoteSession>): Int {
+        val present = sessions.mapTo(HashSet()) { it.id }
+        return sessions.count { it.parentID == null || it.parentID !in present }
+    }
 
     internal fun nonEmpty(text: String?): String? {
         if (text.isNullOrEmpty()) return null
@@ -243,20 +253,63 @@ object Roster {
         return out
     }
 
-    private fun passes(
-        session: RemoteSession,
+    private fun baseEligible(session: RemoteSession, filters: RosterFilters): Boolean {
+        if (session.archived == true) return false
+        if (filters.hideBlank && session.blank == true) return false
+        if (filters.hideSubagent && session.isSubagent) return false
+        return true
+    }
+
+    private fun filtered(
+        sessions: List<RemoteSession>,
         query: RosterQuery,
         needle: String,
         running: Set<String>,
-    ): Boolean {
-        if (session.archived == true) return false
-        if (query.filters.hideBlank && session.blank == true) return false
-        if (query.filters.hideSubagent && session.isSubagent) return false
-        if (query.runningOnly && session.id !in running) return false
-        if (needle.isEmpty()) return true
-        val workspace = workspaceShortName(session.workspacePath) ?: ""
-        val haystack = session.id + "\n" + label(session, query.names) + "\n" + workspace
-        return haystack.contains(needle, ignoreCase = true)
+    ): List<RemoteSession> {
+        val eligible = sessions.filter { baseEligible(it, query.filters) }
+        if (!query.runningOnly && needle.isEmpty()) return eligible
+        val byId = LinkedHashMap<String, RemoteSession>()
+        for (s in sessions) if (!byId.containsKey(s.id)) byId[s.id] = s
+        val eligibleIds = eligible.mapTo(HashSet()) { it.id }
+        val keep = HashSet<String>()
+        val matched = ArrayList<String>()
+        for (session in eligible) {
+            if (query.runningOnly && session.id !in running) continue
+            if (needle.isNotEmpty()) {
+                val workspace = workspaceShortName(session.workspacePath) ?: ""
+                val haystack = session.id + "\n" + label(session, query.names) + "\n" + workspace
+                if (!haystack.contains(needle, ignoreCase = true)) continue
+            }
+            keep.add(session.id)
+            matched.add(session.id)
+        }
+        // Keep the ancestor chain so a matching subagent stays grouped under its parent
+        // rather than being promoted into a second top-level row.
+        for (id in matched) {
+            val seen = HashSet<String>().apply { add(id) }
+            var cursor = byId[id]?.parentID
+            while (cursor != null && seen.add(cursor)) {
+                if (cursor in eligibleIds) keep.add(cursor)
+                cursor = byId[cursor]?.parentID
+            }
+        }
+        // A matching parent's subagent subtree remains available for search drill-down.
+        if (needle.isNotEmpty()) {
+            val children = HashMap<String, MutableList<String>>()
+            for (s in eligible) {
+                val parent = s.parentID
+                if (s.isSubagent && !parent.isNullOrEmpty()) children.getOrPut(parent) { ArrayList() }.add(s.id)
+            }
+            var frontier = matched
+            while (frontier.isNotEmpty()) {
+                val next = ArrayList<String>()
+                for (parent in frontier) {
+                    for (child in children[parent].orEmpty()) if (keep.add(child)) next.add(child)
+                }
+                frontier = next
+            }
+        }
+        return sessions.filter { it.id in keep }
     }
 
     private fun row(
@@ -284,6 +337,7 @@ object Roster {
             connectionRunning = lit && !childReason,
             waitingOnYou = session.id in waitingSessionIds,
             depth = depth.coerceAtMost(MAXIMUM_DEPTH),
+            isSubagent = session.isSubagent,
         )
     }
 

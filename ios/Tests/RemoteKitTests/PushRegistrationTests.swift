@@ -19,7 +19,7 @@ private func pushCard(_ id: String, _ hex: String, session: String = "sess-1") -
 @Suite("push registration & refresh") struct PushRegistrationTests {
   @Test func wireFormatValidationBackoffAndRefresh() throws {
     let cap = decodeJSON(try Envelope.request(id: 1, method: ProtocolV1.Method.hello, payload: ProtocolV1.helloPayload))["p"]?["cap"]?.arrayValue ?? []
-    #expect((ProtocolV1.pushCapability, ProtocolV1.Method.pushRegister, ProtocolV1.clientCapabilities.dropLast(4).last, ProtocolV1.clientCapabilities.dropLast(5).last, cap.dropLast(4).last?.stringValue) == ("push.v1", "push.register", ProtocolV1.pushCapability, ProtocolV1.squadsCapability, "push.v1"))
+    #expect((ProtocolV1.pushCapability, ProtocolV1.Method.pushRegister, ProtocolV1.clientCapabilities.dropLast(19).last, ProtocolV1.clientCapabilities.dropLast(20).last, cap.dropLast(19).last?.stringValue) == ("push.v1", "push.register", ProtocolV1.pushCapability, ProtocolV1.squadsCapability, "push.v1"))
     let frame = decodeJSON(try Envelope.request(id: 7, method: ProtocolV1.Method.pushRegister, payload: try #require(pushReq()).payload)), sent = try #require(frame["p"])
     #expect((frame["t"]?.stringValue, frame["m"]?.stringValue, sent.objectValue?.keys.sorted(), sent["deviceToken"]?.stringValue, sent["environment"]?.stringValue, sent["bundle"]?.stringValue) == ("req", "push.register", ["bundle", "deviceToken", "environment", "locale"], pushHex, "sandbox", "dev.dsh.Whale"))
     #expect((PushRegistration.hex(pushBytes), PushRegistration.hex(Data()), pushReq(token: pushHex.uppercased())?.deviceToken, PushRegistration.Request(token: pushBytes, environment: .sandbox, bundle: "dev.dsh.Whale")?.deviceToken) == (pushHex, "", pushHex, pushHex))

@@ -60,6 +60,12 @@ public final class BoardStore {
   private var cachedRows: WireRows?
   @ObservationIgnored private var adoptedToken: String?
   @ObservationIgnored private var boardWrite: Task<Void, Never>?
+  @ObservationIgnored private var writeQueue: [QueuedWrite] = []
+  @ObservationIgnored private var drainingWrites = false
+  private struct QueuedWrite {
+    let action: BoardAction
+    let continuation: CheckedContinuation<Bool, Never>
+  }
   @ObservationIgnored private var memoizedGroupsKey: (snapshot: BoardSnapshot, query: BoardQuery)?
   @ObservationIgnored private var memoizedGroupsValue: [BoardGroup] = []
   public init(
@@ -362,17 +368,33 @@ public final class BoardStore {
   }
 
   // MARK: - Writing
+  // Serialize board writes in FIFO order instead of dropping actions while one is in flight.
+  // Callers await their own write's outcome; optimistic projection happens when the write starts.
   @discardableResult
   public func apply(_ action: BoardAction) async -> Bool {
-    guard !applying else {
-      errorMessage = "board.apply: another board action is still in flight."
-      return false
+    await withCheckedContinuation { continuation in
+      writeQueue.append(QueuedWrite(action: action, continuation: continuation))
+      guard !drainingWrites else { return }
+      drainingWrites = true
+      applying = true
+      Task { @MainActor in
+        await self.drainWrites()
+      }
     }
+  }
+  private func drainWrites() async {
+    while !writeQueue.isEmpty {
+      let next = writeQueue.removeFirst()
+      let succeeded = await performWrite(next.action)
+      next.continuation.resume(returning: succeeded)
+    }
+    drainingWrites = false
+    applying = false
+  }
+  private func performWrite(_ action: BoardAction) async -> Bool {
     let previous = snapshot
     let projectedRevision = previous?.revision
     if let projected = previous?.projecting(action) { snapshot = projected }
-    applying = true
-    defer { applying = false }
     let command = BoardCommand(action: action)
     do {
       let payload = try await transport.applyBoard(command)

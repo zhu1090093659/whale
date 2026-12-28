@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"dsh/accountservice/internal/store"
 )
@@ -280,11 +281,12 @@ func (s *Server) relayPush(r *http.Request) (any, error) {
 	if !allowed {
 		return pushDeliveryBody{OK: true}, nil
 	}
+	meta := pushMetadataFromBody(body)
 	if row.Platform == "android" {
 		if event == "live-activity" {
 			return pushDeliveryBody{OK: true}, nil
 		}
-		payload := buildFCMMessage(row.DeviceToken, event, sessionID, optionalString(body["title"]), optionalString(body["workspace"]))
+		payload := buildFCMMessage(row.DeviceToken, event, sessionID, optionalString(body["title"]), optionalString(body["workspace"]), meta)
 		ok, isDead := s.deliverFCM(ctx, payload)
 		if ok {
 			return pushDeliveryBody{OK: true, Delivered: 1}, nil
@@ -319,7 +321,7 @@ func (s *Server) relayPush(r *http.Request) (any, error) {
 		}
 		return pushDeliveryBody{OK: true, Delivered: delivered, Dead: dead}, nil
 	}
-	payload := buildAlertPayload(event, sessionID, optionalString(body["title"]), optionalString(body["workspace"]))
+	payload := buildAlertPayload(event, sessionID, optionalString(body["title"]), optionalString(body["workspace"]), meta)
 	ok, isDead := s.deliverPush(ctx, pushTarget{Token: row.DeviceToken, Environment: row.Environment, Bundle: row.Bundle}, payload, "alert")
 	if ok {
 		return pushDeliveryBody{OK: true, Delivered: 1}, nil
@@ -410,3 +412,39 @@ func normalizePushEvent(v string) string {
 }
 
 func trimmedField(v any) string { s, _ := v.(string); return strings.TrimSpace(s) }
+
+const (
+	pushMaxHostTagLen     = 128
+	pushMaxApprovalIDLen  = 200
+	pushMaxQuestionKeyLen = 512
+	pushMaxCategoryLen    = len(pushQuestionCategoryPrefix) + 16
+)
+
+// pushMetadataFromBody extracts only whitelisted string metadata. Non-string, empty,
+// overlong or control-character values are dropped rather than failing the push.
+// category is read from top-level category (or a string aps.category); unknown keys never pass.
+func pushMetadataFromBody(body map[string]any) pushMetadata {
+	meta := pushMetadata{
+		HostTag:     cleanPushMetadataString(body["hostTag"], pushMaxHostTagLen),
+		ApprovalID:  cleanPushMetadataString(body["approvalId"], pushMaxApprovalIDLen),
+		QuestionKey: cleanPushMetadataString(body["questionKey"], pushMaxQuestionKeyLen),
+		Category:    cleanPushMetadataString(body["category"], pushMaxCategoryLen),
+	}
+	if meta.Category == "" {
+		if aps, ok := body["aps"].(map[string]any); ok {
+			meta.Category = cleanPushMetadataString(aps["category"], pushMaxCategoryLen)
+		}
+	}
+	return meta
+}
+
+func cleanPushMetadataString(v any, maxLen int) string {
+	s, ok := v.(string)
+	if !ok || s == "" || len(s) > maxLen {
+		return ""
+	}
+	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return ""
+	}
+	return s
+}

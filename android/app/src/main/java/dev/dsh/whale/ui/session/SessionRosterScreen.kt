@@ -158,7 +158,6 @@ internal fun SessionRosterPane(
         }
     }
 
-    val subagentIds = remember(state.sessions) { state.sessions.filter { it.isSubagent }.mapTo(HashSet()) { it.id } }
     val colors = WhaleTheme.colors
     Box(modifier = modifier.fillMaxSize().background(colors.canvas)) {
         Column(Modifier.fillMaxSize()) {
@@ -294,7 +293,7 @@ internal fun SessionRosterPane(
                                 }
                                 RosterRowItem(
                                     row = row,
-                                    isSubagent = row.id in subagentIds,
+                                    isSubagent = row.isSubagent,
                                     first = rowIndex == 0,
                                     last = rowIndex == group.rows.lastIndex,
                                     showWorkspace = group.header !is RosterSectionHeader.Workspace,

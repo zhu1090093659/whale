@@ -30,6 +30,11 @@ import dev.dsh.whale.session.model.BinaryData
 import dev.dsh.whale.session.model.ComposerSupport
 import dev.dsh.whale.session.model.CredentialState
 import dev.dsh.whale.session.model.DraftAttachment
+import dev.dsh.whale.session.model.FileReferenceItem
+import dev.dsh.whale.session.model.FileStageLimits
+import dev.dsh.whale.session.model.GlobalSearchPage
+import dev.dsh.whale.session.model.QueueItem
+import dev.dsh.whale.session.model.StagedFileAttachment
 import dev.dsh.whale.session.model.JobScope
 import dev.dsh.whale.session.model.JobsAvailability
 import dev.dsh.whale.session.model.JobsBox
@@ -101,6 +106,7 @@ import dev.dsh.whale.session.wire.failureDetail
 import dev.dsh.whale.session.wire.isNotSentOutboxFailure
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -123,6 +129,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -148,6 +155,7 @@ class SessionStore(
     streamBatching: Boolean = true,
     private val outboxTransientBackoffMillis: Long = 2_000L,
     private val ownsBridgeLifecycle: Boolean = false,
+    private val openSnapshotTimeoutMillis: Long = 12_000L,
 ) {
     constructor(
         client: BridgeClient,
@@ -198,6 +206,7 @@ class SessionStore(
         streamBatching = streamBatching, isLinkLive = { _state.value.isLive },
         onReconciled = { launchOutboxPump() },
         onTurnEnded = { sid -> handleTurnEnded(sid) },
+        onOutboxEntryClaimed = { entryId -> forgetClaimedOutboxEntry(entryId) },
     )
 
     private val lifecycleLock = Any()
@@ -220,6 +229,13 @@ class SessionStore(
     @Volatile private var lastLinkLive = false
     private var askedQuestionList = false
     private var askedUiList = false
+    private var askedApprovalList = false
+    private val queueRequestGen = AtomicLong()
+    private val fileRefGen = AtomicLong()
+    private val searchGen = AtomicLong()
+    private val draftLock = Any()
+    private val draftCache = HashMap<String, String>()
+    private val draftJobs = HashMap<String, Job>()
     private var openInFlightSessionId: String? = null
     private var openJob: Deferred<Unit>? = null
     private var rosterDeferred: Deferred<Unit>? = null
@@ -367,6 +383,7 @@ class SessionStore(
             synchronized(cardFlagLock) {
                 askedQuestionList = false
                 askedUiList = false
+                askedApprovalList = false
             }
             transcript.onLinkDown()
             _state.update { s ->
@@ -420,6 +437,14 @@ class SessionStore(
         }
         if (askUi) scope.launch { cards.refreshUISurfaces("new socket") }
 
+        val askA = synchronized(cardFlagLock) {
+            if (!askedApprovalList && ProtocolV1.Capability.APPROVALS_QUERY in caps) {
+                askedApprovalList = true
+                true
+            } else false
+        }
+        if (askA) scope.launch { cards.refreshPendingApprovals("new socket") }
+
         if (isPaired) {
             scope.launch { refreshSessions() }
             val jobs = _state.value.jobs
@@ -430,7 +455,9 @@ class SessionStore(
                 val selected = _state.value.selectedSessionId
                 if (selected != null && (!hasBeenLive || !wasLive)) {
                     transcript.realign(if (hasBeenLive) "reconnect" else "open")
-                    loadComposerControls()
+                    scope.launch { loadComposerControls() }
+                    scope.launch { cards.refreshPendingApprovals("reconnect") }
+                    if (_state.value.queueSupported) scope.launch { refreshQueue(selected, quiet = true) }
                 }
                 hasBeenLive = true
             }
@@ -688,6 +715,13 @@ class SessionStore(
             s.copy(
                 composerError = null,
                 pendingAttachments = emptyList(),
+                pendingFiles = emptyList(),
+                fileReferences = emptyList(),
+                fileReferencesQuery = null,
+                fileReferencesError = null,
+                queueItems = emptyList(),
+                queueError = null,
+                focusedApprovalId = null,
                 focusedQuestionKey = null,
                 usageContext = null,
                 usageBalance = null,
@@ -698,11 +732,21 @@ class SessionStore(
         val paintedFromCache = transcript.paintCachedTranscript(sessionId)
         transcript.repaintOutboxRows(_state.value.outbox)
         // Cached rows are already readable: reconcile quietly in the background instead of
-        // replacing them with the full-screen history loading state.
-        transcript.loadSnapshot(sessionId, "open", quiet = paintedFromCache)
+        // replacing them with the full-screen history loading state. Bound snapshot wait so a slow
+        // cold/archived/subagent host endpoint never stalls openSession forever.
+        val landed = withTimeoutOrNull(openSnapshotTimeoutMillis) {
+            transcript.loadSnapshot(sessionId, "open", quiet = paintedFromCache)
+            true
+        } ?: false
+        if (!landed && _state.value.selectedSessionId == sessionId) {
+            transcript.noteBaselineTimeout(sessionId)
+        }
         launchOutboxPump()
-        loadComposerControls()
-        askTitle(sessionId)
+        // Non-critical controls/titles/queue load concurrently and never block the detail surface.
+        scope.launch { if (_state.value.selectedSessionId == sessionId) loadComposerControls() }
+        scope.launch { if (_state.value.selectedSessionId == sessionId) askTitle(sessionId) }
+        if (_state.value.queueSupported) scope.launch { refreshQueue(sessionId, quiet = true) }
+        scope.launch { cards.refreshPendingApprovals("open") }
     }
 
     private fun cancelOpenSession(sessionId: String) {
@@ -732,6 +776,10 @@ class SessionStore(
                     usageBalance = null,
                     usageStats = null,
                     pendingAttachments = emptyList(),
+                    pendingFiles = emptyList(),
+                    fileReferences = emptyList(),
+                    queueItems = emptyList(),
+                    queueError = null,
                     composerError = null,
                     remoteAttachments = emptyMap(),
                     attachmentFailures = emptySet(),
@@ -770,16 +818,22 @@ class SessionStore(
     suspend fun send(text: String, requestId: String = UUID.randomUUID().toString()): Boolean {
         val trimmed = text.trim()
         val attachments = _state.value.pendingAttachments
-        if (trimmed.isEmpty() && attachments.isEmpty()) return false
+        val stagedFiles = _state.value.pendingFiles
+        if (trimmed.isEmpty() && attachments.isEmpty() && stagedFiles.isEmpty()) return false
         val sessionId = _state.value.selectedSessionId ?: return false
+        if (stagedFiles.size > FileStageLimits.MAX_RECEIPTS) {
+            _state.update { it.copy(composerError = "At most ${FileStageLimits.MAX_RECEIPTS} staged files fit in one message") }
+            return false
+        }
         val behindTurn = _state.value.turnRunning
         if (!_state.value.isLiveAndPaired) {
-            return enqueueOutbox(trimmed, attachments, sessionId)
+            return enqueueOutbox(trimmed, attachments, sessionId, requestId, stagedFiles)
         }
         if (_state.value.commandsAvailable && SlashCommandLine.isCandidate(trimmed)) {
             when (val run = runCommandLine(SlashCommandLine.wireLine(trimmed), sessionId)) {
                 CommandRun.Ran -> {
                     _state.update { it.copy(composerError = null) }
+                    updateDraft("", sessionId)
                     return true
                 }
                 CommandRun.NotACommand -> Unit
@@ -801,17 +855,21 @@ class SessionStore(
             trimmed,
             attachments.map { MessageAttachment("", it.mediaType, it.name) },
             behindTurn,
+            requestId = requestId,
+            files = stagedFiles.map { MessageAttachment("", "application/octet-stream", it.name, it.bytes) },
         )
         return try {
-            val reply = wire.prompt(sessionId, trimmed, requestId, attachments)
-            log.write("ACTION", "session.prompt accepted=" + (reply.bool("accepted") ?: false) + " requestId=" + requestId + " attachments=" + attachments.size)
+            val reply = wire.prompt(sessionId, trimmed, requestId, attachments, stagedFiles.map { it.receiptId })
+            log.write("ACTION", "session.prompt accepted=" + (reply.bool("accepted") ?: false) + " requestId=" + requestId + " attachments=" + attachments.size + " files=" + stagedFiles.size)
             _state.update { s ->
                 s.copy(
                     pendingAttachments = emptyList(),
+                    pendingFiles = emptyList(),
                     composerError = null,
                     errorMessage = null,
                 )
             }
+            updateDraft("", sessionId)
             true
         } catch (ce: CancellationException) {
             throw ce
@@ -884,7 +942,13 @@ class SessionStore(
     fun consumePendingDraft(): String? = _state.getAndUpdate { it.copy(pendingDraft = null) }.pendingDraft
     fun consumeShareDraftId(): String? = _state.getAndUpdate { it.copy(pendingShareDraftId = null) }.pendingShareDraftId
 
-    private suspend fun enqueueOutbox(text: String, attachments: List<DraftAttachment>, sessionId: String): Boolean {
+    private suspend fun enqueueOutbox(
+        text: String,
+        attachments: List<DraftAttachment>,
+        sessionId: String,
+        requestId: String = UUID.randomUUID().toString(),
+        stagedFiles: List<StagedFileAttachment> = emptyList(),
+    ): Boolean {
         if (SlashCommandLine.isCandidate(text)) {
             _state.update { it.copy(composerError = SessionStrings.SLASH_NEEDS_CONNECTION) }
             log.write("ERROR", "offline queue refused a slash line")
@@ -900,16 +964,19 @@ class SessionStore(
             sessionId = sessionId,
             text = text,
             attachments = attachments.map { OutboxAttachment(it.mediaType, it.data, it.name) },
-            requestId = UUID.randomUUID().toString(),
+            requestId = requestId.ifEmpty { UUID.randomUUID().toString() },
             queuedAt = nowMillis().toDouble(),
             failure = null,
+            fileReceipts = stagedFiles.map { it.receiptId },
+            fileNames = stagedFiles.map { it.name },
         )
         cache?.let { store ->
             try { store.savePendingOutbox(entry) } catch (ce: CancellationException) { throw ce } catch (e: Exception) {
                 log.write("WARN", "outbox persist failed: " + (e.message ?: ""))
             }
         }
-        _state.update { s -> s.copy(outbox = s.outbox + entry, pendingAttachments = emptyList(), composerError = null) }
+        _state.update { s -> s.copy(outbox = s.outbox + entry, pendingAttachments = emptyList(), pendingFiles = emptyList(), composerError = null) }
+        updateDraft("", sessionId)
         transcript.appendQueuedOutboxRow(entry)
         log.write("ACTION", "queued offline: " + entry.id.take(8) + " waiting")
         return true
@@ -1858,6 +1925,318 @@ class SessionStore(
     fun topicThreadPlacements(): List<TopicThreadPlacement> =
         TopicThreadAnchors.place(_state.value.topicThreads.forParent(_state.value.selectedSessionId ?: ""), _state.value.transcript)
 
+    private fun forgetClaimedOutboxEntry(entryId: String) {
+        outboxRemovedIds.add(entryId)
+        _state.update { s -> s.copy(outbox = s.outbox.filterNot { it.id == entryId }) }
+        val store = cache ?: return
+        scope.launch {
+            try { store.removePendingOutbox(entryId) } catch (ce: CancellationException) { throw ce } catch (_: Exception) {}
+        }
+    }
+
+    // ---------- Host session queue (queue.v1 / queue.edit.v1) ----------
+
+    suspend fun refreshQueue(sessionId: String? = _state.value.selectedSessionId, quiet: Boolean = false): Boolean {
+        val sid = sessionId?.takeIf { it.isNotEmpty() } ?: return false
+        if (!_state.value.hasCapability(ProtocolV1.Capability.QUEUE)) return false
+        if (!_state.value.isLiveAndPaired) return false
+        val gen = queueRequestGen.incrementAndGet()
+        if (!quiet) _state.update { it.copy(queueLoading = true, queueError = null) }
+        return try {
+            val reply = wire.sessionQueue(sid)
+            val items = QueueItem.parseList(reply)
+            if (gen == queueRequestGen.get() && _state.value.selectedSessionId == sid) {
+                _state.update { s -> s.copy(queueItems = items, queueRunning = reply.bool("running") == true, queueLoading = false, queueError = null) }
+                reconcileOutboxWithHostQueue(items, sid)
+            }
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            val code = e.bridgeCodeOrNull()
+            if (code == ProtocolV1.Code.UNKNOWN_METHOD || code == ProtocolV1.Code.QUEUE_UNAVAILABLE) {
+                _state.update { s -> s.copy(withdrawnCapabilities = s.withdrawnCapabilities + ProtocolV1.Capability.QUEUE) }
+            }
+            if (gen == queueRequestGen.get() && _state.value.selectedSessionId == sid) {
+                _state.update { s -> s.copy(queueLoading = false, queueError = failureDetail(e)) }
+            }
+            false
+        }
+    }
+
+    private suspend fun reconcileOutboxWithHostQueue(items: List<QueueItem>, sessionId: String) {
+        // Match ONLY by exact requestId == rpcId: identical text (or missing rpcId on the host item)
+        // never proves this specific prompt reached the host, so same-text pending items stay queued.
+        val hostRpcIds = items.mapNotNullTo(HashSet()) { it.rpcId?.takeIf(String::isNotEmpty) }
+        if (hostRpcIds.isEmpty()) return
+        outboxMutex.withLock {
+            val candidates = _state.value.outbox.filter {
+                it.sessionId == sessionId && it.requestId.isNotEmpty() && it.requestId in hostRpcIds
+            }
+            for (entry in candidates) {
+                log.write("OUTBOX", "outbox " + entry.id.take(8) + " matched host session.queue rpcId; accepting without resend")
+                val behindTurn = transcript.beginOutboxDelivery(entry)
+                val sameSession = entry.sessionId == _state.value.selectedSessionId
+                transcript.completeOutboxDelivery(entry, behindTurn, sameSession)
+                transcript.clearReconciledOutboxTracking(entry, sameSession)
+                if (sameSession) _state.update { it.copy(composerError = null, errorMessage = null) }
+                dropOutboxEntry(entry.id)
+            }
+            transcript.repaintOutboxRows(_state.value.outbox)
+        }
+    }
+
+    suspend fun editQueueItem(itemId: String, text: String, sessionId: String? = _state.value.selectedSessionId): Boolean {
+        val sid = sessionId?.takeIf { it.isNotEmpty() } ?: return false
+        if (!_state.value.queueEditable || itemId.isEmpty() || text.trim().isEmpty() || text.toByteArray(Charsets.UTF_8).size > 64 * 1024) return false
+        return try {
+            wire.sessionQueueUpdate(sid, itemId, "edit", text)
+            refreshQueue(sid, quiet = true)
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            if (e.bridgeCodeOrNull() == ProtocolV1.Code.UNKNOWN_METHOD || e.bridgeCodeOrNull() == ProtocolV1.Code.QUEUE_UNAVAILABLE) {
+                _state.update { s -> s.copy(withdrawnCapabilities = s.withdrawnCapabilities + ProtocolV1.Capability.QUEUE_EDIT) }
+            }
+            _state.update { s -> if (s.selectedSessionId == sid) s.copy(queueError = actionError("session.queue.update", e)) else s }
+            false
+        }
+    }
+
+    suspend fun removeQueueItem(itemId: String, sessionId: String? = _state.value.selectedSessionId): Boolean {
+        val sid = sessionId?.takeIf { it.isNotEmpty() } ?: return false
+        if (!_state.value.queueEditable || itemId.isEmpty()) return false
+        return try {
+            wire.sessionQueueUpdate(sid, itemId, "remove", null)
+            refreshQueue(sid, quiet = true)
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            if (e.bridgeCodeOrNull() == ProtocolV1.Code.UNKNOWN_METHOD || e.bridgeCodeOrNull() == ProtocolV1.Code.QUEUE_UNAVAILABLE) {
+                _state.update { s -> s.copy(withdrawnCapabilities = s.withdrawnCapabilities + ProtocolV1.Capability.QUEUE_EDIT) }
+            }
+            _state.update { s -> if (s.selectedSessionId == sid) s.copy(queueError = actionError("session.queue.update", e)) else s }
+            false
+        }
+    }
+
+    suspend fun resumeQueue(sessionId: String? = _state.value.selectedSessionId): Boolean {
+        val sid = sessionId?.takeIf { it.isNotEmpty() } ?: return false
+        if (!_state.value.queueEditable) return false
+        return try {
+            wire.sessionQueueResume(sid)
+            refreshQueue(sid, quiet = true)
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            if (e.bridgeCodeOrNull() == ProtocolV1.Code.UNKNOWN_METHOD || e.bridgeCodeOrNull() == ProtocolV1.Code.QUEUE_UNAVAILABLE) {
+                _state.update { s -> s.copy(withdrawnCapabilities = s.withdrawnCapabilities + ProtocolV1.Capability.QUEUE_EDIT) }
+            }
+            _state.update { s -> if (s.selectedSessionId == sid) s.copy(queueError = actionError("session.queue.resume", e)) else s }
+            false
+        }
+    }
+
+    // ---------- Global session search (search.v1) ----------
+
+    suspend fun searchGlobal(query: String, loadMore: Boolean = false, includeArchived: Boolean = false): Boolean {
+        val q = query.trim()
+        if (q.isEmpty() || !_state.value.searchSupported || !_state.value.isLive) {
+            if (!_state.value.searchSupported) _state.update { it.copy(globalSearch = it.globalSearch.copy(error = "search-unavailable")) }
+            return false
+        }
+        val prev = _state.value.globalSearch
+        val cursor = if (loadMore) prev.nextCursor else null
+        if (loadMore && cursor.isNullOrEmpty()) return false
+        val gen = searchGen.incrementAndGet()
+        _state.update { s ->
+            s.copy(globalSearch = prev.copy(
+                query = q, loading = !loadMore, loadingMore = loadMore, error = null,
+                items = if (loadMore) prev.items else prev.items,
+            ))
+        }
+        return try {
+            val reply = wire.searchGlobal(q, cursor, limit = 50, includeArchived = includeArchived)
+            val page = GlobalSearchPage.parse(reply) ?: throw IllegalStateException("unreadable search.global reply")
+            if (gen != searchGen.get()) return false
+            _state.update { s ->
+                val merged = if (loadMore) {
+                    val seenIds = s.globalSearch.items.mapTo(HashSet()) { it.sessionId }
+                    s.globalSearch.items + page.items.filter { it.sessionId !in seenIds }
+                } else page.items
+                s.copy(globalSearch = s.globalSearch.copy(
+                    query = q, items = merged, loading = false, loadingMore = false,
+                    hasMore = page.hasMore && !page.nextCursor.isNullOrEmpty(), nextCursor = page.nextCursor,
+                    available = page.available, complete = page.complete, searched = true, error = null,
+                ))
+            }
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            if (e.bridgeCodeOrNull() == ProtocolV1.Code.UNKNOWN_METHOD || e.bridgeCodeOrNull() == ProtocolV1.Code.SEARCH_UNAVAILABLE) {
+                _state.update { s -> s.copy(withdrawnCapabilities = s.withdrawnCapabilities + ProtocolV1.Capability.SEARCH) }
+            }
+            if (gen == searchGen.get()) {
+                _state.update { s -> s.copy(globalSearch = s.globalSearch.copy(loading = false, loadingMore = false, error = failureDetail(e))) }
+            }
+            false
+        }
+    }
+
+    // ---------- @ file references (session.file-references.v1) ----------
+
+    suspend fun loadFileReferences(query: String, sessionId: String? = _state.value.selectedSessionId): Boolean {
+        val sid = sessionId?.takeIf { it.isNotEmpty() } ?: return false
+        if (!_state.value.fileReferencesSupported) return false
+        val gen = fileRefGen.incrementAndGet()
+        _state.update { s -> if (s.selectedSessionId == sid) s.copy(fileReferencesLoading = true, fileReferencesError = null) else s }
+        return try {
+            val reply = wire.fileReferences(sid, query)
+            val items = FileReferenceItem.parseList(reply) ?: emptyList()
+            if (gen == fileRefGen.get() && _state.value.selectedSessionId == sid) {
+                _state.update { s -> s.copy(fileReferences = items, fileReferencesQuery = query, fileReferencesLoading = false, fileReferencesError = null) }
+            }
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            val code = e.bridgeCodeOrNull()
+            if (code == ProtocolV1.Code.UNKNOWN_METHOD || code == ProtocolV1.Code.FILE_REFERENCES_UNAVAILABLE) {
+                _state.update { s -> s.copy(withdrawnCapabilities = s.withdrawnCapabilities + ProtocolV1.Capability.SESSION_FILE_REFERENCES) }
+            }
+            if (gen == fileRefGen.get() && _state.value.selectedSessionId == sid) {
+                _state.update { s -> s.copy(fileReferences = emptyList(), fileReferencesLoading = false, fileReferencesError = failureDetail(e)) }
+            }
+            false
+        }
+    }
+
+    fun clearFileReferences() {
+        fileRefGen.incrementAndGet()
+        _state.update { it.copy(fileReferences = emptyList(), fileReferencesQuery = null, fileReferencesLoading = false, fileReferencesError = null) }
+    }
+
+    // ---------- Non-image file staging (prompt.file.v1) ----------
+
+    suspend fun stageFileAttachment(name: String, data: ByteArray, sessionId: String? = _state.value.selectedSessionId): StagedFileAttachment? {
+        val sid = sessionId?.takeIf { it.isNotEmpty() } ?: return null
+        if (!_state.value.isLiveAndPaired || !_state.value.promptFilesSupported) {
+            reportComposerFailure("File uploads need a live host with prompt.file.v1")
+            return null
+        }
+        if (data.isEmpty() || data.size > FileStageLimits.MAX_RAW_BYTES) {
+            reportComposerFailure("File $name exceeds the ${FileStageLimits.MAX_RAW_BYTES} byte upload limit")
+            return null
+        }
+        val safeName = FileStageLimits.sanitizeDisplayName(name)
+        _state.update { it.copy(fileStagingInProgress = true, composerError = null) }
+        try {
+            val encoded = Base64.getEncoder().encodeToString(data)
+            val reply = wire.fileStage(sid, encoded, safeName)
+            val staged = StagedFileAttachment.fromReply(reply, safeName, data.size.toLong())
+            if (staged == null) {
+                _state.update { it.copy(composerError = "File upload returned no receipt") }
+                return null
+            }
+            if (_state.value.selectedSessionId == sid) {
+                _state.update { s -> s.copy(pendingFiles = s.pendingFiles.filterNot { it.receiptId == staged.receiptId } + staged) }
+            } else {
+                log.write("WARN", "fileStage finished after session switch; receipt discarded for session safety")
+            }
+            return staged
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            val code = e.bridgeCodeOrNull()
+            if (code == ProtocolV1.Code.UNKNOWN_METHOD || code == ProtocolV1.Code.FILE_STAGE_UNAVAILABLE) {
+                _state.update { s -> s.copy(withdrawnCapabilities = s.withdrawnCapabilities + ProtocolV1.Capability.PROMPT_FILE) }
+            }
+            _state.update { it.copy(composerError = actionError("session.fileStage", e)) }
+            reportFailure(e, ProtocolV1.Method.SESSION_FILE_STAGE)
+            return null
+        } finally {
+            _state.update { it.copy(fileStagingInProgress = false) }
+        }
+    }
+
+    fun removeStagedFile(receiptId: String) {
+        _state.update { s -> s.copy(pendingFiles = s.pendingFiles.filterNot { it.receiptId == receiptId }) }
+    }
+
+    // ---------- Per-host, per-session drafts (Room + SharedPreferences mirror) ----------
+
+    fun currentHostKey(): String = (bridge.hostKey ?: _state.value.deviceId ?: "default").trim().ifEmpty { "default" }
+
+    private fun draftMapKey(hostKey: String, sessionId: String): String = "${hostKey.length}:$hostKey$sessionId"
+
+    private fun draftKvKey(hostKey: String, sessionId: String): String {
+        val raw = draftMapKey(hostKey, sessionId).toByteArray(Charsets.UTF_8)
+        return "draft." + Base64.getUrlEncoder().withoutPadding().encodeToString(raw)
+    }
+
+    fun draftSnapshot(sessionId: String, hostKey: String = currentHostKey()): String? = synchronized(draftLock) {
+        draftCache[draftMapKey(hostKey, sessionId)]
+    }
+
+    suspend fun loadDraft(sessionId: String, hostKey: String = currentHostKey()): String {
+        val mapKey = draftMapKey(hostKey, sessionId)
+        synchronized(draftLock) { if (draftCache.containsKey(mapKey)) return draftCache[mapKey].orEmpty() }
+        val cached = cache?.let { store ->
+            try { store.loadDraft(hostKey, sessionId)?.text } catch (ce: CancellationException) { throw ce } catch (_: Exception) { null }
+        }
+        val value = cached ?: kv.getString(draftKvKey(hostKey, sessionId)) ?: ""
+        synchronized(draftLock) { if (!draftCache.containsKey(mapKey)) draftCache[mapKey] = value }
+        return synchronized(draftLock) { draftCache[mapKey].orEmpty() }
+    }
+
+    fun updateDraft(text: String, sessionId: String? = _state.value.selectedSessionId, hostKey: String = currentHostKey()) {
+        val sid = sessionId ?: return
+        val mapKey = draftMapKey(hostKey, sid)
+        synchronized(draftLock) {
+            draftCache[mapKey] = text
+            draftJobs.remove(mapKey)?.cancel()
+            draftJobs[mapKey] = scope.launch {
+                delay(DRAFT_PERSIST_DEBOUNCE_MS)
+                persistDraft(hostKey, sessionId, text)
+            }
+        }
+    }
+
+    suspend fun saveDraft(text: String, sessionId: String, hostKey: String = currentHostKey()) {
+        val mapKey = draftMapKey(hostKey, sessionId)
+        synchronized(draftLock) {
+            draftCache[mapKey] = text
+            draftJobs.remove(mapKey)?.cancel()
+        }
+        persistDraft(hostKey, sessionId, text)
+    }
+
+    private suspend fun persistDraft(hostKey: String, sessionId: String, text: String) {
+        val kvKey = draftKvKey(hostKey, sessionId)
+        try {
+            if (text.isEmpty()) kv.remove(kvKey) else kv.putString(kvKey, text)
+        } catch (e: Exception) {
+            log.write("WARN", "draft kv write failed: " + (e.message ?: ""))
+        }
+        val store = cache ?: return
+        try {
+            store.saveDraft(hostKey, sessionId, dev.dsh.whale.session.cache.CachedDraft(text, nowMillis().toDouble()))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            log.write("WARN", "draft cache write failed: " + (e.message ?: ""))
+        }
+    }
+
+    suspend fun flushDrafts() {
+        val jobs = synchronized(draftLock) { draftJobs.values.toList() }
+        jobs.forEach { it.join() }
+    }
+
     // ---------- Approvals, questions & interactive replies (delegating to CardsController) ----------
 
     suspend fun resolveApproval(decision: String): Boolean {
@@ -1880,6 +2259,8 @@ class SessionStore(
     fun hiddenQuestions(sessionId: String): List<QuestionRequest> = cards.hiddenQuestions(sessionId)
     fun reopenHiddenQuestions(sessionId: String, callId: String = ""): Int = cards.reopenHiddenQuestions(sessionId, callId)
     suspend fun refreshPendingQuestions(reason: String = "manual"): List<String> = cards.refreshPendingQuestions(reason)
+    suspend fun refreshPendingApprovals(reason: String = "manual"): List<String> = cards.refreshPendingApprovals(reason)
+    fun clearFocusedApproval() { _state.update { it.copy(focusedApprovalId = null) } }
 
     fun uiSurface(sessionId: String, callId: String): UISurface? = _state.value.uiSurfaces[sessionId + "/" + callId]
     suspend fun refreshUISurfaces(reason: String = "manual"): List<String> = cards.refreshUISurfaces(reason)
@@ -1980,7 +2361,9 @@ class SessionStore(
             }
             is DeepLink.Session -> {
                 openSession(link.id)
+                if (link.approvalId != null) _state.update { it.copy(focusedApprovalId = link.approvalId) }
                 cards.refreshPendingQuestions("deep-link")
+                cards.refreshPendingApprovals("deep-link")
             }
             is DeepLink.New -> {
                 log.write("DEEP", "new link seeds UI create form from pendingDeepLink; no session created")
@@ -2115,6 +2498,7 @@ class SessionStore(
         private const val WORKSPACE_NOT_FOUND_CODE = "workspace/not-found"
         private const val MAX_KNOWN_WORKSPACES = 120
         const val TITLE_PREFETCH_DISTANCE = 10
+        private const val DRAFT_PERSIST_DEBOUNCE_MS = 200L
 
         fun createRequest(workspaceId: String?, cwd: String?, presetId: String?): JsonObject =
             createRequest(workspaceId, cwd, presetId, null)

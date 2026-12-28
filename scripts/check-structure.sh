@@ -85,6 +85,10 @@ for note in "${note_files[@]}"; do
   first=${header[0]-}
   second=${header[1]-}
   third=${header[2]-}
+  # Windows CRLF 文件经 mapfile 读入后行尾仍带 \r，仅剥掉这三个字段末尾的单个 \r。
+  first=${first%$'\r'}
+  second=${second%$'\r'}
+  third=${third%$'\r'}
 
   case "$first" in
     "# Agent Note: "*) ;;

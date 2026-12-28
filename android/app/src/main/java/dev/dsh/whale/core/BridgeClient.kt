@@ -16,10 +16,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -37,7 +35,9 @@ import dev.dsh.whale.security.SecureSessionException
 import dev.dsh.whale.security.SecureSessionStore
 import dev.dsh.whale.security.SecureStaticSigner
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
@@ -232,7 +232,7 @@ class BridgeClient(
     private val forceRendezvousRefresh = AtomicBoolean(false)
     @Volatile private var rendezvousCandidates: List<RouteCandidate> = emptyList()
     @Volatile private var lastReadTokenRpcAtMs: Long = 0L
-    private val mutableSignals = MutableSharedFlow<BridgeSignal>(extraBufferCapacity = SIGNAL_BUFFER)
+    private val signalBus = SignalPriorityBus(bulkCapacity = SIGNAL_BUFFER - RESERVED_SIGNAL_SLOTS)
     private val running = AtomicBoolean(false)
     private val skipBackoff = AtomicBoolean(false)
     @Volatile private var cooldownUntilMs: Long = 0L
@@ -265,7 +265,7 @@ class BridgeClient(
     val activeHostIdentity: StateFlow<String?> = _activeHostIdentity
     private val _secureActive = MutableStateFlow(false)
     val secureActive: StateFlow<Boolean> = _secureActive
-    val signals = mutableSignals.asSharedFlow()
+    val signals = signalBus.flow
     val isConnected: Boolean get() = active?.let { it.open && !it.closed.isCompleted } == true
     val isSecureSessionActive: Boolean
         get() = active?.let { it.secureActive && it.secureCodec != null && it.open && !it.closed.isCompleted } == true
@@ -1087,7 +1087,7 @@ class BridgeClient(
         }
         return RouteSelection.select(
             nowMs = nowMs,
-            localCapabilities = ProtocolV1.clientCapabilities.toSet(),
+            localCapabilities = bridgeHelloCapabilities.toSet(),
             peerCapabilities = peerCaps,
             candidates = enriched,
             activeCandidateId = active?.candidate?.candidateId,
@@ -1111,7 +1111,7 @@ class BridgeClient(
                 val material = if (connection.useAead) null else resolveSecureMaterial(connection)
                 connection.localSecureMaterial = material
                 connection.offeredSecureSession = material != null
-                val hello = requestOn(connection, ProtocolV1.Method.HELLO, ProtocolV1.helloPayload(secureSession = material != null))
+                val hello = requestOn(connection, ProtocolV1.Method.HELLO, clientHelloPayload(secureSession = material != null))
                 verifyHelloMetadata(candidate, hello)
                 val paired = hello.string("auth") == "paired"
                 val caps = hello.array("capabilities")?.mapNotNull { it.stringOrNull }?.toSet().orEmpty()
@@ -1767,11 +1767,9 @@ class BridgeClient(
     }
 
     private fun emitSignal(signal: BridgeSignal, connection: SocketConnection) {
-        if (!mutableSignals.tryEmit(signal)) {
-            log.write("WARN", "signal consumers are $SIGNAL_BUFFER frames behind; reconnecting for a fresh baseline")
-            connection.socket.close(1013, "client backpressure")
-            terminate(connection, IOException("signal consumer backpressure"))
-        }
+        // Bulk floods are bounded and coalesced into a baseline-pull Gap by SignalPriorityBus;
+        // approvals/questions jump ahead of bulk per collector and never force a socket close.
+        signalBus.tryEmit(signal)
     }
 
     private fun startWatchdog(connection: SocketConnection) {
@@ -2175,8 +2173,14 @@ class BridgeClient(
     private fun isExpired(candidate: RouteCandidate, nowMs: Long): Boolean =
         candidate.expiresAt != null && nowMs >= candidate.expiresAt
 
+    private fun clientHelloPayload(secureSession: Boolean): JsonObject {
+        val base = ProtocolV1.helloPayload(secureSession = secureSession)
+        return JsonObject(base + ("cap" to JsonArray(bridgeHelloCapabilities.map { JsonPrimitive(it) })))
+    }
+
     companion object {
         private const val SIGNAL_BUFFER = 1024
+        private const val RESERVED_SIGNAL_SLOTS = 128
         private const val MAX_RACE_CANDIDATES = 16
         private const val RENDEZVOUS_BUNDLE_REFRESH_MARGIN_MS = 15_000L
         private const val RENDEZVOUS_BUNDLE_REFRESH_THRESHOLD_MS = 20_000L
@@ -2188,6 +2192,8 @@ class BridgeClient(
             ProtocolV1.Method.PAIR_BEGIN,
             ProtocolV1.Method.PAIR_FINISH,
         )
+        private val bridgeHelloCapabilities: List<String> =
+            (ProtocolV1.clientCapabilities + ProtocolV1.Capability.PUSH_PREFS).distinct()
         private val READ_ONLY_METHODS = setOf(
             ProtocolV1.Method.HELLO,
             ProtocolV1.Method.SESSION_LIST,
@@ -2214,6 +2220,27 @@ class BridgeClient(
             ProtocolV1.Method.USAGE_STATS,
             ProtocolV1.Method.UI_LIST,
             ProtocolV1.Method.TRANSPORT_RENDEZVOUS,
+            ProtocolV1.Method.APPROVAL_LIST,
+            ProtocolV1.Method.SESSION_QUEUE,
+            ProtocolV1.Method.SEARCH_GLOBAL,
+            ProtocolV1.Method.SESSION_FILE_REFERENCES,
+            ProtocolV1.Method.FILES_LIST,
+            ProtocolV1.Method.FILES_READ,
+            ProtocolV1.Method.FILES_STAT,
+            ProtocolV1.Method.FILES_READ_BYTES,
+            ProtocolV1.Method.FILES_SEARCH,
+            ProtocolV1.Method.JOBS_OUTPUT,
+            ProtocolV1.Method.HOST_READINESS,
+            ProtocolV1.Method.DEVICES_LIST,
+            ProtocolV1.Method.DIAGNOSTICS_LINK,
+            ProtocolV1.Method.PLUGINS_LIST,
+            "schedule.deliveryLimits",
+            "schedule.catalog",
+            "schedule.list",
+            "schedule.view",
+            "schedule.history",
+            "terminal.list",
+            "terminal.shells",
         )
 
         fun isBusinessWriteMethod(method: String): Boolean = method !in READ_ONLY_METHODS

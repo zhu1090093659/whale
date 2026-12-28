@@ -80,8 +80,8 @@ struct SessionListView: View {
         } else if RosterRender.showsControls(rowCount: all.count, link: model.store.link) || !model.hosts.isEmpty
         {
           RosterControls(
-            count: flat.count,
-            total: all.count,
+            count: Roster.topLevelRowCount(sections),
+            total: Roster.topLevelSessionCount(all),
             runningCount: inbox.runningCount,
             runningOnly: runningChip,
             grouping: groupingSelection,
@@ -120,7 +120,7 @@ struct SessionListView: View {
           Section {
             ForEach(shown) { row in
               HStack(spacing: 0) {
-                if grouping == .workspaceTree { treeFoldControl(row, in: section, parentIDs: parents) }
+                if parents.contains(row.id) { treeFoldControl(row, in: section, parentIDs: parents) }
                 Button {
                   focusRowID = nil
                   openSession(row.id)
@@ -525,7 +525,7 @@ struct SessionListView: View {
   }
   private func rowKey(_ row: RosterRow, in section: RosterSection) -> String { "\(section.id)/\(row.id)" }
   private func parentRowIDs(in section: RosterSection) -> Set<String> {
-    guard grouping == .workspaceTree, section.rows.count > 1 else { return [] }
+    guard section.rows.count > 1 else { return [] }
     var parents: Set<String> = []
     parents.reserveCapacity(section.rows.count / 4)
     for index in 0..<(section.rows.count - 1) {
@@ -534,7 +534,7 @@ struct SessionListView: View {
     return parents
   }
   private func visibleRows(in section: RosterSection, parentIDs: Set<String>) -> [RosterRow] {
-    guard grouping == .workspaceTree, !foldOverride else { return section.rows }
+    guard !foldOverride else { return section.rows }
     var ancestors: [(depth: Int, folded: Bool)] = []
     var visible: [RosterRow] = []
     for row in section.rows {
@@ -567,8 +567,11 @@ struct SessionListView: View {
   private var canReorder: Bool { ordering == .manual && grouping == .single }
   private func moveRows(_ source: IndexSet, _ destination: Int) {
     guard canReorder else { return }
-    let displayed = Roster.sections(rosterSessions, query: rosterQuery, run: model.sessionRun)
-      .flatMap(\.rows).map(\.id)
+    let sections = Roster.sections(rosterSessions, query: rosterQuery, run: model.sessionRun)
+    let displayed = sections.flatMap { section -> [RosterRow] in
+      guard isSectionOpen(section) else { return [] }
+      return visibleRows(in: section, parentIDs: parentRowIDs(in: section))
+    }.map(\.id)
     let moved = Roster.moved(displayed, fromOffsets: source, toOffset: destination)
     let whole = Roster.ordered(rosterSessions, ordering: .manual, manualOrder: manualOrder).map(\.id)
     manualOrderRaw = Roster.spliced(whole, visible: moved).joined(separator: "\n")

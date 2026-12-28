@@ -9,6 +9,10 @@ import dev.dsh.whale.session.model.BinaryData
 import dev.dsh.whale.session.model.ComposerSupport
 import dev.dsh.whale.session.model.CredentialState
 import dev.dsh.whale.session.model.DraftAttachment
+import dev.dsh.whale.session.model.FileReferenceItem
+import dev.dsh.whale.session.model.GlobalSearchState
+import dev.dsh.whale.session.model.QueueItem
+import dev.dsh.whale.session.model.StagedFileAttachment
 import dev.dsh.whale.session.model.HistoryStatus
 import dev.dsh.whale.session.model.JobView
 import dev.dsh.whale.session.model.KnownWorkspace
@@ -118,6 +122,18 @@ data class SessionState(
     val focusedQuestionKey: String? = null,
     val pendingDraft: String? = null,
     val pendingShareDraftId: String? = null,
+    val focusedApprovalId: String? = null,
+    val pendingFiles: List<StagedFileAttachment> = emptyList(),
+    val fileStagingInProgress: Boolean = false,
+    val fileReferences: List<FileReferenceItem> = emptyList(),
+    val fileReferencesQuery: String? = null,
+    val fileReferencesLoading: Boolean = false,
+    val fileReferencesError: String? = null,
+    val queueItems: List<QueueItem> = emptyList(),
+    val queueRunning: Boolean = false,
+    val queueLoading: Boolean = false,
+    val queueError: String? = null,
+    val globalSearch: GlobalSearchState = GlobalSearchState(),
 ) {
     val selectedSessionID: String? get() = selectedSessionId
     val isLive: Boolean get() = link is LinkState.Live
@@ -139,6 +155,13 @@ data class SessionState(
     val openSessionProvenance: String? get() = openSessionRow?.provenanceLine(titles)
 
     val commandsAvailable: Boolean get() = hasCapability(ProtocolV1.Capability.COMMANDS)
+    val approvalsQueryAvailable: Boolean get() = hasCapability(ProtocolV1.Capability.APPROVALS_QUERY)
+    val queueSupported: Boolean get() = hasCapability(ProtocolV1.Capability.QUEUE)
+    val queueEditable: Boolean get() = hasCapability(ProtocolV1.Capability.QUEUE_EDIT)
+    val searchSupported: Boolean get() = hasCapability(ProtocolV1.Capability.SEARCH)
+    val fileReferencesSupported: Boolean get() = hasCapability(ProtocolV1.Capability.SESSION_FILE_REFERENCES)
+    val promptFilesSupported: Boolean get() = hasCapability(ProtocolV1.Capability.PROMPT_FILE)
+    fun approvalById(id: String): ApprovalPrompt? = approvals.firstOrNull { it.id == id }
     val usageServiced: Boolean get() = hasCapability(ProtocolV1.Capability.USAGE)
     val usageStatsServiced: Boolean get() = hasCapability(ProtocolV1.Capability.USAGE_STATS)
     val servesToolImages: Boolean

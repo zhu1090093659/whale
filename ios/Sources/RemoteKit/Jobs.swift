@@ -154,6 +154,7 @@ public final class JobsStore {
   private var requested: Set<String> = []
   private var wanted: String?
   public init(transport: any JobsTransport, log: EventLog = EventLog()) { self.transport = transport; self.log = log }
+  public var opsTransport: (any OpsTransport)? { transport as? (any OpsTransport) }
   public var activeCount: Int { jobs.filter(\.isActive).count }
   public func load(scope: JobScope, sessionID: String? = nil) async {
     let targetSession = scope == .session ? sessionID : nil

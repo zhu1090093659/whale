@@ -67,8 +67,8 @@ func pushFCMTokenField(v any) (string, error) {
 }
 
 // buildFCMMessage builds a data-only FCM HTTP v1 message reusing the fixed alert copy rules.
-func buildFCMMessage(deviceToken, event, sessionID string, title, workspace *string) fcmSendBody {
-	alert := buildAlertPayload(event, sessionID, title, workspace)
+func buildFCMMessage(deviceToken, event, sessionID string, title, workspace *string, meta pushMetadata) fcmSendBody {
+	alert := buildAlertPayload(event, sessionID, title, workspace, meta)
 	data := map[string]string{
 		"s":     alert.SessionID,
 		"st":    alert.Event,
@@ -78,6 +78,18 @@ func buildFCMMessage(deviceToken, event, sessionID string, title, workspace *str
 	}
 	if alert.Workspace != nil {
 		data["w"] = *alert.Workspace
+	}
+	if alert.HostTag != "" {
+		data["hostTag"] = alert.HostTag
+	}
+	if alert.ApprovalID != "" {
+		data["approvalId"] = alert.ApprovalID
+	}
+	if alert.QuestionKey != "" {
+		data["questionKey"] = alert.QuestionKey
+	}
+	if alert.APS.Category != "" {
+		data["category"] = alert.APS.Category
 	}
 	collapseSum := sha256Hex(sessionID + "|" + event)
 	return fcmSendBody{Message: fcmMessage{

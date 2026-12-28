@@ -9,6 +9,9 @@ struct SettingsView: View {
   @State private var meta = LaunchCacheMeta.empty
   @State private var confirmingClear = false
   @State private var confirmingUnpair = false
+  @State private var confirmingRemoteRevoke = false
+  @State private var remoteRevokeInFlight = false
+  @State private var settingsActionNotice: String?
   @State private var showingConnection = false
   @State private var showingTeam = false
   @State private var showingLog = false
@@ -18,6 +21,11 @@ struct SettingsView: View {
   @State private var showsTeamGroup = false
   @State private var showsConnectionGroup = false
   @State private var showsAbout = false
+  @State private var showsOpsGroup = false
+  @State private var showingOpsDiagnostics = false
+  @State private var showingOpsPlugins = false
+  @State private var showingOpsDevices = false
+  @State private var showingOpsSchedules = false
   @State private var preferences = NotificationPreferences.standard
   @State private var now = Date()
   @State private var showingMuted = false
@@ -38,6 +46,7 @@ struct SettingsView: View {
         waitingCards
         team
         connection
+        operations
         about
         AccountExitSection()
       }
@@ -62,6 +71,10 @@ struct SettingsView: View {
       .onAppear { scrollToFoot(proxy) }
     }
     .sheet(isPresented: $showingConnection) { OriginView() }
+    .sheet(isPresented: $showingOpsDiagnostics) { DiagnosticsHubSheet() }
+    .sheet(isPresented: $showingOpsPlugins) { PluginsHubSheet() }
+    .sheet(isPresented: $showingOpsDevices) { DevicesHubSheet() }
+    .sheet(isPresented: $showingOpsSchedules) { ScheduleOpsHubSheet(sessionID: model.store.selectedSessionID) }
     .sheet(isPresented: $showingMuted) { MutedSessionsSheet(rows: mutedRows, muted: mutedBinding, unmuteAll: unmuteAll) }
     .sheet(isPresented: $showingTeam) {
       DSSheetScaffold(title: "Team") { TeamSignInView(team: model.team) }
@@ -94,7 +107,20 @@ struct SettingsView: View {
         Task { await model.forgetHost(id) }
       }
       Button("Cancel", role: .cancel) {}
-    } message: { Text("Its credential is removed from this phone, and its record is removed from your account.") }
+    } message: { Text("Removes this pairing from this phone and your account backup only. It does not revoke access on the Mac itself; use 'Revoke this phone on the host' for that.") }
+    .alert("Revoke this phone on the host?", isPresented: $confirmingRemoteRevoke) {
+      Button("Revoke remotely", role: .destructive) {
+        remoteRevokeInFlight = true
+        Task {
+          let result = await model.revokeCurrentPhoneOnHost()
+          settingsActionNotice = result.sentence
+          remoteRevokeInFlight = false
+        }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("Sends devices.revoke once to the host. This phone's host credential becomes invalid immediately and you must pair again to reconnect.")
+    }
   }
   private var storage: some View {
     Section {
@@ -157,6 +183,7 @@ struct SettingsView: View {
         quietHoursToggle
         if preferences.quietHours.isEnabled { quietHourClocks }
         mutedSessionsRow
+        pushFleetStatus
       }
     }
     .dsSettingsRows()
@@ -224,6 +251,7 @@ struct SettingsView: View {
       set: { value in
         preferences[keyPath: keyPath] = value
         NotificationPreferencesStore.shared.write(preferences)
+        push.preferencesDidChange(preferences)
       })
   }
   private var tierBinding: Binding<NotificationPreferences.Tier> { binding(\.tier) }
@@ -236,6 +264,7 @@ struct SettingsView: View {
           startMinute: preferences.quietHours.startMinute,
           endMinute: preferences.quietHours.endMinute)
         NotificationPreferencesStore.shared.write(preferences)
+        push.preferencesDidChange(preferences)
       })
   }
   private var quietStartBinding: Binding<Date> { quietClock(\.startMinute) }
@@ -247,6 +276,7 @@ struct SettingsView: View {
         preferences.quietHours[keyPath: keyPath] = NotificationPreferences.QuietHours
           .minuteOfDay(date)
         NotificationPreferencesStore.shared.write(preferences)
+        push.preferencesDidChange(preferences)
       })
   }
   private static func clockDate(_ minutes: Int) -> Date {
@@ -258,9 +288,43 @@ struct SettingsView: View {
   private func unmuteAll() {
     preferences.unmuteAll()
     NotificationPreferencesStore.shared.write(preferences)
+    push.preferencesDidChange(preferences)
+  }
+
+  private var pushFleetStatus: some View {
+    Group {
+      Button { push.syncAllPairedHostsSoon() } label: {
+        DSListRow(
+          icon: .bell,
+          title: String(localized: "Push on paired devices"),
+          subtitle: "\(push.registeredHostPushCount)/\(push.trackedHostPushCount) registered")
+      }
+      .buttonStyle(.plain).dsListRows()
+      .accessibilityIdentifier("settings-push-sync-all")
+      ForEach(model.hosts) { host in
+        let status = push.hostPushStatuses[host.id]
+        DSListRow(
+          icon: nil, title: host.alias,
+          subtitle: statusText(status))
+          .dsListRows()
+      }
+    }
+  }
+  private func statusText(_ status: HostPushRegistrationStatus?) -> String {
+    guard let status else { return String(localized: "Pending") }
+    let base: String
+    switch status.state {
+    case .pending: base = String(localized: "Pending")
+    case .registered: base = String(localized: "Registered")
+    case .unsupported: base = String(localized: "Unsupported")
+    case .offline: base = String(localized: "Offline")
+    case .failed: base = String(localized: "Failed")
+    }
+    return base + (status.preferencesSynced ? " · prefs synced" : " · prefs not synced")
   }
   private var mutedRows: [MutedSessionRow] {
     var ids = Set(model.store.sessions.map(\.id))
+    for summary in model.hostSummaries.values { ids.formUnion(summary.sessions.map(\.sessionID)) }
     ids.formUnion(preferences.mutedSessionIDs)
     return ids
       .map { MutedSessionRow(id: $0, label: label(for: $0)) }
@@ -269,7 +333,14 @@ struct SettingsView: View {
   private func label(for sessionID: String) -> String {
     let named = model.store.titles[sessionID] ?? model.store.sessions.first { $0.id == sessionID }?.title ?? ""
     let trimmed = named.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? sessionID : trimmed
+    if !trimmed.isEmpty { return trimmed }
+    for summary in model.hostSummaries.values {
+      if let row = summary.sessions.first(where: { $0.sessionID == sessionID }), !row.title.isEmpty {
+        let alias = model.hosts.first { $0.id == summary.hostID }?.alias
+        return alias.map { "\($0) · \(row.title)" } ?? row.title
+      }
+    }
+    return sessionID
   }
   private var canRetryPush: Bool {
     guard model.store.link.isLive, model.store.pushAvailable else { return false }
@@ -380,10 +451,20 @@ struct SettingsView: View {
         }
         .accessibilityIdentifier("settings-connection")
         if let active = model.activeHost {
-          Button(role: .destructive) {
-            confirmingUnpair = true
-          } label: { DSListRow(icon: .linkSlash, title: String(localized: "Unpair this phone"), tone: .destructive) }
+          Button(role: .destructive) { confirmingRemoteRevoke = true } label: {
+            DSListRow(icon: .linkSlash, title: String(localized: "Revoke this phone on the host"), tone: .destructive)
+          }
+          .accessibilityIdentifier("settings-remote-revoke").accessibilityValue(active.alias)
+          .disabled(remoteRevokeInFlight || !model.store.link.isLive)
+          Button(role: .destructive) { confirmingUnpair = true } label: {
+            DSListRow(icon: .linkSlash, title: String(localized: "Forget on this phone only"), tone: .destructive)
+          }
           .accessibilityIdentifier("settings-unpair").accessibilityValue(active.alias)
+          explanation("Revoke invalidates this phone's credential on the Mac and closes its sockets. Forget only deletes this phone's local copy and leaves host-side access unchanged.")
+        }
+        if let settingsActionNotice {
+          Text(settingsActionNotice).font(DS.Typography.l2).foregroundStyle(DSColor.secondaryLabel).dsMultiline()
+            .accessibilityIdentifier("settings-unpair-result")
         }
         #if DEBUG
           Button {
@@ -401,6 +482,31 @@ struct SettingsView: View {
     let state = NSLocalizedString(model.store.link.word, comment: "")
     guard let alias = model.activeHost?.alias else { return state }
     return String(format: NSLocalizedString("%@ · %@", comment: ""), alias, state)
+  }
+  private var operations: some View {
+    Section {
+      DSListFold(icon: .cpu, title: "Agent & host operations", runtimeSubtitle: "Diagnostics, plugins, devices & schedules", isOpen: $showsOpsGroup)
+        .accessibilityIdentifier("settings-ops-fold")
+      if showsOpsGroup {
+        Button { showingOpsDiagnostics = true } label: {
+          DSListRow(icon: .cpu, title: String(localized: "Diagnostics & readiness"), subtitle: String(localized: "Host domains, gateway latency and endpoints")) { DSListAccessory(kind: .disclosure) }
+        }
+        .accessibilityIdentifier("settings-ops-diagnostics")
+        Button { showingOpsPlugins = true } label: {
+          DSListRow(icon: .settings, title: String(localized: "Plugins"), subtitle: String(localized: "Read-only plugin inventory and preset compositions")) { DSListAccessory(kind: .disclosure) }
+        }
+        .accessibilityIdentifier("settings-ops-plugins")
+        Button { showingOpsDevices = true } label: {
+          DSListRow(icon: .user, title: String(localized: "Paired devices"), subtitle: String(localized: "Review paired phones and revoke access remotely")) { DSListAccessory(kind: .disclosure) }
+        }
+        .accessibilityIdentifier("settings-ops-devices")
+        Button { showingOpsSchedules = true } label: {
+          DSListRow(icon: .clock, title: String(localized: "Schedules"), subtitle: String(localized: "Host tasks across all sessions")) { DSListAccessory(kind: .disclosure) }
+        }
+        .accessibilityIdentifier("settings-ops-schedules")
+      }
+    }
+    .dsSettingsRows()
   }
   private var about: some View {
     Section {
@@ -488,5 +594,324 @@ private struct MutedSessionsSheet: View {
       set: { on in
         if on { muted.insert(sessionID) } else { muted.remove(sessionID) }
       })
+  }
+}
+
+// MARK: - Host diagnostics, plugins and paired devices sheets
+
+struct DiagnosticsHubSheet: View {
+  @Environment(AppModel.self) private var model
+  @State private var store: DiagnosticsOpsStore?
+  @State private var storeOwner: ObjectIdentifier?
+
+  var body: some View {
+    DSSheetScaffold(title: "Diagnostics & readiness") {
+      Group {
+        if let store { content(store) }
+        else if model.jobs.opsTransport == nil {
+          DSEmptyState(icon: .cpu, title: "Diagnostics unavailable", detail: "A live host bridge connection is required.")
+        } else { ProgressView() }
+      }
+      .dsCanvas()
+      .task(id: ObjectIdentifier(model.jobs)) { await prepareStore() }
+      .onDisappear { store?.stop() }
+    }
+  }
+
+  @ViewBuilder private func content(_ store: DiagnosticsOpsStore) -> some View {
+    List {
+      Section {
+        HStack {
+          Spacer()
+          Button("Refresh") { Task { await store.loadAll() } }
+            .font(DS.Typography.l2).foregroundStyle(DSColor.accent)
+            .disabled(store.readinessLoading || store.linkLoading)
+            .accessibilityIdentifier("diagnostics-refresh")
+        }
+        .listRowBackground(Color.clear)
+      }
+      Section("Link diagnostics") {
+        if store.linkAvailability.isUnavailable {
+          Text("This bridge does not expose diagnostics.link.").font(DS.Typography.l2).foregroundStyle(DSColor.secondaryLabel)
+        } else if let link = store.linkDiagnostics {
+          DSListRow(icon: .network, title: link.server, subtitle: "proto \(link.proto).\(link.minor)\(link.hostTag.map { " · " + $0 } ?? "")") {
+            Text(link.paired ? "Paired" : "Unpaired").font(DS.Typography.l3).foregroundStyle(DSColor.secondaryLabel)
+          }
+          DSListRow(
+            icon: link.gatewayOK ? .checkCircle : .warningTriangle,
+            title: link.gatewayOK ? String(localized: "Gateway healthy") : String(localized: "Gateway unreachable"),
+            subtitle: "\(link.gatewayLatencyMs) ms\(link.gatewayErrorCode.map { " · " + $0 } ?? "")")
+          DSListRow(
+            icon: .bell,
+            title: "Push route",
+            subtitle: "\(link.pushEnabled ? "Enabled" : "Disabled") · \(link.pushMode)")
+          if let uptime = link.uptimeMs {
+            Text("Bridge socket uptime: \(Int(uptime / 1000))s").font(DS.Typography.l3).foregroundStyle(DSColor.secondaryLabel)
+          }
+          ForEach(link.endpoints) { endpoint in
+            HStack {
+              Text(endpoint.name).font(DS.Typography.l2).foregroundStyle(DSColor.onSurface)
+              Spacer()
+              Text(endpoint.available ? "Available" : "Missing")
+                .font(DS.Typography.l3).foregroundStyle(endpoint.available ? DSColor.ok : DSColor.warning)
+            }
+          }
+        } else {
+          if let error = store.linkError {
+            Text(error).font(DS.Typography.l3).foregroundStyle(DSColor.danger)
+          } else { Text(store.linkLoading ? "Reading link diagnostics…" : "No link diagnostics yet.").font(DS.Typography.l2) }
+        }
+      }
+      Section("Long-run readiness preflight") {
+        let preflight = LongRunReadinessGate.evaluate(
+          readiness: store.readiness, availability: store.readinessAvailability,
+          linkIsLive: model.store.link.isLive)
+        Text(preflight.summary)
+          .font(DS.Typography.l2).foregroundStyle(preflight.canProceed ? DSColor.ok : DSColor.danger)
+          .dsMultiline().accessibilityIdentifier("diagnostics-long-run-preflight")
+      }
+      Section("Host domain readiness") {
+        if store.readinessAvailability.isUnavailable {
+          Text("This bridge does not expose host.readiness (host.ops.v1).").font(DS.Typography.l2).foregroundStyle(DSColor.secondaryLabel)
+        } else if let readiness = store.readiness {
+          Text("Overall ready: \(readiness.ready ? "yes" : "no") · minor \(readiness.minor)").font(DS.Typography.l2).foregroundStyle(DSColor.onSurface)
+          ForEach(readiness.domains) { domain in
+            VStack(alignment: .leading, spacing: DS.Space.xs) {
+              HStack {
+                Text(domain.key).font(DS.Typography.l1).foregroundStyle(DSColor.onSurface)
+                Spacer()
+                Text(domain.available ? "Available" : "Unavailable")
+                  .font(DS.Typography.l3).foregroundStyle(domain.available ? DSColor.ok : DSColor.warning)
+              }
+              Text(domain.summary).font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).dsMultiline()
+            }
+            .accessibilityIdentifier("readiness-domain-\(domain.key)")
+          }
+        } else {
+          if let error = store.readinessError {
+            Text(error).font(DS.Typography.l3).foregroundStyle(DSColor.danger)
+          } else { Text("No readiness data yet.").font(DS.Typography.l2) }
+        }
+      }
+    }
+    .listStyle(.insetGrouped).scrollContentBackground(.hidden).tint(DSColor.accent)
+  }
+
+  @MainActor private func prepareStore() async {
+    let owner = ObjectIdentifier(model.jobs)
+    if let existing = store, storeOwner == owner { return }
+    guard let transport = model.jobs.opsTransport else { return }
+    let created = DiagnosticsOpsStore(transport: transport)
+    store = created
+    storeOwner = owner
+    created.startObserving()
+    await created.loadAll()
+  }
+}
+
+struct PluginsHubSheet: View {
+  @Environment(AppModel.self) private var model
+  @State private var store: DiagnosticsOpsStore?
+  @State private var storeOwner: ObjectIdentifier?
+
+  var body: some View {
+    DSSheetScaffold(title: "Plugins") {
+      Group {
+        if let store { content(store) }
+        else { ProgressView() }
+      }
+      .dsCanvas()
+      .task(id: ObjectIdentifier(model.jobs)) { await prepareStore() }
+      .onDisappear { store?.stop() }
+    }
+  }
+
+  @ViewBuilder private func content(_ store: DiagnosticsOpsStore) -> some View {
+    List {
+      Section {
+        TextField("Filter plugins", text: Binding(
+          get: { store.pluginQuery }, set: { store.pluginQuery = $0 }))
+          .textFieldStyle(.roundedBorder).accessibilityIdentifier("plugins-filter")
+      }
+      if store.pluginsAvailability.isUnavailable {
+        Section {
+          DSEmptyState(icon: .settings, title: "Plugin inventory unavailable", detail: "This host does not serve pluginInventory/list (diagnostics.v1 / plugins-unavailable).")
+            .accessibilityIdentifier("plugins-unsupported")
+        }
+      } else {
+        if let error = store.pluginsError {
+          Section { DSBanner(kind: .failure, failure: DSFailure(text: error)) }
+        }
+        Section {
+          let entries = store.filteredPluginEntries
+          if entries.isEmpty {
+            Text(store.pluginsLoading ? "Loading inventory…" : "No plugin entries match.")
+              .font(DS.Typography.l2).foregroundStyle(DSColor.secondaryLabel)
+          } else {
+            ForEach(entries) { entry in
+              VStack(alignment: .leading, spacing: DS.Space.xs) {
+                HStack {
+                  Text(entry.title).font(DS.Typography.l1).foregroundStyle(DSColor.onSurface).dsMultiline()
+                  Spacer(minLength: DS.Space.s)
+                  Text(entry.fiberPhase)
+                    .font(DS.Typography.l4)
+                    .foregroundStyle(entry.fiberPhase == "active" ? DSColor.ok : (entry.fiberPhase == "failed" ? DSColor.danger : DSColor.secondaryLabel))
+                }
+                Text(entry.moduleName).font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).dsMultiline()
+                if let detail = entry.detail {
+                  Text(detail).font(DS.Typography.l3).foregroundStyle(DSColor.secondaryLabel).dsMultiline()
+                }
+                Text(entry.enabled ? "Enabled" : "Disabled (effective)")
+                  .font(DS.Typography.l4).foregroundStyle(entry.enabled ? DSColor.secondaryLabel : DSColor.tertiaryLabel)
+                if let diagnostic = entry.diagnostic {
+                  Text(diagnostic).font(DS.Typography.l4).foregroundStyle(DSColor.danger).dsMultiline()
+                }
+              }
+              .padding(.vertical, DS.Space.xxs)
+              .accessibilityIdentifier("plugin-row-\(entry.entryID)")
+            }
+          }
+        } header: {
+          Text("Loader entries")
+        } footer: {
+          Text("Read-only inventory. Plugin enablement is changed on the host, not from this phone.")
+        }
+        if let presets = store.pluginInventory?.agentPresets, !presets.isEmpty {
+          Section("Agent preset compositions") {
+            ForEach(presets) { group in
+              DisclosureGroup {
+                ForEach(group.rows) { row in
+                  VStack(alignment: .leading, spacing: 2) {
+                    Text(row.moduleName).font(DS.Typography.l3).foregroundStyle(DSColor.onSurface).dsMultiline()
+                    Text("\(row.enabledLabel) · \(row.fiberPhase)").font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+                  }
+                }
+              } label: {
+                VStack(alignment: .leading) {
+                  Text(group.name).font(DS.Typography.l2).foregroundStyle(DSColor.onSurface)
+                  if let broken = group.broken { Text(broken).font(DS.Typography.l4).foregroundStyle(DSColor.danger) }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    .listStyle(.insetGrouped).scrollContentBackground(.hidden).tint(DSColor.accent)
+    .refreshable { await store.loadPlugins() }
+  }
+
+  private func prepareStore() async {
+    let owner = ObjectIdentifier(model.jobs)
+    if let existing = store, storeOwner == owner { return }
+    guard let transport = model.jobs.opsTransport else { return }
+    let created = DiagnosticsOpsStore(transport: transport)
+    store = created
+    storeOwner = owner
+    await created.loadPlugins()
+  }
+}
+
+struct DevicesHubSheet: View {
+  @Environment(AppModel.self) private var model
+  @State private var store: DevicesStore?
+  @State private var storeOwner: ObjectIdentifier?
+  @State private var revokeTarget: PairedDevice?
+
+  var body: some View {
+    DSSheetScaffold(title: "Paired devices") {
+      Group {
+        if let store { content(store) }
+        else { ProgressView() }
+      }
+      .dsCanvas()
+      .task(id: ObjectIdentifier(model.jobs)) { await prepareStore() }
+      .alert("Revoke this device?", isPresented: Binding(
+        get: { revokeTarget != nil },
+        set: { if !$0 { revokeTarget = nil } })) {
+        Button("Revoke device", role: .destructive) {
+          if let target = revokeTarget, let store {
+            Task {
+              let ok = await store.revoke(deviceID: target.deviceID)
+              if ok, store.selfRevoked { await model.handleSelfRevokedRemotely() }
+            }
+          }
+          revokeTarget = nil
+        }
+        Button("Cancel", role: .cancel) { revokeTarget = nil }
+      } message: {
+        if revokeTarget?.isCurrent == true {
+          Text("This is THIS phone. Revoking immediately removes its pairing on the host and closes this connection. You will need to pair this phone again.")
+        } else {
+          Text("The host removes this device's credential and closes its active sockets. The device must pair again to reconnect.")
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func content(_ store: DevicesStore) -> some View {
+    List {
+      if store.availability.isUnavailable {
+        Section {
+          DSEmptyState(icon: .user, title: "Device management unavailable", detail: "This bridge does not expose devices.list / devices.revoke (host.ops.v1).")
+            .accessibilityIdentifier("devices-unsupported")
+        }
+      } else {
+        if let notice = store.noticeMessage {
+          Section { DSBanner(kind: store.selfRevoked ? .action : .notice, text: notice).accessibilityIdentifier("devices-notice") }
+        }
+        if let error = store.errorMessage {
+          Section { DSBanner(kind: .failure, failure: DSFailure(text: error)).accessibilityIdentifier("devices-error") }
+        }
+        Section {
+          if store.devices.isEmpty {
+            Text(store.loading ? "Reading device roster…" : "No paired devices in the host roster.")
+              .font(DS.Typography.l2).foregroundStyle(DSColor.secondaryLabel)
+          } else {
+            ForEach(store.devices) { device in
+              VStack(alignment: .leading, spacing: DS.Space.xs) {
+                HStack {
+                  Text(device.isCurrent ? "This phone" : device.shortFingerprint).font(DS.Typography.l1Title).foregroundStyle(DSColor.onSurface)
+                  Spacer()
+                  if device.isCurrent {
+                    Text("current").font(DS.Typography.l4).foregroundStyle(DSColor.accent)
+                  }
+                }
+                Text("ID \(device.deviceID) · key \(device.fingerprint.prefix(16))").font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+                if let pushPlatform = device.pushPlatform {
+                  Text("Push: \(pushPlatform)\(device.pushEnvironment.map { " (\($0))" } ?? "") · \(device.liveActivityCount) Live Activity token(s)").font(DS.Typography.l4).foregroundStyle(DSColor.secondaryLabel)
+                }
+                HStack {
+                  if let seen = device.lastSeenAt, seen > 0 {
+                    Text("Last seen \(DSRelativeTime.string(Date(timeIntervalSince1970: seen / 1000)))")
+                      .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+                  }
+                  Spacer()
+                  Button("Revoke…", role: .destructive) { revokeTarget = device }
+                    .font(DS.Typography.l3).disabled(store.revokingDeviceID != nil)
+                    .accessibilityIdentifier("device-revoke-\(device.deviceID)")
+                }
+              }
+              .padding(.vertical, DS.Space.xxs)
+              .accessibilityIdentifier("device-row-\(device.deviceID)")
+            }
+          }
+        } footer: {
+          Text("Revoke is sent once to the host and never retried automatically. Revoke removes a device's access on the host; local 'Forget' in the device switcher only deletes this phone's saved credentials.")
+        }
+      }
+    }
+    .listStyle(.insetGrouped).scrollContentBackground(.hidden).tint(DSColor.accent)
+    .refreshable { await store.load() }
+  }
+
+  private func prepareStore() async {
+    let owner = ObjectIdentifier(model.jobs)
+    if let existing = store, storeOwner == owner { return }
+    guard let transport = model.jobs.opsTransport else { return }
+    let created = DevicesStore(transport: transport)
+    store = created
+    storeOwner = owner
+    await created.load()
   }
 }

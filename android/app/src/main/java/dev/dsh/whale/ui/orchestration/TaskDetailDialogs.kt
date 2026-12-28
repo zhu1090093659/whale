@@ -97,7 +97,6 @@ internal fun NewTaskSheet(
     val parentTitle = parentId?.let { boardStore.task(it)?.title ?: it }
     val canSubmit = !submitting && !boardState.applying &&
         title.trim().isNotEmpty() && prompt.trim().isNotEmpty()
-    val catalogSelectionError = stringResource(R.string.orch_catalog_selection_error)
 
     WhaleSheet(
         onDismissRequest = onDismiss,
@@ -213,7 +212,9 @@ internal fun NewTaskSheet(
                         },
                         onPick = { option ->
                             model = option?.id
-                            effort = null
+                            effort = effort?.takeIf { candidate ->
+                                option != null && option.efforts.any { it.id == candidate }
+                            }
                         },
                     )
                     RowDivider(49.dp)
@@ -288,11 +289,9 @@ internal fun NewTaskSheet(
                                     }
                                 }
                             }
-                            val effectiveEffort = effort?.takeIf { !model.isNullOrBlank() }
-                            if (!BoardRules.isCatalogSelection(boardState.catalog, model, effectiveEffort)) {
-                                submitError = catalogSelectionError
-                                return@launch
-                            }
+                            // Host is authoritative for model/effort acceptance (catalog may be null or stale).
+                            val cleanModel = model?.trim()?.takeIf { it.isNotEmpty() }
+                            val effectiveEffort = effort?.takeIf { !cleanModel.isNullOrBlank() }
                             val tagList = selectedTags
                                 .map { it.trim() }
                                 .filter { it.isNotEmpty() }
@@ -307,8 +306,9 @@ internal fun NewTaskSheet(
                                 parentId = parentId,
                                 workspaceId = workspaceId.trim().takeIf { it.isNotEmpty() },
                                 permission = permission,
-                                model = model,
+                                model = cleanModel,
                                 reasoningEffort = effectiveEffort,
+                                applyCardDefaults = true,
                                 reuseSession = reuseSession.takeIf { it },
                                 teamRun = teamRun.takeIf { it },
                                 goalRun = goalRun.takeIf { it },

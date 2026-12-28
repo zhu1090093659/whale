@@ -6,11 +6,15 @@ import java.util.Locale
 import kotlin.random.Random
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import dev.dsh.whale.core.BridgeClient
 import dev.dsh.whale.core.EventLog
 import dev.dsh.whale.core.WireJson
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import dev.dsh.whale.core.arrayOrNull
 import dev.dsh.whale.core.long
 import dev.dsh.whale.core.obj
@@ -105,6 +109,10 @@ class HostLedger(
     private val origins: PairingOriginStore,
     private val nowEpochSeconds: () -> Long = { System.currentTimeMillis() / 1000L },
 ) {
+    private val _revision = MutableStateFlow(0L)
+    /** Emits on every ledger write so Compose readers never hold a stale ledger snapshot. */
+    val revision: StateFlow<Long> = _revision.asStateFlow()
+
     val hosts: List<PairedHost> get() = synchronized(this) { ordered(stored()) }
 
     val activeId: String?
@@ -140,6 +148,7 @@ class HostLedger(
         if (index >= 0) next[index] = record else next.add(record)
         persist(next)
         makeActive(id, record.origin)
+        bumpRevision()
     }
 
     @Synchronized
@@ -158,6 +167,7 @@ class HostLedger(
         next[index] = updated
         persist(next)
         makeActive(id, updated.origin)
+        bumpRevision()
     }
 
     @Synchronized
@@ -170,6 +180,7 @@ class HostLedger(
         val next = rows.toMutableList()
         next[index] = next[index].copy(alias = uniqueAlias(wanted, rows, excluding = id))
         persist(next)
+        bumpRevision()
     }
 
     @Synchronized
@@ -181,11 +192,13 @@ class HostLedger(
         secrets.removeString(deviceIdAccount(id))
         val wasActive = activeId == id
         val remaining = rows.filterIndexed { i, _ -> i != index }
+        removeHostTag(id)
         persist(remaining)
         if (wasActive) {
             val next = ordered(remaining).firstOrNull()
             if (next != null) makeActive(next.id, next.origin) else prefs.remove(ACTIVE_ID_KEY)
         }
+        bumpRevision()
     }
 
     @Synchronized
@@ -198,6 +211,55 @@ class HostLedger(
         val next = rows.toMutableList()
         next[index] = next[index].copy(lastSessionId = landing)
         persist(next)
+        bumpRevision()
+    }
+
+    /** Maps a bridge-reported hostTag (from host.readiness / diagnostics.link / push) back to a local host. */
+    fun hostTag(id: String): String? = synchronized(this) {
+        tagMap()[id]
+    }
+
+    /** Only resolves tags that uniquely identify one saved host; ambiguous or unknown tags return null. */
+    fun hostIdForTag(tag: String?): String? {
+        val clean = tag?.trim()?.takeIf { it.isNotEmpty() && it.length <= 100 } ?: return null
+        return synchronized(this) {
+            val ids = stored().map { it.id }.toSet()
+            val matches = tagMap().filter { (id, value) -> id in ids && value == clean }.keys.toList()
+            if (matches.size == 1) matches.first() else null
+        }
+    }
+
+    fun noteHostTag(id: String, tag: String?) {
+        val clean = tag?.trim()?.takeIf { it.isNotEmpty() && it.length <= 100 && it.none { ch -> ch.isISOControl() } } ?: return
+        synchronized(this) {
+            if (stored().none { it.id == id }) return
+            if (tagMap()[id] == clean) return
+            val next = tagMap().toMutableMap().apply { put(id, clean) }
+            prefs.putString(HOST_TAGS_KEY, tagsJson(next))
+            bumpRevision()
+        }
+    }
+
+    private fun removeHostTag(id: String) {
+        val map = tagMap()
+        if (id !in map) return
+        val next = map.toMutableMap().apply { remove(id) }
+        prefs.putString(HOST_TAGS_KEY, tagsJson(next))
+    }
+
+    private fun tagMap(): Map<String, String> = try {
+        val obj = prefs.getString(HOST_TAGS_KEY)?.let { WireJson.parseToJsonElement(it) as? JsonObject }
+        obj?.mapValues { (_, value) -> (value as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty() }
+            ?.filterValues { it.isNotEmpty() } ?: emptyMap()
+    } catch (_: Exception) {
+        emptyMap()
+    }
+
+    private fun tagsJson(map: Map<String, String>): String =
+        JsonObject(map.mapValues { (_, value) -> JsonPrimitive(value) }).toString()
+
+    private fun bumpRevision() {
+        _revision.value = _revision.value + 1L
     }
 
     /**
@@ -270,6 +332,7 @@ class HostLedger(
     companion object {
         const val HOSTS_KEY = "WhalePairedHosts"
         const val ACTIVE_ID_KEY = "WhaleActiveHostID"
+        const val HOST_TAGS_KEY = "WhaleHostTags"
 
         fun ordered(rows: List<PairedHost>): List<PairedHost> = rows.sortedWith(
             compareByDescending<PairedHost> { it.lastUsedAtEpochSeconds }.thenBy { it.id },

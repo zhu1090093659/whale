@@ -133,3 +133,111 @@ public enum PushRegistration {
     }
   }
 }
+
+// MARK: - Device-level bridge push preferences
+public enum PushPreferencesWire {
+  public static let maxMutedSessions = 512
+  public static let maxSessionIDCharacters = 200
+
+  public static func cleanMutedSessions(_ ids: Set<String>) -> [String] {
+    let cleaned = ids.compactMap { raw -> String? in
+      let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !value.isEmpty, value.count <= maxSessionIDCharacters else { return nil }
+      let bad = value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+      return bad ? nil : value
+    }
+    return Array(Set(cleaned).sorted().prefix(maxMutedSessions))
+  }
+
+  public static func payload(
+    _ preferences: NotificationPreferences,
+    timeZone: String? = TimeZone.current.identifier
+  ) -> JSONValue {
+    var body: [String: JSONValue] = [
+      "tier": .string(preferences.tier.rawValue),
+      "mutedSessions": .array(cleanMutedSessions(preferences.mutedSessionIDs).map { .string($0) }),
+      "quietHours": .object([
+        "enabled": .bool(preferences.quietHours.isEnabled),
+        "startMinute": .int(preferences.quietHours.startMinute),
+        "endMinute": .int(preferences.quietHours.endMinute),
+      ]),
+    ]
+    if let zone = cleanTimeZone(timeZone) { body["timeZone"] = .string(zone) }
+    return .object(body)
+  }
+
+  public static func requestPayload(
+    _ preferences: NotificationPreferences,
+    timeZone: String? = TimeZone.current.identifier
+  ) -> JSONValue { payload(preferences, timeZone: timeZone) }
+
+  public static func signature(
+    _ preferences: NotificationPreferences,
+    timeZone: String? = TimeZone.current.identifier
+  ) -> String {
+    guard let data = try? payload(preferences, timeZone: timeZone).encodeUTF8(sortedKeys: true) else { return "" }
+    return String(decoding: data, as: UTF8.self)
+  }
+
+  public static func parsePreferences(_ body: JSONValue) -> NotificationPreferences? {
+    let source = body["preferences"] ?? body
+    guard let tierRaw = source["tier"]?.stringValue, let tier = NotificationPreferences.Tier(rawValue: tierRaw) else { return nil }
+    let rawMuted = source["mutedSessions"]?.arrayValue?.compactMap { $0.stringValue } ?? []
+    let muted = Set(cleanMutedSessions(Set(rawMuted)))
+    let quietObject = source["quietHours"]?.objectValue
+    let enabled = quietObject?["enabled"]?.boolValue ?? quietObject?["isEnabled"]?.boolValue ?? false
+    let start = quietObject?["startMinute"]?.intValue ?? 22 * 60
+    let end = quietObject?["endMinute"]?.intValue ?? 7 * 60
+    let quiet = NotificationPreferences.QuietHours(isEnabled: enabled, startMinute: start, endMinute: end)
+    return NotificationPreferences(tier: tier, mutedSessionIDs: muted, quietHours: quiet)
+  }
+
+  private static func cleanTimeZone(_ raw: String?) -> String? {
+    guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty, value.count <= 100 else { return nil }
+    guard !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+    return value
+  }
+}
+
+public enum PushPreferencesSyncOutcome: Equatable, Sendable {
+  case synced(NotificationPreferences), unsupported, failed(code: String?, message: String)
+}
+
+public enum PushPreferencesSync {
+  public static func send(
+    transport: any OpsTransport,
+    preferences: NotificationPreferences,
+    timeZone: String? = TimeZone.current.identifier
+  ) async -> PushPreferencesSyncOutcome {
+    if let caps = await transport.opsCapabilities(), !caps.isEmpty, !caps.contains(ProtocolV1.pushPrefsCapability) {
+      return .unsupported
+    }
+    do {
+      let body = try await transport.opsRequest(
+        ProtocolV1.Method.pushPrefs,
+        payload: PushPreferencesWire.requestPayload(preferences, timeZone: timeZone))
+      guard let parsed = PushPreferencesWire.parsePreferences(body) else {
+        return .failed(code: nil, message: "push.prefs answered an unreadable preferences body")
+      }
+      return .synced(parsed)
+    } catch {
+      let info = OpsErrorInfo.from(error)
+      if info.isCapabilityGap() { return .unsupported }
+      return .failed(code: info.code, message: info.message)
+    }
+  }
+}
+
+public struct HostPushRegistrationStatus: Sendable, Equatable, Identifiable {
+  public enum State: String, Sendable, Equatable {
+    case pending, registered, unsupported, offline, failed
+  }
+  public let hostID: String
+  public var state: State
+  public var preferencesSynced: Bool
+  public var detail: String?
+  public var id: String { hostID }
+  public init(hostID: String, state: State, preferencesSynced: Bool = false, detail: String? = nil) {
+    self.hostID = hostID; self.state = state; self.preferencesSynced = preferencesSynced; self.detail = detail
+  }
+}

@@ -14,7 +14,8 @@ func makeTestStore(
   pushTransport: (any PushRegistrationTransport)? = nil, usageTransport: (any UsageTransport)? = nil,
   toolImageTransport: (any ToolImageTransport)? = nil, composerTransport: (any ComposerTransport)? = nil,
   topicThreadDefaults: UserDefaults? = nil, now: @escaping () -> Date = { Date() },
-  streamTicker: (any StreamTickScheduling)? = nil, turnWatchTicker: (any StreamTickScheduling)? = nil
+  streamTicker: (any StreamTickScheduling)? = nil, turnWatchTicker: (any StreamTickScheduling)? = nil,
+  opsTransport: (any SessionOpsTransport)? = nil
 ) -> SessionStore {
   SessionStore(
     client: BridgeClient(configuration: BridgeConfiguration(origin: URL(string: origin)!), log: log),
@@ -26,7 +27,7 @@ func makeTestStore(
     uiTransport: uiTransport, pushTransport: pushTransport, usageTransport: usageTransport,
     toolImageTransport: toolImageTransport, composerTransport: composerTransport,
     topicThreadDefaults: topicThreadDefaults ?? scratchDefaults(stem), now: now,
-    streamTicker: streamTicker, turnWatchTicker: turnWatchTicker
+    streamTicker: streamTicker, turnWatchTicker: turnWatchTicker, opsTransport: opsTransport
   )
 }
 @MainActor func reconnectStore(_ store: SessionStore) async {

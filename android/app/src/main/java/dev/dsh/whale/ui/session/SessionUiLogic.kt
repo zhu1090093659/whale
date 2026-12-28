@@ -93,7 +93,7 @@ data class SessionRosterFilter(
     val needle: String = "",
     val runningOnly: Boolean = false,
     val waitingOnly: Boolean = false,
-    val grouping: RosterGrouping = RosterGrouping.WORKSPACE,
+    val grouping: RosterGrouping = RosterGrouping.WORKSPACE_TREE,
     val ordering: RosterOrdering = RosterOrdering.RECENT,
     val hideBlank: Boolean = false,
     val hideSubagent: Boolean = false,
@@ -143,18 +143,18 @@ fun buildRosterSnapshot(state: SessionState, filter: SessionRosterFilter): Roste
     val inbox = state.pendingInbox()
     val rawSections = state.rosterSections(filter.toQuery)
     val groups = rawSections.mapNotNull { section ->
-        val matching = if (filter.waitingOnly) section.rows.filter { it.waitingOnYou } else section.rows
+        val matching = if (filter.waitingOnly) waitingTreeRows(section.rows) else section.rows
         if (matching.isEmpty()) return@mapNotNull null
         val isOpen = section.id !in filter.collapsedSections
         val parentIds = matching.mapIndexedNotNull { index, row ->
             val next = matching.getOrNull(index + 1)
-            if (filter.grouping == RosterGrouping.WORKSPACE_TREE && next != null && next.depth > row.depth) row.id else null
+            if (next != null && next.depth > row.depth) row.id else null
         }.toSet()
         val visible = if (isOpen) visibleTreeRows(matching, filter.collapsedParents) else emptyList()
         RosterDisplayGroup(
             id = section.id,
             header = section.header,
-            totalRows = matching.size,
+            totalRows = matching.count { it.depth == 0 },
             isOpen = isOpen,
             rows = visible,
             parentIds = parentIds,
@@ -176,6 +176,21 @@ fun buildRosterSnapshot(state: SessionState, filter: SessionRosterFilter): Roste
         empty = empty,
         inbox = inbox,
     )
+}
+
+/** Keeps waiting rows plus their ancestor chain so tree depth and drill-down stay intact. */
+private fun waitingTreeRows(rows: List<RosterRow>): List<RosterRow> {
+    val keep = BooleanArray(rows.size)
+    val stack = ArrayList<Int>()
+    for (i in rows.indices) {
+        while (stack.isNotEmpty() && rows[stack.last()].depth >= rows[i].depth) stack.removeAt(stack.lastIndex)
+        if (rows[i].waitingOnYou) {
+            keep[i] = true
+            for (ancestor in stack) keep[ancestor] = true
+        }
+        stack.add(i)
+    }
+    return rows.filterIndexed { index, _ -> keep[index] }
 }
 
 /** Hides descendants of collapsed parent rows while keeping sibling rows at the same or shallower depth. */

@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets
  * Canonical wire shapes:
  * - whale://                 -> Root
  * - whale://root             -> Root (explicit alias accepted on Android)
- * - whale://session/<id>     -> Session
+ * - whale://session/<id>?aid=<approvalId> -> Session (aid focuses a specific approval card)
  * - whale://new?workspace=&preset= -> New
  * - whale://answer?session=&key=   -> Answer
  * - whale://send?draft=      -> Send (draft is the share-draft identifier, no '/')
@@ -25,7 +25,7 @@ sealed interface DeepLink {
         override val routeName: String get() = "root"
     }
 
-    data class Session(val id: String) : DeepLink {
+    data class Session(val id: String, val approvalId: String? = null) : DeepLink {
         override val routeName: String get() = "session"
     }
 
@@ -53,6 +53,20 @@ sealed interface DeepLink {
         fun parse(text: String): DeepLink = DeepLinkParser.parse(text)
 
         fun parseOrNull(text: String): DeepLink? = DeepLinkParser.parseOrNull(text)
+
+        fun sessionUrl(sessionId: String, approvalId: String? = null): String {
+            val base = "whale://session/" + percentEncodePart(sessionId)
+            return if (approvalId.isNullOrEmpty()) base else "$base?aid=" + percentEncodePart(approvalId)
+        }
+
+        private fun percentEncodePart(raw: String): String = buildString {
+            for (b in raw.toByteArray(StandardCharsets.UTF_8)) {
+                val v = b.toInt() and 0xff
+                val ch = v.toChar()
+                if ((ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch in "-_.~") append(ch)
+                else append('%').append(v.toString(16).uppercase().padStart(2, '0'))
+            }
+        }
     }
 }
 
@@ -145,7 +159,8 @@ object DeepLinkParser {
             "session" -> {
                 if (segments.size > 1) throw DeepLinkError.UnsupportedForm(rawPath)
                 val raw = segments.firstOrNull() ?: throw DeepLinkError.MissingParameter("id")
-                DeepLink.Session(identifier(raw, "id", allowsSlash = false))
+                val aid = parameters.optionalQueryIdentifier("aid") ?: parameters.optionalQueryIdentifier("approvalId")
+                DeepLink.Session(identifier(raw, "id", allowsSlash = false), aid)
             }
             "new" -> {
                 if (segments.isNotEmpty()) throw DeepLinkError.UnsupportedForm(rawPath)
@@ -260,6 +275,12 @@ object DeepLinkParser {
             val value = optional(name) ?: return null
             if (value.isEmpty()) return null
             return identifier(value, name, allowsSlash = false)
+        }
+
+        fun optionalQueryIdentifier(name: String): String? {
+            val value = optional(name) ?: return null
+            if (value.isEmpty()) return null
+            return identifier(value, name, allowsSlash = true)
         }
 
         @Throws(DeepLinkError.DuplicateParameter::class)

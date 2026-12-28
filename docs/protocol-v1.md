@@ -3161,3 +3161,272 @@ Android 使用 Firebase HTTP v1 的 **data-only** 消息，不使用会由系统
 源码现状已比早期“未实现”前进：两端 `BridgeClient` 均已接入 `RouteRacer`、`RouteBook`、本地 `networkGeneration`、WSEC/`securePinned`、加密 `transport.rendezvous.v1` 取 `readToken` 与 Bearer `GET` 候选拉取；iOS 已接入 Bonjour、多来源 `makeRouteCandidatePool` 与 `learnInbandTransport` 带内学习（但无名为 `RouteSelection.select` 的符号，冷竞速回退仍走 `OriginFailover`），Android 通过 `WhaleApplication` 接入 NSD 并走 `RouteSelection.select`；仓外 `dsh-web` 桥的 `src/core/connection.ts`、`src/core/secure-session.ts`、`src/host/rendezvous.ts` 与 `src/host/host-transport.ts` 也已有对应服务端实现。Go `relayservice` 本身不终止 WSEC，Rendezvous 可选 `RELAY_RENDEZVOUS_SNAPSHOT_PATH` 提供单写者 JSON 文件跨重启持久化（默认仍内存）。仓外桥 `tsgo` 类型检查在 `dsh-web` 仓而非本工作流；Android、Go、形式化、Linux NAT 与仓外桥已有分项 CI 证据，iOS 仍待有效 runner，跨仓互操作、真机与生产部署仍待物理验收。完整分层与跨栈偏差见 [transport-implementation-status](./transport-implementation-status.md)。
 
 以下事项仍**未实现或未验收**，不得写成“已支持/已验收”：标准 QUIC 数据面与 tier 2 实跑；接入业务数据面的 TCP simultaneous-open 与 UDP NAT 打洞（`TcpPunchCoordinator`、`UdpPunchClient` 独立模块未接入 `BridgeClient` 主数据面，`simultaneous-open` 候选仍被服务端 `invalid-candidate` 拒绝）及真实运营商 CGNAT/对称 NAT/hairpin/IPv6-only 矩阵；零中断无缝 handover（当前是原子 writer 租约切换后走 Gap + `snapshot.since` 的 reconnect-style migration，存在短暂基线恢复窗口）；Rendezvous 多副本共享存储与 `accountservice` 会话 JWT 直读；外部桥 `transportDirect`（默认 `false`）、`transportMdns`/`transportNat`（均默认 `false`）在生产开启后的跨仓加密 RPC + `readToken` + HTTPS `GET` 端到端闭环；以及物理 iPhone 17 与 Android 真机跨网切换验收。此前终审发现的四项静态偏差已完成源码与文档修复，Android 与外部桥对应门禁已通过，iOS 对应证据仍待有效 runner；完整边界见 [配套契约 §12](./transport-p2p-v1.md#12-明确未验收边界) 与 [transport-implementation-status](./transport-implementation-status.md)。
+
+---
+
+## 42. 移动 Agent 运维台、双向终端与推送扩展（2026-12-28，独立追加）
+
+状态：**追加 + 局部取代 §40.3 与 §12.3 的过时描述**。不修改 §1–§41 历史正文，不改冻结 WebSocket 路径 `/ios/v1`、`proto = 1`、信封类型、既有方法名、主题名或既有错误码语义。`hello.r.minor` 保持 **23**：§40（Android / FCM 推送）已经把 `minor` 从 22 提到 23，本节运维台、`terminal.v1` 与推送偏好合并进同一个 **minor 23**，不再升为 24。桥内建公告能力集合 `SERVED_CAPABILITIES` 由 24 项扩到 **40 项**。
+
+参考实现（`dsh-web` 仓，不在本仓内）：
+`packages/dsh-remote-bridge/src/core/protocol.ts`、`src/core/ops.ts`、`src/core/terminal.ts`、`src/core/push-prefs.ts`、`src/core/push.ts`、`src/core/connection.ts`、`src/core/wire.ts`。
+看板部分参考 `packages/dsh-task-board-remote` 与 `packages/dsh-task-board`。桥侧取舍另见仓内包记录 `packages/dsh-remote-bridge/.agents/notes/` 下的两份中文记录（公开仓不包含 `dsh-web` 源码时以本节文字为准）。
+
+### 42.1 能力门控与配对门的顺序
+
+- 下表 **16 个新能力名**全部写入 `hello.r.capabilities`。其中 **15 个门控能力**通过 `METHOD_CAPABILITY` 门控 **38 个新方法**（29 个非终端方法 + 9 个终端方法）；`push.fcm.v1` 是平台/参数形态能力，门控 `push.register` 的 Android 形态而不是整个方法。
+- **门控顺序**：`METHOD_CAPABILITY` 检查在 `unpaired` 检查（`connection.ts` 中 `paired` 门）**之前**执行。未在 `hello.cap` 声明对应能力的调用一律回 `unknown-method`（零宿主 RPC、不读取宿主状态）；已声明能力但未配对的连接回 `unpaired`。`push.register` 本身还要求声明 `push.v1`，Android 形态另要求 `push.fcm.v1`。
+- 客户端只凭 `hello.r.capabilities` 与运行期 `unknown-method` / 域不可用错误码启用或收起入口，不凭 `minor` 数字单独放行某域。`unknown-method` 与域不可用只让对应域降级，不影响同链路其它能力。
+- 写操作（除普通 `session/prompt` 外）一律**单次调用、绝不盲重试**：`jobs.kill`、`session.queue.update`、`session.queue.resume`、`session.fileStage`、`subagents/prompt` 与 `schedule.create/edit/run/deleteInactive` 遇 `service-unavailable` 立即原样返回，由用户核对宿主状态后再决定是否手动重试。普通 `session/prompt` 因宿主按 `requestId` 持久去重（`hasPromptRequest`）保留既有 `service-unavailable` 有界重试，且桥另有按连接的 `#receipts` 缓存。宿主业务错误码（如 `job/not-found`、`schedule_conflict`、`schedule/input-invalid`、`workspace-file/outside-workspace`、`session/queue-item-not-found`）原码透传。
+
+### 42.2 新增能力与主题总表
+
+| 能力名 | 门控对象 | 说明 |
+|---|---|---|
+| `approvals.query.v1` | `approval.list` | 审批对账读取；`approval.request` 首播仍不要求任何能力 |
+| `push.prefs.v1` | `push.prefs` | 按设备读写推送偏好并持久化到桥设备名册 |
+| `push.fcm.v1` | `push.register` 的 `platform:"android"` | 同时公告 FCM 投递面可用；§40 已定义 |
+| `host.ops.v1` | `host.readiness`、`devices.list`、`devices.revoke` | 宿主就绪度描述符预检与设备名册管理 |
+| `jobs.output.v1` | `jobs.output` | Job 输出按字节游标读取 |
+| `jobs.kill.v1` | `jobs.kill` | 单次停止 Job |
+| `schedule.v1` | 全部 9 个 `schedule.*` 方法及主题 `schedule.changed` | 宿主未挂载 `schedule` 端点时回 `schedule-unavailable`（默认 web profile 常未挂载） |
+| `queue.v1` | `session.queue` | 只读会话收件箱队列 |
+| `queue.edit.v1` | `session.queue.update`、`session.queue.resume` | 队列编辑/移除/转向/恢复 |
+| `search.v1` | `search.global` | 基于宿主 `session/searchStream` 的全局搜索；索引未启用时 `ok:true, available:false` |
+| `session.file-references.v1` | `session.fileReferences` | 输入框 `@` 文件路径候选 |
+| `prompt.file.v1` | `session.fileStage` 及 `session.prompt` 文件回执参数 | 文件暂存与文件提示词回执 |
+| `files.read.v1` | 全部 5 个 `files.*` 方法 | 只读工作区文件浏览/读取/搜索；不新增任何文件写方法 |
+| `diagnostics.v1` | `diagnostics.link`、`plugins.list` | 链路诊断与只读插件清单 |
+| `terminal.v1` | 全部 9 个 `terminal.*` 方法及主题 `terminal.frame` | 宿主双向终端桥接 |
+
+新增两个内建主题（均只投递给**已配对且声明对应能力**的连接，`terminal.frame` 进一步只投递给**拥有该附件的那一条连接**）：
+
+| 主题 | 载荷 |
+|---|---|
+| `schedule.changed` | `{changed:true, at:<ms>}`——宿主 Cordis `schedule/changed` 事件经 100 ms 合并后的重读提示；只带提示不带任务表 |
+| `terminal.frame` | `{id, sessionId, type, ...}`，`type` 见 §42.5 |
+
+### 42.3 非终端运维方法
+
+所有方法除表内参数外都不接受未知参数形状（桥在关键方法上用 `invalid-args` 严格拒绝非法类型；标「空载荷」的方法只接受 `{}` 或 `p` 缺省）。
+
+| 方法 | 请求 `p` | 响应 `r` / 宿主转发 | 主要边界与错误码 |
+|---|---|---|---|
+| `approval.list` | `{}` | `{approvals:[{id, sessionId, toolName, summary, callId?, reason?, createdAt?}], complete:true}` | 只回本桥当前仍持有的未决审批；失败回 `approval-list-unavailable` |
+| `push.prefs` | `{}`（读）或 `{tier?, mutedSessions?, quietHours?, timeZone?}`（部分补丁；亦兼容外层包一层 `prefs:{…}`） | `{preferences:{tier, mutedSessions, quietHours:{enabled,startMinute,endMinute}, timeZone?}}` | 见 §42.6；非法补丁回 `invalid-args`，未配对回 `unpaired` |
+| `host.readiness` | `{}` | `{ready, proto:1, minor:23, hostTag?, domains:{session:{available}, jobs:{available,output,kill}, schedule:{available}, queue:{available,edit}, search:{available}, files:{available}, fileReferences:{available}, fileUpload:{available}, plugins:{available}, push:{available,enabled,mode}}}` | **只查端点描述符（`ctx.typert.local.get`），不发起宿主业务调用**；`ready` 等于 `domains.session.available` |
+| `devices.list` | `{}` | `{devices:[…]}` | 绝不返回 `deviceToken`、`tokenHash`、`relayToken`、Live Activity 令牌或 relay `grant`；推送块只带平台/环境等安全摘要 |
+| `devices.revoke` | `{deviceId}` | `{ok:true, revoked:<bool>}` | 先删名册行使凭据与新 AEAD 密钥解析立即失效；`removed=true` 时其它在线 socket 立即以 close code `1008`（`device revoked`）关闭，自我吊销在应答帧写出约 25 ms 后关闭自身。`revoked` 是权威判定：**客户端只有收到 `revoked:true` 才判成功**；`revoked:false`、缺失 `revoked`、超时或断连一律未确认，不清理本地配对、不置 `selfRevoked`、不自动重试 |
+| `jobs.output` | `{jobId, sessionId?, from?, maxBytes?}` | `{jobId, from, next, chunks, text, bytes, eof, lossy?, job?}` | 基于宿主 `job/follow` 字节游标；`maxBytes` 1–262144（默认 65536）；首帧打开上限 5 s、运行中静默窗口 250 ms 到达即中止并关流，`next` 为最后返回块后的精确字节偏移；宿主无 `job/follow` 回 `jobs-unavailable` |
+| `jobs.kill` | `{jobId, sessionId}`（两者必填非空） | 宿主 `job/kill` `JobKillValue`（`requested` / `already-finished` 等） | 单次调用；无 `sessionId` 的 unowned job 客户端不得发 kill；未挂载回 `jobs-unavailable` |
+| `schedule.deliveryLimits`、`schedule.catalog`、`schedule.deleteInactive` | `{}`（必须空载荷） | 宿主对应 Remote 返回值 | 未挂载回 `schedule-unavailable` |
+| `schedule.list` | `{active?, limit?, offset?}` | 宿主 `schedule/list` `ScheduleListResult` | `limit` 为正整数；支持 `active` 过滤与分页 |
+| `schedule.view` | `{id}` | 宿主 `schedule/view`（条目或 `schedule_not_found` 结果） | 读宿主最新版本用于冲突对照 |
+| `schedule.history` | `{id, limit?, before?}` | 宿主 `schedule/history` 分页 | `limit` 1–100，默认 50；游标 `before` 非空字符串 |
+| `schedule.create` | `{title, prompt, timing, target?}` | 宿主 `schedule/create` `ScheduleCatalogEntry` | `title` 非空且 ≤120 字符；`prompt` 非空且 ≤65536 字符；`timing` 为宿主 snake_case 输入（`after_seconds` / `every_seconds` / `time_zone` / `daily` / `weekly` / `cron` / `rrule` 等 kind），宿主 schema 为最终裁决 |
+| `schedule.edit` | `{id, action, patch?, expectedUpdatedAt?}` | 宿主 `schedule/edit` 结果 | `action` 为 `update` 或 `delete`；`update` 必须带 `patch` 对象；`expectedUpdatedAt` 为 string 或 null（CAS）。冲突可能出现在 RPC 错误码或成功响应正文的 `code`（`schedule_conflict`），客户端两处都要识别，冲突后先 `schedule.view` 重读，只有用户显式确认才用新 `updatedAt` 重提交一次 |
+| `schedule.run` | `{id}` | 宿主 `schedule/run` 结果 | 立即执行一次；单次不盲重试 |
+| `session.queue` | `{sessionId}` | `{sessionId, running, cursor, items:[{itemId, rpcId?, placement, text, content:[{type:"text", text}]}]}` | 映射宿主 `session/state` 的 pending inbox；最多投影 500 项；`itemId` 取宿主 `raw.id`，可选 `rpcId` 仅在宿主 `raw.rpcId` 为非空白字符串且 ≤200 字符（`OPS_ID_MAX_CHARS`）时透传，否则省略该键；未挂载回 `queue-unavailable` |
+| `session.queue.update` | `{sessionId, itemId, action, text?}`（亦兼容 `id` 别名与 `action:{kind, text|content}` 对象形） | 宿主 `session/updateQueue` `{accepted:true}` | `action` 为 `edit`/`remove`/`steer`；`edit` 要求非空白文本且 UTF-8 ≤64 KiB；单次调用 |
+| `session.queue.resume` | `{sessionId}` | 宿主 `session/resumeQueue` `{accepted:true}` | 单次调用；只恢复既有队列，不插入消息 |
+| `search.global` | `{query, archived?, expanded?, limit?, cursor?}` | `{items, hasMore, available, complete, nextCursor?}` | `query` 非空白且 ≤512 字符；`archived` 取 `exclude`/`include`/`only`（不是布尔值）；`limit` 1–200（默认 50）；`cursor` 为不透明 base64url（内编码 `seen` `sessionId` 集合与宿主游标）；单帧读取上限 15 s；未挂载回 `search-unavailable` |
+| `session.fileReferences` | `{agentId, query}` | `{agentId, items:[{path, kind}]}` | 宿主 `fileReferences/list` 平铺 `{agentId, query}`（`query` ≤512 字符）；返回候选上限 500；未挂载回 `file-references-unavailable` |
+| `session.fileStage` | `{sessionId, data, name?}`（亦接受 `agentId`） | `{receiptId, file?:{attachmentId?, name?, bytes?}}` | `data` 为规范 base64，编码后字符串 ≤6 MiB 且解码非空；`name` ≤255 字符、无控制字符；宿主 `fileUploads/upload` 平铺 `{agentId, request}`；未挂载回 `file-stage-unavailable` |
+| `files.list`、`files.stat` | `{workspaceFileScopeId, path, hostId?}` | 宿主 `workspaceFiles/list` / `workspaceFiles/stat` | `workspaceFileScopeId` 与 `path` 必填非空；桥不把 `sessionId` 自动填进 `workspaceFileScopeId`（Whale 客户端按当前会话解析 scope id 后显式传入），并对 scope 做会话可见性预检（失败回 `session-not-followable`）；宿主参数为 `{workspaceFileScopeId, location:{path, hostId?}}` |
+| `files.read` | `{workspaceFileScopeId, path, offset?, limit?, hostId?}` | 宿主 `workspaceFiles/read` `WorkspaceFileText` | `offset` ≥0；`limit` 1–20000（1-based 行窗口）；宿主参数为 `{workspaceFileScopeId, location, range:{offset?, limit?}}`（`range` 键恒发，空时 `{}`）；分页拼接须核对 `version` 与连续行号，版本变化即停止拼接并要求重载；非文本错误由客户端回退 `files.readBytes` |
+| `files.readBytes` | `{workspaceFileScopeId, path, offset?, length?, baseFile?, hostId?}` | `{absolutePath?, version?, offset, eof, bytes, data}`（`data` base64） | `length` 1–1048576（默认 262144）；宿主参数为 `{workspaceFileScopeId, location, options:{range:{offset,length}, baseFile?}}`（`offset` 缺省 0、`length` 缺省 256 KiB）；未挂载统一回 `files-unavailable` |
+| `files.search` | `{workspaceFileScopeId, path, query, excludedPaths?, includeHidden?, respectGitignore?}` | 宿主 `workspaceFiles/search` `WorkspaceFileSearchResult` | `query` 非空白；`excludedPaths` 最多 64 项；路径越界由宿主 `workspaceFiles` 裁决 |
+| `diagnostics.link` | `{}` | `{server, proto, minor, hostTag?, paired, deviceId?, connectedAt?, uptimeMs?, push, gateway:{ok, latencyMs, errorCode?}, endpoints}` | 测量一次非变更网关往返与端点挂载标志，不含密钥/令牌/正文 |
+| `plugins.list` | `{}` | 宿主 `pluginInventory/list` `PluginInventorySnapshot` | 结果超过单帧预算（10 MiB 减余量）回 `snapshot-too-large`；未挂载回 `plugins-unavailable`；只读，手机不启用/停用插件 |
+
+### 42.4 `session.prompt` 与 `session.interrupt` 的补充
+
+- `session.prompt` 在既有 `{sessionId, text, requestId, attachments?}` 上追加可选 `files:[receiptId]`，或在 `attachments` 中携带 `{type:"file", receiptId}`：
+  - 文件回执 id 必须为非空白不透明字符串（≤512 字符、无空白与控制字符），单次 prompt 最多 **16 个**，超出回 `invalid-args`。
+  - 携带文件回执时客户端必须已在 `hello.cap` 声明 `prompt.file.v1`（且宿主公告该能力）；未声明而传回执回 `invalid-args`。
+  - 只有文件回执没有 `text` 时 `text` 可省略：普通会话发 `{type:"file", receiptId}` 部分而不发空 text 块；子代理会话见 §43.2。
+  - 在线 `user-message` 增量在图像 `attachments` 旁可带 `files:[{attachmentId, name?, bytes?}]`；快照 `turns` 内原始 entry `data` 的文件块保持宿主原样（客户端需自行恢复纯文件用户行，见 §43.4）。
+- `session.interrupt` 对普通会话先调 `session/cancel` 回 `{ok:true}`；已知子代理（血缘表已有父链接）直接路由 `subagents/interruptByUser`（`wireArgs` 平铺 `{childSessionId}`）。尚未在血缘表中的会话遇 `session/agent-busy` 或 `session/not-found` 时，桥用 `#parentOf(sessionId, true)`（roster / `lineageOf` 在线与冷会话头）重新核验血缘，仅在确认父链接存在时回退 `subagents/interruptByUser`；普通会话 `not-found` 原样透传错误、绝不误调 `subagents/interruptByUser`。停止调用不盲重试，取消当前回合不断开 follow 订阅。
+
+### 42.5 双向终端 `terminal.v1` 与 `terminal.frame`
+
+桥**从不自己启动 shell 或导入 `node-pty`**，只通过真实 `terminalController` Remote 与 `gateway.stream` 桥接宿主已有终端；所有网关调用使用桥自己的 `ownerPeer`，客户端载荷不能指定 peer。`WIRE_TABLE` 严格按 DSH `0.4.0-rc.1` `TYPERT.invocations` 平铺：
+
+| 方法 | 请求 `p` | 响应 `r` | 宿主线缆参数（`wireArgs` 平铺）与说明 |
+|---|---|---|---|
+| `terminal.list` | `{sessionId}`（亦接受 `agentId`） | 宿主 `WebTerminalInfo[]` | `['sessionId']`；读取保留终端不激活 Agent，离线/伪 session id 可正常返回；经 `unfollowable` 范围检查 |
+| `terminal.shells` | `{agentId}`（或 `sessionId`） | 宿主 `TerminalShell[]` | `['agentId']` |
+| `terminal.create` | `{id, cols, rows, shellPath?, agentId?}`（或 `sessionId`、或嵌套 `request`） | 宿主 `WebTerminalInfo` | `{agentId, request}`（`request:{id, cols, rows, shellPath?}`）；`id` 匹配 `[A-Za-z0-9_-]{1,128}`、`cols` 整数 2..10000、`rows` 1..10000；宿主按 `id` 幂等，桥合并同 `(agentId,id)` 并发创建；单次调用 |
+| `terminal.attach` | `{id, agentId?}`（或 `sessionId`） | `{ok:true, attached:true, id, sessionId}` | `['agentId','id']` 经 `gateway.stream`；同连接同 `id` 先 detach 旧附件；附件流在响应前到达的 `snapshot` 客户端必须能接收 |
+| `terminal.input` | write：`{id, data, typed?, sequence?, type?:"write"}`；resize：`{id, type:"resize", cols, rows, sequence?}` | `{ok:true, sequence, clientSequence?}` 或 `{ok:true, duplicate:true, sequence}` | 桥为每个附件从 1 连续分配宿主 sequence；校验、限流、分配序号、入队之间**零 `await`** |
+| `terminal.detach` | `{id, sessionId?}` | `{ok:true, detached:<bool>}` | 幂等；只中止本连接附件流并关闭 uplink，**绝不调用 `terminal/close`** |
+| `terminal.close` | `{id, agentId?}`（或 `sessionId`） | `{ok:true, closed:true, id}` | `['agentId','id']`；**唯一**杀宿主进程范围的终端方法，宿主 close 幂等 |
+| `terminal.rename` | `{id, title, agentId?}`（或 `sessionId`） | `{ok:true}` | `['agentId','id','title']`；`title` 非空白且 ≤120 字符 |
+| `terminal.handBack` | `{id, confirmed?, agentId?}`（或 `sessionId`） | 宿主 `TerminalHandBackOutcome`（`returned` / `needs-confirmation` / `unavailable`） | `['agentId','id','confirmed']`（`confirmed` 布尔，缺省 false）；前台非 shell 程序的敏感输出提示归宿主 |
+
+`terminal.frame` 载荷与行为规则：
+
+- 公共字段 `{id, sessionId, type}`，`sessionId` 为桥附件归属会话 id；`type` 取：
+  - `snapshot`：`screen`（ANSI 串）、`info`、`writable`、`sequence`、可选 `inputWindow`；
+  - `output`：`data`、`sequence`；
+  - `state`：`info`、`writable`；
+  - `ack`：宿主 `sequence` 及桥映射回的 `clientSequence`（若该输入带客户端序号）；
+  - `end`：`reason`（`ended` 或 `error`），出错时附 `code`、`msg`。宿主下行流结束或失败时桥补发一次 `end`；客户端本地 detach/主动替换不发伪造的宿主 `end`。
+- **背压与限额**：每次 attach 读取只读 `terminal/environment` 限额（未挂载时用缺省 `maxInputBytes=64 KiB`、`maxCols=500`、`maxRows=200`）。桥按 UTF-8 字节数与尺寸上限在入队前校验，拒绝回 `invalid-args` 而**不让宿主流因越界抛错终结**。uplink 队列上限 **256 KiB**（同时以 `uplinkWindow:{maxBytes:262144, frameOverheadBytes:64}` 传给网关，`snapshot.inputWindow` 如实公告预算），队列满回 `terminal-input-overflow` 且序号回滚不留跳号。每连接双令牌桶：命令突发 120 / 每秒 60，字节突发 256 KiB / 每秒 128 KiB（超限回 `rate-limited`）；每连接最多 **16** 个活动附件（`terminal-attachment-limit`）。
+- **序号与幂等**：宿主 `BrowserTerminal.consumeInput` 要求附件 sequence 严格从 1 连续。客户端可选 `sequence` 为**正安全整数且按附件单调递增**：桥记录该附件已接受的最大客户端序号，`sequence <= lastClientSequence` 视为重复回 `duplicate:true` 不重发；客户端不要把非单调序号当通用去重集合用。
+- **detach / 断连 / 重连 vs close**：`terminal.detach`、socket `dispose`（断线）与同 `id` 重 attach 只 abort 附件流并关闭 uplink，**丢弃未读队列输入、绝不重放、绝不杀 shell**。客户端断链重连后重新 `terminal.attach` 获取宿主新 `snapshot` 恢复屏幕并从 1 重计宿主序列。只有 `terminal.close` 终止进程。伪/离线会话 `terminal.list` 不激活 Agent；`terminal.attach` 失败透传宿主错误码（如 `gateway/lookup-not-found`）并清理全部本地状态；越权/未授权祖先范围预检回 `session-not-followable`。
+- **终端错误码汇总**：`terminal-unavailable`（宿主未挂载或端点不可用，桥未拉起任何 shell）、`terminal-not-attached`（本连接未附加或附件已结束）、`terminal-input-overflow`、`terminal-attachment-limit`、`rate-limited`、`invalid-args`、`session-not-followable`、`unknown-method`、`unpaired`，以及原样透传的宿主业务错误码。
+- **保密与高容量隔离**：终端输入 `data`、屏幕 `screen`、输出 `data` 绝不写桥或手机日志（日志只记端点名与稳定错误码）。客户端 `terminal.frame` 走独立有界信号订阅（如 Android `SignalPriorityBus`），解析在内存完成，不得挤占审批/提问控制面队列；终端画面、文件正文、Job 输出正文不写入 Android Room 或 iOS 持久缓存（宿主重连快照才是事实源）。
+
+### 42.6 推送载荷、分类、偏好与审批按钮（局部取代 §40.3）
+
+**局部取代声明**：§40.3 中「由于载荷不含 approval/question 的内部 ID，Android 收到远程推送只导航到会话并读取事实，通知内允许一次/拒绝等操作只消费在线 WebSocket 已收到的完整卡片」一句，自本节起被以下更细规则取代；§40.3 的隐私字段清单（不含消息/回答正文、问题正文与选项、工具参数等）**继续全部有效**。
+
+1. **载荷追加键与三条投递面**（桥 `buildPushNotification`、直连 FCM `buildFcmPayload`、中继 `buildRelayNotification` 与账号服务 `pushMetadataFromBody` 已同步交付）：
+   - `url` 仍为冻结的 `whale://session/<sessionId>`，**不拼查询串**（兼容 Android 深链校验）。
+   - `hostTag?`：取桥配置 `DSH_REMOTE_BRIDGE_HOST_TAG` 或宿主 hostname，非空才携带；`approvalId?`：仅 `st == "approval"` 下发本桥审批 id（与 `approval.list`、`approval.request` 的 `id` 一致），非空才携带；`questionKey?`：提问通知的 `sessionId + "/" + callId`，非空才携带。
+   - 分类：`approval` 固定 `dev.dsh.Whale.category.approval`；`question` 在有非空 `questionKey` 时 `aps.category = "dev.dsh.Whale.category.question." + fnv1a64hex(questionKey)`（FNV-1a 64 位：offset basis `0xcbf29ce484222325`、prime `0x100000001b3`、UTF-8 字节输入、无前导零小写 hex，与 iOS `NotificationCategories` 一致）。测试向量：空串 `cbf29ce484222325`、`"a"` → `af63dc4c8601ec8c`、`"s-1/c-1"` → `ee8dcfd4f2014210`；`questionKey` 为空/缺省时同时省略 `questionKey` 与提问 `category`。
+   - **桥直连 APNs**：完整 `PushNotification` JSON 顶层带非空 `hostTag`/`approvalId`/`questionKey`，分类在 `aps.category`；`aps.alert` 只有静态标题 `DSH`（桥直连 APNs 无 `body` 字段）。
+   - **桥直连 FCM data-only**：`message.data` 含 `s`/`st`/`url`/`title`/`body` 五个基础字符串键，并追加非空字符串 `hostTag`/`approvalId`/`questionKey` 和 `category`（值取自 `aps.category`）；`android` 为 `priority:"HIGH"`、`ttl:"30s"`。
+   - **桥经账号服务中继**：`RelaySender` POST `/v1/push/relay`（`Authorization: Bearer <relayToken>`）的 JSON body 精确为 `{event, sessionId, hostTag?, approvalId?, questionKey?, category?}`：`event`/`sessionId` 由 `st`/`s` 映射，`category` 是**顶层键**（值取自 `notification.aps.category`），所有可选元数据为空/缺省时省略。桥的中继请求**不发送** `aps`、`alert.title`、`url`、`w`、`body`、`token`，也不发送会话标题、工作区名、问题/审批正文或消息正文。
+2. **审批通知结构**：`approval.request` 首播、重放与 `approval.list` 在 `{sessionId,id,summary,toolName}` 外附带可选 `callId`（≤256 字符）、`reason`（≤1024 字符）、`createdAt`（桥侧创建毫秒）和 `state`（`settled` 时显式给出，`open` 省略）；`summary` 上限 2048 字符。桥仍按 `id` 结算，120 秒超时与「沉默不等于同意」不变。
+3. **横幅点击与按钮结算分离**：
+   - 横幅点击始终**只导航**：客户端本地构造 `whale://session/<id>?aid=<approvalId>&hostId=<localHostId>`（或带 `hostTag`；`hostId` 是手机账本私有标识，由桥 `hostTag` 映射到本地 `HostLedger`/`WhaleHostTags`，歧义 tag 拒绝盲选）。切到目标宿主、链路 live 且名册确认含该会话后才定位审批，并用 `approval.list` 复核。
+   - 审批按钮只有在通知携带**确切 `approvalId`（或 `aid`）**时才允许结算；缺失、与内嵌 aid 矛盾或无法唯一定位目标宿主时**一律失败关闭**，绝不回退 `store.approval` 或「最新审批」。
+   - 按钮执行走**已存在的持久连接**（活跃宿主走主 `SessionStore`，非活跃宿主走多宿主池里已 live 的连接；池未就绪时不得临时拨一条用完即拆的短连接去触发 `pairedClients=0`）：先读 `approval.list` 按 `(id, sessionId)` 对账，再单次 `approval.resolve`；提问按钮先 `question.list` 按 `key/questionId/option` 核对再单次作答。超时或断连报「结果待确认」且**绝不自动重发**。
+   - 未知 `dev.dsh.Whale.category.question.*` 分类（例如冷启动尚未拉取问题选项而系统直接投递了动态分类名）：默认点击只导航到会话；未知自定义按钮与 dismiss 忽略；所有分支 `completionHandler` 只调用一次。
+4. **账号服务白名单与透传契约（代码已交付，线上端到端投递未验）**：`Server/go` 的 `POST /v1/push/relay` 已由 `pushMetadataFromBody` 显式白名单处理并代发：
+
+   - **长度与非法字段丢弃**（长度按 Go `len(s)` 即 UTF-8 字节数）：`hostTag` ≤ **128** 字节、`approvalId` ≤ **200** 字节、`questionKey` ≤ **512** 字节、`category` ≤ **48** 字节（`len("dev.dsh.Whale.category.question.") + 16`）。非字符串、空串、超长或含 Unicode 控制字符（`unicode.IsControl`）的字段**逐个丢弃并省略**，不让整次推送失败；白名单外未知键绝不透传。`category` 读顶层 `category`，为空时回退读字符串 `aps.category`（只读该候选字符串，绝不原样透传 `aps` 对象）。
+   - **服务端重建后的 APNs/FCM 形态**：APNs 顶层输出非空 `hostTag`/`approvalId`/`questionKey`（`omitempty`）；`aps.category` 对 `approval` 固定为审批分类，对 `question` 仅接受 `dev.dsh.Whale.category.question.` 后接 **1–16 位小写 hex** 的合法分类（缺合法 `category` 但 `questionKey` 合法时按同一 FNV-1a 64 公式派生），其它事件省略 `category`。FCM `data` 同步写入非空字符串 `hostTag`/`approvalId`/`questionKey` 和 `category`（取校验后的 `aps.category`）。服务端原有可选 `title`/`workspace` 参数规则不变，桥 `RelaySender` 不发送它们。
+   - **交付与验证边界**：桥中继请求构造、服务端白名单/分类派生及对应 Go/Vitest 测试代码均已交付，中继元数据透传链路在代码层已闭合；但本轮**未验证公网账号服务已部署该版本，也未在真机验证经账号中继的真实 APNs/FCM 端到端投递与按钮结算**。实际通知若仍缺确切 `approvalId` 或宿主归属有歧义，手机审批按钮按规则失败关闭，横幅只导航。
+5. **推送偏好 `push.prefs`**：
+   - 结构：`{tier:"all"|"decisions", mutedSessions:string[], quietHours:{enabled:boolean, startMinute:int, endMinute:int}, timeZone?:IANA string}`。默认值：`{tier:"all", mutedSessions:[], quietHours:{enabled:false, startMinute:1320, endMinute:420}}`。
+   - 约束：`mutedSessions` 最多 **512** 条，每项 trim 后非空、≤**200** 字符且无控制字符，桥去重排序；`startMinute`/`endMinute` 为 0–1439 整数（`quietHours` 接受别名 `isEnabled` 输入）；`timeZone` 必须是合法 IANA 时区（含 `UTC`，长度 ≤100，传 `null` 或 `""` 清除）。部分补丁未出现的键保留设备原值，持久化到桥设备名册该 `deviceId` 行的 `pushPrefs`。
+   - 发送前过滤（在每个目标 `sender.send` 之前执行）：`mutedSessions` 屏蔽该会话**全部**推送事件；`quietHours`（支持跨午夜区间，按 `timeZone` 或桥默认时区求当地分钟）与 `tier:"decisions"` 只屏蔽 `turn-end`/`turn-error`，**绝不屏蔽 `question`/`approval`**。过滤后不计入投递尝试计数；载荷正文与隐私规则不变。
+   - 平台分流与隐私：Android 令牌只发 FCM（直连 HTTP v1 data-only：`priority:"HIGH"`、`ttl:"30s"`，或 relay），iOS 令牌只发 APNs 或 relay，同一令牌绝不跨平台双发；FCM 明确 `UNREGISTERED`/`NOT_FOUND` 删除该设备推送登记。FCM 私钥只读环境变量（`DSH_REMOTE_BRIDGE_FCM_PROJECT_ID` / `CLIENT_EMAIL` / `PRIVATE_KEY`），不入库、不进日志。Android 未配置 Firebase 时客户端如实标不可用（只保留前台连接与本地通知），不把「已登记 FCM token」冒充「远程推送已验收」。
+
+### 42.7 多宿主聚合、深链与就绪度/吊销边界（客户端契约）
+
+本节不新增 bridge RPC，而是规定消费 §42.3 方法的客户端结构约束：
+
+- **一台活跃主 Store + 非活跃副连接池**：每台手机对同一宿主最多保持一条稳定主连接语义；非活跃宿主的副连接只做只读拉取（`session.list`、`approval.list`、`question.list`、`jobs.list`、`host.readiness`）与已 live 连接上的推送/偏好登记，不建第二套主 `SessionStore`。副连接必须绑定各自宿主的 origin/凭据/候选路由，不能共享全局路由池误拨到别台宿主。
+- **后台与审批撤回的物理约束**：桥在 `pairedClients` 从 1 掉到 0 时会立即 `abandonAll()` 撤回其认领的未结算审批（提问进入既有让位释放流程）。任何「按次轮询短连接、用完即断」都会制造该窗口，因此多端禁用临时短连接做审批按钮或常规轮询；iOS/Android 后台回收或暂停刷新后仍以远程推送 + 回前台对账为准，不承诺后台永久保活。
+- **iOS 与 Android 切机顺序不同（重要差异）**：
+  - **iOS**：先把旧活跃宿主的池连接拨通（有 6 s 上限预算）再停旧主连接；目标宿主的 live 池连接直接从池中摘下移交给新主 `SessionStore`（`adoptExternalLink`），不 stop、不重连；稳态池绝不持有当前活跃宿主。这把目标宿主的断开窗口降为 0，代价是交接瞬间旧宿主主 socket 与池 socket 最多短暂重叠（≤6 s 预算）。
+  - **Android**：为坚持「同宿主任意时刻最多一条 socket」的硬不变量，`selectHost` 在重建主 Store **之前**调用 `beforeActiveHostSwitch(target)` 退役目标宿主的池副连接，随后 `rebuildHostStores` 断旧主连接并新建目标主连接，最后 `afterActiveHostSwitch` 对齐池。**因此在目标宿主的旧池 socket 断开到新主 socket 完成 `hello` 且 `auth=="paired"` 之间，目标宿主存在 `pairedClients=0` 的真实窗口**；同时旧活跃宿主主 socket 断开、池尚未把旧宿主副连接拨通前，旧宿主也存在 `pairedClients=0` 窗口。若目标宿主原只有那一条池连接，桥会立即撤回其未结算审批认领；若切机后新主连接拨号失败或停留在未配对态，该窗口会延长到连接恢复为止。此风险当前只完成源码推导，**未在真实宿主/真机上做切机瞬间审批撤回实测**，UI 已要求用户在审批重连对账前勿凭旧卡片作答。
+- **长跑前 readiness 预检**：客户端在长跑 Intent、带首条消息的 create 或分享投递前调用一次 `host.readiness`（不激活 Agent）：链路非 live 或所需业务域（默认 `session`）显式 `available:false` 阻断；push 不可用默认只警告；旧桥无 `host.ops.v1` 或回 `unknown-method` 时降级为「链路 live 即放行并提示」。
+- **本地 Forget 与远端 Revoke 分离**：
+  - 「Forget on this phone only / Forget locally」只删手机本地凭据、池连接与本地账本/tag 映射（Android 还删除云端 Vault 备份并记录删除以防密文复活），**绝不调用 `devices.revoke`**。
+  - 「Revoke this phone on the host / Revoke device」单次发 `devices.revoke`（绝不自动重试），且**只以应答 `revoked:true` 为成功确认**：
+    - `revoked:false`、缺 `revoked`（即使同时带 `ok:true`）、超时、断连或其它错误一律视为未确认：不置 `selfRevoked`、不清除手机本地配对/Vault/账本、不自动重发，提示用户刷新 `devices.list` 核对；超时/断连尤其不得推断「本机已被吊销」而先删本地凭据。
+    - 确认 `revoked:true` 后：iOS 主设置页 `AppModel.revokeCurrentPhoneOnHost` 与「已配对设备」页 `DevicesStore.revoke` 两条入口统一调用 RemoteKit `DeviceRevokeConfirmation.isConfirmed`（唯一规则 `body.bool("revoked") == true`），只有返回 `true` 才继续——前者随后 `await forgetHost` 清理本地配对，后者从设备列表移除该设备并对当前设备置 `selfRevoked = true`（随后由 `SettingsView` 调 `handleSelfRevokedRemotely` 清理本地配对，宿主随后以 `1008` 关连接、本机凭据失效需重配对）；Android 诊断页当前设备执行 `forgetPairedHost(activeId, deleteCloudVault = true)`（清理 HostLedger 本地配对、Vault 并记录云端 Vault 删除防止复活）并退出诊断子页，非当前设备只更新设备列表（`loadDevices()`）而不清理本机配对。旧桥无 `host.ops.v1` 时禁用远端吊销并说明本地 Forget 仍可用。
+
+---
+
+## 43. 子代理寻址、prompt 路由与重连一致性补充（2026-12-28，独立追加）
+
+状态：**追加**。不修改 §1–§41 的信封、方法名、主题名或冻结字段；本节说明桥在 minor 23 内修正的宿主 RPC 寻址/路由行为与客户端必须遵守的对账约束。对应决策记录见 [三项缺陷根因与修复记录](../.agents/notes/implemented/bug-fix/2026-12-28-subagent-reconnect-and-board-model-fixes.md) 与 [终审跨端一致性修复记录](../.agents/notes/implemented/bug-fix/2026-12-29-final-review-cross-platform-consistency-fixes.md)。
+
+### 43.1 子代理 `SessionAddress` 与冷/归档血缘
+
+- 宿主 `session/follow` 与 `session/events` 对子会话要求结构化 `SessionAddress`：`{kind:"subagent", parentSessionId, childSessionId}`，而普通会话为 `{kind:"session", sessionId}`（宿主内部 `validateAddress` 形状，非新增客户端方法参数；客户端仍只传 `sessionId` 给桥）。若用普通地址打开子会话或嵌套子代理，宿主回 `session/agent-busy` 或 `subagent/unauthorized`；`header.parentSession` 还必须等于 `address.parentSessionId`。
+- 桥侧血缘来源（修复「子代理多/归档后打开一直加载」的核心）：
+  - `session/list` 返回的全部原始项在**过滤 `archived` 之前**先记录 `origin:"subagent"` 的父链接，归档子会话不再丢血缘；每次成功 `session.list` 立即更新血缘读取代次。
+  - 不在列表或列表读取失败时，通过 `lineageOf` 读取真实宿主会话头：优先在线 `ctx.sessions.get(id).header`，再读冷会话 `sessionPersistence.stat(id).header`（带 5 s 超时保护）；只有头部 `origin === 'subagent'` 才提取 `parentSessionId`，防止 rewind/fork 分支被误判成子代理。
+- 有界重试与订阅一致性：
+  - 以普通 `kind:"session"` 地址被宿主拒为 `session/agent-busy` 时，桥最多改用 `subagent` 地址（父 id 未知时 `mode:"unknown"`）重试一次。
+  - 缓存父 id 过期被拒 `subagent/unauthorized` 时，强制重新解析父 id，**仅当新父 id 与旧值不同**才再试一次（绝不盲重试同一错误地址）；每次重试前检查订阅未中止、连接未销毁。
+  - `#unfollowable` 沿嵌套子代理祖先链向上走（深度上限 32、防环），任一祖先在 `#authorized` 中或经宿主头确认存在非子代理根会话即放行；孤立未知父链回 `session-not-followable`。
+  - `#ensureSubscription` 同时核对目标 `SessionAddress`（`sameSessionAddress`）与存活状态；地址变化立即 `#forget` 并 abort 旧订阅后重建。`#drain` 在每次 `await iterator.next()` 之后先检查「未停止、未 abort、仍是当前订阅」再发出 `session.delta`，防止退役流污染新会话。
+
+### 43.2 子代理 prompt / interrupt 路由
+
+宿主对 `origin:"subagent"` 会话拒绝通用 `session/prompt`（`session/agent-busy` 归属围栏，admission 之前拒绝）。桥行为：
+
+- 已知子代理（血缘表已有父链接）的 `session.prompt` 直接路由到宿主 `subagents/prompt`：平铺请求 `{requestId, childSessionId, delivery, content, clientTimeZone?}`（`delivery` 沿用宿主 `ui-conversation.busyEnter` 设置，缺省 `queue`；`content` 为 text/image part 数组，`hasText=false` 时不带 text part）。返回 `{accepted:true, messageId?}`。
+- 未预知子代理身份的会话先走普通 `session/prompt`；若宿主回 `session/agent-busy` 且 `lineageOf` 确认存在父链接，再回退调用一次 `subagents/prompt`（同一 `requestId`，不丢幂等键）。`subagents/prompt` **只接受文本与图像部分**，带文件回执一律回 `invalid-args`；它是写操作，单次调用不盲重试。
+- 子代理 `session.setModel` 与 `session.setEffort` 由桥经 `#parentOf` 血缘识别（roster、`lineageOf` 在线/冷会话头，不必先打开子会话），单次直连 `subagents/selectModelByUser`：宿主参数按 `WIRE_TABLE` `wire:"request"` 包装为 `{request:{childSessionId, provider, model, reasoningEffort?}}`；普通会话仍走 `session/selectModel`。子代理路径遇 `gateway/service-unavailable` 或其它 RPC 失败原样返回、绝不盲重试，且必须解析到有效 `selected` 模型回执才算成功。`setModel` 成功回 `{ok:true, current:selected}`；`setEffort` 在子代理与普通会话切换当前模型路径中均改为 **RPC 成功且回执有效后才 `modelEfforts.save`**，失败绝不写入或覆盖既有偏好（普通会话非当前模型的纯偏好保存分支不变）。
+- 子代理 `session.interrupt` 路由到 `subagents/interruptByUser`（平铺 `{childSessionId}`），冷/未挂载子代理的 `session/cancel` 回退与血缘复核见 §42.4。宿主把 prompt 的 `requestId` 持久化为 `user-message` 的 `source.rpcId`（桥在 `session.delta` `user-message` 上投影为 `optimisticId`）。
+
+### 43.3 快照与实时增量顺序（修复重连后排布错位）
+
+- 桥原先在 `#openFollow` 一拿到基线就 `void #drain(...)`，导致 `seq > cursor` 的实时 `session.delta` 在快照 `res` 帧写出前先到达 socket。现改为：连接上某会话 `session.snapshot` 请求在途期间，在线 `session.delta`（带 `eventSeq`）按会话进入缓冲（上限 4096 条防爆内存，超限提前释放），在 `handleText` **写出快照响应帧之后**再释放；成功快照释放时丢弃 `eventSeq <= lastSeq` 的持久增量（基线已含），缓冲增量不重复触发已丢弃事件。
+- `turnsOfRecords` 对记录**稳定按 `seq` 排序**并用 `seenSeq` 去重；窗口切在回合中间（无 `turn/start`）时，切片回合的 `turn.seq` 取该回合首条真实 entry 的 `seq`（不再硬编码为 `0`）；`pageTurns`/`turnsAbove` 同样按 `seq` 去重。快照 `hasMore` 仍只描述本次投影页（既有测试语义不变）。
+- 客户端合并守卫（iOS `SessionStore` 与 Android `SessionStore`/`TranscriptController` 均已落地，双方细节以其测试锁定为准）：
+  - 每条 `session.delta` 必须核对顶层 `sessionId == 当前选中/目标 sessionId`；切会话后迟到的旧会话增量直接丢弃。
+  - 异步快照落地前复核「当前选中会话 id + 请求代次/水位」：`lastSeq < sinceSeq`、基线锚点已变或本地水位已越过应答 `lastSeq` 时不得硬合并（丢弃迟到 `since` 或回退整窗 `reset`）。合并/去重键用持久 `entry.seq` 或 `message.id`，绝不用数组下标。
+  - iOS 非空 `since` 增量合并落地顺序：`SnapshotUserMessageReconcile.mergingBaseline` 产出的合并数组必须先赋给 `transcript`（`transcript = merged`），再执行 `recomputeTranscriptUsage()` / `rebaseTurnCursor()` / `repaintOutboxRows()` / `persistCache`，保证内存转录、`lastSeq`、marker 与磁盘缓存一致，不能只推进游标/缓存而漏改 `transcript`。
+  - 冷/归档/子会话基线读取要有超时与说明态，不得让 `openSession` 永久挂在加载态（Android `TranscriptController` 增加打开基线超时 `noteBaselineTimeout` 与非关键控件并发加载）。
+
+### 43.4 `accepted:true` 不等于 `user/message` 已落盘（已发送状态与 Outbox 对账）
+
+宿主在提示进入 agent 收件箱（`agent/inbox/spliced`）时即对 `session.prompt` 回 `accepted:true`，而持久 `user/message` 要等 agent 循环消费收件箱时才追加。客户端只按快照 `turns` 替换本地转录会把「已 accepted 但尚未出队消费」的消息误判为未发送/丢失，随后真回执到达又造成重复。两端统一遵守：
+
+1. **稳定 `requestId` 与精确认领**：Outbox 项跨重试、重连保持同一 `requestId`；`user-message` 回执优先按 `optimisticId == requestId` 认领乐观行并保留 UI 行 id，仅在 `optimisticId` 缺席时回退文本 `expectEcho` 匹配。禁止只靠文本匹配（并发两条同文提示必错配）。
+2. **快照保留未回执乐观行 + 队列按 `rpcId` 精确对账**：收到 `accepted` 从 Outbox 出队后，若尚未看到对应 `user-message` 持久回执，重连/`reset` 快照落地时必须保留这些「已 accepted 未回声」挂起行，并去重快照中已含同 `requestId`（`source.rpcId`/`optimisticId`）的行；具备 `queue.v1` 时调用 `session.queue` 与宿主收件箱对账：
+   - 桥在 `session.queue.items[]` 提供可选 `rpcId`（见 §42.3）。客户端只在队列项带**非空 `rpcId`** 时，将它与当前会话 Outbox 项的 `requestId`/`requestID` 做**精确字符串相等**匹配；**绝不按 `text` 相等匹配或删除 Outbox**。队列项缺 `rpcId`（旧桥/宿主未提供）或未精确命中的 Outbox 项原样保留，既不误删也不触发自动重发（尤其状态未知写绝不盲重发）。
+   - 命中后从内存与持久化 Outbox 移除该 Outbox 项并迁移既有气泡，**不发送 `session.prompt`**：清理 `transcript` 与 `queuedBehindTurn` 中对应气泡的 `delivery`/`deliveryFailure`/`isError`/`_outboxEntryID`（Android `outboxEntryId`）悬挂标记。两端均认领同会话全部精确匹配项（含先前失败或结果未知的 Outbox 项，Android 不按 `failure` 过滤）：iOS 共享 `acceptOutboxEntry` 并登记 `optimisticPrompts`/`expectEcho`（已跟踪不重复登记）等待 `user-message` 回声，`deliverQueued` 完成路径复用同一函数；Android 同时清理 `composerError`/`errorMessage` 并保留 `requestId` 供后续 `optimisticId` 回声认领。断链重连只补发确定 `not_sent` 的项。
+3. **文件/纯文件行恢复**：快照投影若省略纯文件块或原始 entry 中的文件块，客户端从原始快照 entry 恢复 `files` 行显示（iOS `ComposerReconcile` 等已有测试锁定），并按 entry `seq`/`messageId` 去重。
+4. **父子与多会话隔离**：查看子代理对话时切回父会话，子会话未完成的快照/增量不得覆盖父会话当前页；跨会话草稿按 `(hostId, sessionId)` 隔离持久化（iOS `DraftPersistence`、Android Room/草稿存储）。
+
+---
+
+## 44. 任务看板模型目录、patch 与失败语义补充（2026-12-28，独立追加）
+
+状态：**追加 + 局部澄清 §12.3**。不改 §12 其它历史文字；本节记录 `dsh-web` 侧 `dsh-task-board-remote`、`dsh-task-board` 与 Whale 两端已落地的实际契约。§12.3 规定 `board.options.verification.catalog` 是手机读取模型目录的位置，实际运行中 `dsh-task-board-remote` 曾只返回顶层 `{catalog, meta}`，导致两端 `options.catalog` 读为 `nil/null`；同时暴露模型选择清空档位、显式模型被静默替换和并发写回退覆盖等缺陷（根因见 §43 引用的缺陷记录）。
+
+### 44.1 `board.options` 实际响应形状
+
+`dsh-task-board-remote` 的 `optionsAnswer` 现返回：
+
+```json
+{
+  "catalog": { "default": { "provider": "…", "model": "…" }, "groups": [ … ] },
+  "verification": { "catalog": { "…与顶层 catalog 为同一对象…" } },
+  "meta": { "sessionDefaultPermission": "…", "maxSubtaskDepth": 1, "cardDefaults": { "…": "…" } }
+}
+```
+
+精确语义：
+
+- `catalog`（顶层）与 `verification.catalog` 同时下发且指向**同一个完整宿主模型目录对象**；顶层 `catalog` 供直接读取者兼容，`verification.catalog` 供按 §12.3 实现的 Whale 客户端读取。
+- 此 `board.options` 方法返回的 `verification` 当前**只含 `catalog`**（不含 §12.3 示意里完整 settings 文档的 `settings`/`contract` 键）；客户端不得因为 `verification.settings` 缺席就把整个 `verification.catalog` 判为无效。看板设置本身仍从 `board.snapshot` 的 `snapshot` 读取。
+- `meta` **只包含宿主快照中实际已定义的键**，键集合为 `sessionDefaultPermission`、`cardDefaults`、`maxSubtaskDepth` 三者子集；未配置 `cardDefaults` 时该键缺席（不是空对象冒充已配置）。模型条目的 `id` 是裸 model id（如 `deepseek-chat`），分组 `id` 是 provider id（如 `deepseek`）；模型分组还携带该模型声明的 `reasoning.efforts` 与 `reasoning.defaultEffort`。
+- 模型目录解析失败或宿主目录为空对象时，`board.options` 回 `board-unavailable`（宿主能力不存在仍为 `unknown-method`，由桥扩展缝转发）。
+- **Whale 两端解析优先级**：非空的顶层 `catalog`（有 `default` 或非空 `groups`）优先；否则回退 `verification.catalog`；都不可用时 `catalog = nil/null`。两端都把 `catalog == nil`（或空目录）理解为「宿主暂时未能发布目录」而非「空白名单封禁所有模型」——模型与档位最终仍由宿主 `selectModel` 裁决（Android `BoardRules.isCatalogSelection` 明确允许此态）。目录仍不长期离线缓存为权威。
+
+### 44.2 `board.apply` update patch 的保留与清除语义
+
+`board.apply` 的 `update` 动作 `patch` 中，目标四字段 `model`、`reasoningEffort`、`workspaceId`、`mode` 统一遵循：
+
+| 调用方传法 | 宿主语义 |
+|---|---|
+| **省略该键**（JSON 中不出现） | **保留**卡片已存值不变 |
+| 非空字符串 | 更新为该值（`model` 推荐传 `"<group.id>/<model.id>"` 即 `<provider>/<model>`；宿主兼容裸 model id，但跨 provider 同名模型会有歧义，客户端模型菜单必须用分组 id 拼全限定名） |
+| `""`（空串）或 `null` | **清除**该字段钉住值（回到默认/未钉住）。其中 `model:""` 或 `model:null` **只清模型钉住，不清已存 `reasoningEffort`**；清 `reasoningEffort` 须显式传 `reasoningEffort:""` 或 `null` |
+| 非字符串类型（数字、布尔、对象、数组） | 严格协议校验拒绝 |
+
+- **手机模型选择器硬规则**：用户只改模型时，patch 只带 `{kind:"update", taskId, patch:{model:"<provider>/<model>"}}`，**绝不附带 `reasoningEffort:""`**。只有用户显式选择「默认/清除档位」时才发 `reasoningEffort:""`（或 `null`）。选择档位时也仅提交对应 `reasoningEffort` 值。新建卡片界面可选钉模型/档位（Android/iOS 新建卡片均可选目标；未选模型时不能单独钉 effort）。
+- 其它字段（标题、描述、prompt、tags、permission、reuseSession 等）语义与 §12.3 一致；宿主仍是所有门禁的唯一裁决者，同步拒绝回 `board-refused`（`msg` 为宿主原文）或 `invalid-args`。
+
+### 44.3 显式模型被 `selectModel` 拒绝后的失败落账（异步事实）
+
+- `board.apply` 的 `run`/`rerun` 在宿主内是**异步入队启动**：RPC 当次成功响应先回 `running` 状态快照，且会话 `sessionId` 在 `selectModel` 之前就通过 `onSession` 绑定到执行记录上。因此**不能凭当次 `board.apply` 返回 ok 或执行记录已有 `sessionId` 判定模型选择成功**。
+- 看板宿主 runner 的新规则（`ModelSelectionError`，`code = "model-selection-failed"`）：
+  - 卡片**显式钉住 `task.model`** 时，调用宿主 `session/selectModel` 无论是否带 effort、无论钉的是全限定名还是裸 model id，只要被拒绝或抛错，立即抛 `ModelSelectionError` 终止 launch，**绝不 `console.warn` 后继续用默认模型发 Prompt**。Prompt **零入队**。
+  - 仅钉 `reasoningEffort` 而未钉模型、但显式档位被宿主确认拒绝的原路径也失败关闭；**只有未钉模型的卡片**在模型未显式钉住等允许路径下才可回退会话/宿主默认模型。
+  - 失败捕获经宿主 `ledger.settle` 单次原子结算：该 execution 记录 `result:"failed"`、所属卡片列为 `failed`、`endedAt` 非空、`error` 为含 `refused the model selection "<provider>/<model>"` 原因的错误句，并写入持久字段 **`errorCode: "model-selection-failed"`**（`snapshot().tasks[].executions[]`、持久化 `ledger-v2.json` 与导出投影均保留该键；`dsh-task-board-remote` 的 slimSnapshot 不剥离 execution 字段）。随后通过 `board.changed` 通知客户端重取 `board.snapshot` 呈现。
+- 会话既有 effort 保留：会话上选择模型时，若任务未指定 `reasoningEffort`，runner 读取会话 `modelSelection`（`next ?? lastUsed`）中目标模型声明支持的 `reasoningEffort` 一并传给 `selectModel`（因底层 `AgentModel.select` 省略 effort 会覆盖清除已有档位）；目标模型不支持该档位则不带。任务显式指定了模型+effort override 时直接重断言，不再额外读投影。
+
+### 44.4 Whale 看板客户端并发与乐观回滚加固（无 wire 变更）
+
+- 两端 `BoardSnapshot.projecting` 对 `update` 做字段级乐观投影（只覆盖 patch 中非 nil 的目标字段，`""`/空白目标在本地投影中归一为清除），拒绝/失败时回滚到写前快照；非乐观可表达动作（create/run/schedule 等）不伪造本地结果。
+- **iOS**：`BoardStore.apply` 改为 FIFO `writeQueue` 串行排空（每个调用方 await 自己那次写的真实结果），不再在 `applying == true` 时直接丢弃后续滑动/连点写操作；列表与详情按单卡片或 `writingTasks` 集合禁用本地写中卡片而不是全局锁死其它卡片。回滚带 `ifRevisionIs` 水位检查；采纳服务端快照后走 `catchUp()`。
+- **Android**：回滚增加**实例同一性检查**（`current.snapshot === expected && revision == projectedRevision`），防止写期间同 revision 的宿主并发读取落地后被旧乐观快照覆盖；写后 `catchUp()` 与 `refresh()` 共用 `refreshMutex` 串行化。同步 token 修正：`board.apply` 应答通常不带 `token`，采纳时保留上一次已采纳读快照的 `adoptedToken`（只有明确 `reset` 读才允许清空缺失 token），避免后续增量请求因 token 意外退化而频繁全量重取。
+- 两端单测分别覆盖：顶层/旧目录优先级与 `null` 目录、model-only patch 省略 effort、拒绝回滚、并发写不丢、token 保留与同 revision 并发读不回退（Android `BoardModelHotfixTest`、`BoardModelsTest` 等；iOS `BoardStoreTests` 新增用例——iOS 用例在 Windows 上未运行，见 §44.5）。
+
+### 44.5 本节验证与未验证边界（如实声明）
+
+- 本机（Windows）已实际运行并通过：`dsh-web` 的 `dsh-remote-bridge`（`tsgo` typecheck + Vitest 100 文件 / 1345 passed / 6 skipped）、`dsh-task-board`（typecheck + 129 文件通过 / 1449 passed / 1 skipped）、`dsh-task-board-remote`（typecheck + 5 文件 / 44 passed）；Whale Android `assembleDebug` 与 `testDebugUnitTest --rerun`（测试 JVM 环回 hosts 覆盖下 477/477 通过；本机 TUN 裸跑会把 MockWebServer 绑到 198.18.0.1 使 38 项既有路由测试失败）。
+- **未验证**：iOS/macOS 工具链在当前 Windows 环境不存在，所有 iOS `RemoteKitTests`（含 `BoardStoreTests`、`ComposerOpsV23Tests`、`HostMultiHostTests`、`OpsConsoleTests`）只新增/更新了源码而**未在本机编译运行**；未做物理 iPhone 17 与 Android 真机验收；未做真实在线 DSH 宿主上的多子代理并发重连压测、真实 PTY 终端联调、真实 Firebase/APNs 密钥投递（FCM 测试用内存 RSA 密钥与 stub fetch）、真实 Cron/RRULE 定时投递或跨网多宿主切换。账号中继对 `approvalId`/`hostTag` 的透传与 Android 切机 `pairedClients=0` 审批撤回窗口均为未验收风险项。
