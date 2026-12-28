@@ -14,16 +14,16 @@ public enum HostDeepLink {
     components.host = "session"
     components.path = "/" + session
     var items: [URLQueryItem] = []
-    if let raw = clean(approvalID),
-       let aid = try? DeepLink.identifier(raw, field: "aid", allowsSlash: false) {
+    if let raw = clean(approvalID) {
+      guard let aid = try? DeepLink.identifier(raw, field: "aid", allowsSlash: false) else { return nil }
       items.append(URLQueryItem(name: "aid", value: aid))
     }
-    if let raw = clean(hostID),
-       let host = try? DeepLink.identifier(raw, field: "hostId", allowsSlash: false) {
+    if let raw = clean(hostID) {
+      guard let host = try? DeepLink.identifier(raw, field: "hostId", allowsSlash: false) else { return nil }
       items.append(URLQueryItem(name: "hostId", value: host))
     }
-    if let raw = clean(questionKey),
-       let key = try? DeepLink.identifier(raw, field: "key", allowsSlash: true) {
+    if let raw = clean(questionKey) {
+      guard let key = try? DeepLink.identifier(raw, field: "key", allowsSlash: true) else { return nil }
       items.append(URLQueryItem(name: "key", value: key))
     }
     components.queryItems = items.isEmpty ? nil : items
@@ -43,15 +43,13 @@ public enum HostDeepLink {
     if let primary, let secondary, primary != secondary { return nil }
     let aid = primary ?? secondary
     let hostID = clean(userInfo["hostId"] as? String) ?? clean(userInfo["hostID"] as? String)
-    guard var url = sessionURL(sessionID: session, hostID: hostID, approvalID: aid) else { return nil }
+    let questionKey = clean(userInfo["questionKey"] as? String)
+    guard var url = sessionURL(sessionID: session, hostID: hostID, approvalID: aid, questionKey: questionKey) else { return nil }
     guard let tag = clean(userInfo["hostTag"] as? String),
           let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
     var extra = comps
     var items = extra.queryItems ?? []
     items.append(URLQueryItem(name: "hostTag", value: tag))
-    if let qKey = clean(userInfo["questionKey"] as? String) {
-      items.append(URLQueryItem(name: "key", value: qKey))
-    }
     extra.queryItems = items
     url = extra.url ?? url
     return url

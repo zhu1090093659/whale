@@ -145,27 +145,27 @@ internal fun SettingsHome(
                 }
 
                 ListGroup(
-                    title = "Multi-host & push",
+                    title = stringResource(R.string.ops_multi_host_push),
                     footer = "Aggregate approvals/questions across paired hosts; per-host push registration and preferences.",
                 ) {
-                    ListRow("Multi-host inbox", subtitle = "Cross-host approvals, questions and failures with host-aware deep links", icon = WhaleIcons.Tasks, chevron = true, onClick = { opsDestination = SettingsOpsDestination.OVERVIEW })
+                    ListRow(stringResource(R.string.ops_multi_host_inbox), subtitle = stringResource(R.string.ops_cross_host_approvals_questions_and_failures_with), icon = WhaleIcons.Tasks, chevron = true, onClick = { opsDestination = SettingsOpsDestination.OVERVIEW })
                     RowDivider(49.dp)
-                    ListRow("Push & notification preferences", subtitle = "Per-host push registration status, tier, quiet hours and muted sessions", icon = WhaleIcons.Info, chevron = true, onClick = { opsDestination = SettingsOpsDestination.PUSH })
+                    ListRow(stringResource(R.string.ops_push_notification_preferences), subtitle = stringResource(R.string.ops_per_host_push_registration_status_tier_quiet_hou), icon = WhaleIcons.Info, chevron = true, onClick = { opsDestination = SettingsOpsDestination.PUSH })
                 }
 
                 ListGroup(
-                    title = "Agent operations",
+                    title = stringResource(R.string.ops_agent_operations),
                     footer = "Jobs output/stop, read-only files, interactive terminals and schedules are also in a session's menu.",
                 ) {
-                    ListRow("Scheduled tasks", subtitle = "Host schedule CRUD, run, history and conflict checks", icon = WhaleIcons.Schedule, chevron = true, onClick = { opsDestination = SettingsOpsDestination.SCHEDULES })
+                    ListRow(stringResource(R.string.ops_scheduled_tasks), subtitle = stringResource(R.string.ops_host_schedule_crud_run_history_and_conflict_chec), icon = WhaleIcons.Schedule, chevron = true, onClick = { opsDestination = SettingsOpsDestination.SCHEDULES })
                     RowDivider(49.dp)
-                    ListRow("Jobs & output", subtitle = "Cursor-follow job output and stop jobs", icon = WhaleIcons.Jobs, chevron = true, onClick = { opsDestination = SettingsOpsDestination.JOBS })
+                    ListRow(stringResource(R.string.ops_jobs_output), subtitle = stringResource(R.string.ops_cursor_follow_job_output_and_stop_jobs), icon = WhaleIcons.Jobs, chevron = true, onClick = { opsDestination = SettingsOpsDestination.JOBS })
                     RowDivider(49.dp)
-                    ListRow("Workspace files", subtitle = "Read-only directory, search and preview", icon = WhaleIcons.Folder, chevron = true, onClick = { opsDestination = SettingsOpsDestination.FILES })
+                    ListRow(stringResource(R.string.ops_workspace_files), subtitle = stringResource(R.string.ops_read_only_directory_search_and_preview), icon = WhaleIcons.Folder, chevron = true, onClick = { opsDestination = SettingsOpsDestination.FILES })
                     RowDivider(49.dp)
-                    ListRow("Terminals", subtitle = "Interactive full-duplex shell attachments", icon = WhaleIcons.Command, chevron = true, onClick = { opsDestination = SettingsOpsDestination.TERMINALS })
+                    ListRow(stringResource(R.string.ops_terminals_2), subtitle = stringResource(R.string.ops_interactive_full_duplex_shell_attachments), icon = WhaleIcons.Command, chevron = true, onClick = { opsDestination = SettingsOpsDestination.TERMINALS })
                     RowDivider(49.dp)
-                    ListRow("Diagnostics, devices & plugins", subtitle = "Link/readiness, revoke paired devices, plugin inventory", icon = WhaleIcons.Server, chevron = true, onClick = { opsDestination = SettingsOpsDestination.DIAGNOSTICS })
+                    ListRow(stringResource(R.string.ops_diagnostics_devices_plugins), subtitle = stringResource(R.string.ops_link_readiness_revoke_paired_devices_plugin_inve), icon = WhaleIcons.Server, chevron = true, onClick = { opsDestination = SettingsOpsDestination.DIAGNOSTICS })
                 }
 
                 ListGroup(title = stringResource(R.string.settings_group_account)) {

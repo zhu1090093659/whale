@@ -102,7 +102,8 @@ public enum FileMentionGrammar {
         break
       }
     }
-    return base + String(separator) + String(relative)
+    let relativeText = windowsStyle ? String(relative).replacingOccurrences(of: "/", with: "\\") : String(relative)
+    return base + String(separator) + relativeText
   }
 
   private static func isWindowsStyle(_ value: String) -> Bool {

@@ -26,7 +26,7 @@ private func record(_ id: String, atSeq: Int? = nil, parent: String = "session-p
     #expect(ProtocolV1.clientCapabilities.dropLast(25).last == ProtocolV1.forkCapability)
     #expect(ProtocolV1.clientCapabilities.dropLast(26).last == ProtocolV1.snapshotSinceCapability)
     let text = try Envelope.request(id: 1, method: ProtocolV1.Method.hello, payload: ProtocolV1.helloPayload)
-    #expect(text.contains(#""frame.deflate.v1","session.snapshot.since.v1","session.fork.v1","commands.v1","questions.list.v1","workspace.v1","session.admin.v1","squads.v1","push.v1","usage.v1","usage.stats.v1","ui.v1","ui.list.v1","approvals.query.v1","push.prefs.v1","push.fcm.v1","host.ops.v1","jobs.output.v1","jobs.kill.v1","schedule.v1","queue.v1","queue.edit.v1","search.v1","session.file-references.v1","prompt.file.v1","files.read.v1","diagnostics.v1"]"#))
+    #expect(text.contains(#""frame.deflate.v1","session.snapshot.since.v1","session.fork.v1","commands.v1","questions.list.v1","workspace.v1","session.admin.v1","squads.v1","push.v1","usage.v1","usage.stats.v1","ui.v1","ui.list.v1","approvals.query.v1","push.prefs.v1","push.fcm.v1","host.ops.v1","jobs.output.v1","jobs.kill.v1","schedule.v1","queue.v1","queue.edit.v1","search.v1","session.file-references.v1","prompt.file.v1","files.read.v1","diagnostics.v1","terminal.v1"]"#))
   }
   @Test("the request carries sessionId alone when the host picks the cut") func noAtSeq() throws {
     let text = try Envelope.request(id: 4, method: ProtocolV1.Method.sessionFork, payload: SessionFork.payload(sessionID: "session-parent", atSeq: nil))

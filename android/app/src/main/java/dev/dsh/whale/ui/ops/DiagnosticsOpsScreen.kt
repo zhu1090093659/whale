@@ -1,6 +1,8 @@
 package dev.dsh.whale.ui.ops
 
 import androidx.compose.foundation.horizontalScroll
+import dev.dsh.whale.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -86,7 +88,7 @@ fun DiagnosticsOpsScreen(
     initialTab: DiagnosticsTab = DiagnosticsTab.OVERVIEW,
     onSelfRevokeCleanup: (() -> Unit)? = null,
 ) {
-    OpsPageFrame(title = "Host diagnostics & devices", onBack = onBack) {
+    OpsPageFrame(title = stringResource(R.string.ops_host_diagnostics_devices), onBack = onBack) {
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
             DiagnosticsOpsBody(
                 store = store,
@@ -105,7 +107,7 @@ fun DiagnosticsOpsSheet(
     initialTab: DiagnosticsTab = DiagnosticsTab.OVERVIEW,
     onSelfRevokeCleanup: (() -> Unit)? = null,
 ) {
-    OpsSheetFrame(title = "Diagnostics & devices", onClose = onDismiss) {
+    OpsSheetFrame(title = stringResource(R.string.ops_diagnostics_devices), onClose = onDismiss) {
         DiagnosticsOpsBody(
             store = store,
             initialTab = initialTab,
@@ -134,10 +136,10 @@ private fun DiagnosticsOpsBody(
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterPill(selected = tab == DiagnosticsTab.OVERVIEW, onClick = { tab = DiagnosticsTab.OVERVIEW }, label = { Text("Overview") })
-            FilterPill(selected = tab == DiagnosticsTab.DEVICES, onClick = { tab = DiagnosticsTab.DEVICES }, label = { Text("Devices") })
-            FilterPill(selected = tab == DiagnosticsTab.PLUGINS, onClick = { tab = DiagnosticsTab.PLUGINS }, label = { Text("Plugins") })
-            SecondaryButton(onClick = { scope.launch { store.refreshAll() } }, compact = true) { Text("Refresh all") }
+            FilterPill(selected = tab == DiagnosticsTab.OVERVIEW, onClick = { tab = DiagnosticsTab.OVERVIEW }, label = { Text(stringResource(R.string.ops_overview)) })
+            FilterPill(selected = tab == DiagnosticsTab.DEVICES, onClick = { tab = DiagnosticsTab.DEVICES }, label = { Text(stringResource(R.string.ops_devices)) })
+            FilterPill(selected = tab == DiagnosticsTab.PLUGINS, onClick = { tab = DiagnosticsTab.PLUGINS }, label = { Text(stringResource(R.string.ops_plugins)) })
+            SecondaryButton(onClick = { scope.launch { store.refreshAll() } }, compact = true) { Text(stringResource(R.string.ops_refresh_all)) }
         }
 
         when (tab) {
@@ -146,7 +148,7 @@ private fun DiagnosticsOpsBody(
                     item(key = "link-card") {
                         SectionCard {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Link & bridge", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(stringResource(R.string.ops_link_bridge), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 if (state.linkAvailability.isUnavailable) {
                                     Text("Not available on this host (${(state.linkAvailability as? OpsAvailability.Unavailable)?.code}).", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
                                 } else state.link?.let { link ->
@@ -156,7 +158,7 @@ private fun DiagnosticsOpsBody(
                                         StatusPill(if (link.gatewayOk) "gateway ${link.gatewayLatencyMs} ms" else "gateway error", if (link.gatewayOk) colors.success else colors.danger)
                                         link.gatewayErrorCode?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.danger) }
                                     }
-                                    Text("Endpoint mount flags:", style = MaterialTheme.typography.labelSmall, color = colors.textFaint)
+                                    Text(stringResource(R.string.ops_endpoint_mount_flags), style = MaterialTheme.typography.labelSmall, color = colors.textFaint)
                                     FlowEndpointChips(link.endpoints)
                                 } ?: OpsLoadingRow("Checking link diagnostics…")
                                 state.linkError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.danger) }
@@ -164,7 +166,7 @@ private fun DiagnosticsOpsBody(
                         }
                     }
                     item(key = "readiness-head") {
-                        Text("Domain readiness (host.readiness)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.ops_domain_readiness_host_readiness), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     }
                     if (state.readinessAvailability.isUnavailable) {
                         item(key = "readiness-unavailable") {
@@ -188,7 +190,7 @@ private fun DiagnosticsOpsBody(
                     OpsNoticeBanner(state.revokeNotice, onDismiss = { store.clearFeedback() })
                     OpsErrorBanner(state.revokeError, onDismiss = { store.clearFeedback() })
                     if (state.selfRevoked) {
-                        OpsErrorBanner("This device was revoked on the host. Local pairing on this phone has been removed; pair again to reconnect.")
+                        OpsErrorBanner(stringResource(R.string.ops_this_device_was_revoked_on_the_host_local_pairin))
                     }
                     when {
                         state.devicesAvailability.isUnavailable -> {
@@ -196,14 +198,14 @@ private fun DiagnosticsOpsBody(
                             OpsUnavailableCard("Paired devices", code, onRetry = { scope.launch { store.loadDevices() } })
                         }
                         state.devicesLoading && state.devices.isEmpty() -> OpsLoadingRow("Loading paired devices…")
-                        state.devices.isEmpty() -> EmptyState(title = "No paired devices listed", detail = state.devicesError ?: "Devices paired to this bridge appear here (tokens and grants are never returned).")
+                        state.devices.isEmpty() -> EmptyState(title = stringResource(R.string.ops_no_paired_devices_listed), detail = state.devicesError ?: "Devices paired to this bridge appear here (tokens and grants are never returned).")
                         else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(state.devices, key = { it.deviceId }) { dev ->
                                 SectionCard {
                                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(dev.shortFingerprint.ifEmpty { dev.deviceId.take(12) }, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                            if (dev.isCurrent) MetaTag("This phone", emphasized = true)
+                                            if (dev.isCurrent) MetaTag(stringResource(R.string.ops_this_phone), emphasized = true)
                                         }
                                         Text("Created ${formatOpsTime(dev.createdAt)} · last seen ${formatOpsTime(dev.lastSeenAt)}", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                                         val pushLine = dev.pushPlatform?.let { "Push: $it${dev.pushEnvironment?.let { env -> " ($env)" } ?: ""}" } ?: "Push: not registered"
@@ -268,14 +270,14 @@ private fun DiagnosticsOpsBody(
                             }
                             if (plugins.presets.isNotEmpty()) {
                                 item(key = "presets-header") {
-                                    Text("Agent preset compositions", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                                    Text(stringResource(R.string.ops_agent_preset_compositions), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
                                 }
                                 items(plugins.presets, key = { it.id }) { group ->
                                     SectionCard {
                                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Text(group.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                                if (group.isDefault) MetaTag("default")
+                                                if (group.isDefault) MetaTag(stringResource(R.string.ops_default_2))
                                                 MetaTag("${group.rows.size} rows")
                                             }
                                             group.broken?.let { Text("Composition error: $it", color = colors.danger, style = MaterialTheme.typography.bodySmall) }
@@ -314,9 +316,9 @@ private fun DiagnosticsOpsBody(
                             onExitAfterSelfRevoke?.invoke()
                         })
                     }
-                }) { Text("Revoke", color = colors.danger) }
+                }) { Text(stringResource(R.string.ops_revoke), color = colors.danger) }
             },
-            dismissButton = { TextButton(onClick = { confirmRevoke = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmRevoke = null }) { Text(stringResource(R.string.ops_cancel)) } },
         )
     }
 }

@@ -1,6 +1,8 @@
 package dev.dsh.whale.ui.settings
 
 import android.app.Activity
+import dev.dsh.whale.R
+import androidx.compose.ui.res.stringResource
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.layout.Arrangement
@@ -78,7 +80,7 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
     }
 
     OpsPageFrame(
-        title = "Multi-host inbox",
+        title = stringResource(R.string.ops_multi_host_inbox),
         onBack = onBack,
         modifier = modifier,
         actions = {
@@ -88,7 +90,7 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
                     if (activeId != null) svc.refreshHostSummary(activeId)
                     svc.hostRuntime.refreshAllNonActive()
                 }
-            }) { Text("Refresh") }
+            }) { Text(stringResource(R.string.ops_refresh)) }
         },
     ) {
         Column(
@@ -103,7 +105,7 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
             )
             val summary = overview
             if (services == null || summary == null) {
-                Text("Multi-host services unavailable.")
+                Text(stringResource(R.string.ops_multi_host_services_unavailable))
             } else {
                 Text(
                     "${summary.hostCount} hosts · ${summary.liveHostCount} live · ${summary.runningCount} running · ${summary.waitingCount} waiting",
@@ -126,14 +128,14 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
                         val push = pushStates[host.id]
                         RowDivider(16.dp)
                         ListRow(
-                            title = "Push registration",
+                            title = stringResource(R.string.ops_push_registration),
                             subtitle = push?.detail,
                             value = push?.let { it.state.name + if (it.preferencesSynced) " · prefs ok" else "" } ?: "—",
                         )
                         val hostTodos = summary.todos.filter { it.hostId == host.id }
                         if (hostTodos.isEmpty()) {
                             RowDivider(16.dp)
-                            ListRow(title = "No pending approvals, questions or host failures", enabled = false)
+                            ListRow(title = stringResource(R.string.ops_no_pending_approvals_questions_or_host_failures), enabled = false)
                         } else {
                             hostTodos.forEach { todo ->
                                 RowDivider(49.dp)
@@ -160,22 +162,22 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
                         }
                         if (!isActive) {
                             RowDivider(16.dp)
-                            ListRow(title = "Switch to this host", icon = WhaleIcons.Switch, onClick = { services.selectHost(host.id) })
+                            ListRow(title = stringResource(R.string.ops_switch_to_this_host), icon = WhaleIcons.Switch, onClick = { services.selectHost(host.id) })
                         }
                         RowDivider(16.dp)
-                        ListRow(title = "Refresh summary", icon = WhaleIcons.Refresh, onClick = {
+                        ListRow(title = stringResource(R.string.ops_refresh_summary), icon = WhaleIcons.Refresh, onClick = {
                             scope.launch { services.refreshHostSummary(host.id) }
                         })
                         RowDivider(16.dp)
-                        ListRow(title = "Readiness & devices", icon = WhaleIcons.Permission, chevron = true, onClick = { healthHost = host })
+                        ListRow(title = stringResource(R.string.ops_readiness_devices), icon = WhaleIcons.Permission, chevron = true, onClick = { healthHost = host })
                         RowDivider(16.dp)
                         ListRow(
-                            title = "Forget on this phone only", subtitle = "Local token removal only; does not revoke device access on the host",
+                            title = stringResource(R.string.ops_forget_on_this_phone_only), subtitle = stringResource(R.string.ops_local_token_removal_only_does_not_revoke_device_),
                             danger = true, icon = WhaleIcons.Unlink, onClick = { forgetTarget = host },
                         )
                         RowDivider(16.dp)
                         ListRow(
-                            title = "Revoke this phone on host", subtitle = "Sends devices.revoke to the host once and removes local pairing",
+                            title = stringResource(R.string.ops_revoke_this_phone_on_host), subtitle = stringResource(R.string.ops_sends_devices_revoke_to_the_host_once_and_remove),
                             danger = true, icon = WhaleIcons.Permission, onClick = { revokePhoneTarget = host },
                         )
                     }
@@ -187,15 +189,15 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
     forgetTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { forgetTarget = null },
-            title = { Text("Unpair " + target.alias + "?") },
-            text = { Text("Removes the local token and pool link from this phone. It does not revoke device access on the host; use Revoke below for that.") },
+            title = { Text(stringResource(R.string.ops_unpair) + target.alias + "?") },
+            text = { Text(stringResource(R.string.ops_removes_the_local_token_and_pool_link_from_this_)) },
             confirmButton = {
                 TextButton(onClick = {
                     services?.forgetPairedHost(target.id)
                     forgetTarget = null
-                }) { Text("Unpair") }
+                }) { Text(stringResource(R.string.ops_unpair_2)) }
             },
-            dismissButton = { TextButton(onClick = { forgetTarget = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { forgetTarget = null }) { Text(stringResource(R.string.ops_cancel)) } },
         )
     }
 
@@ -203,8 +205,8 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
         var revokeError by remember(target.id) { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { revokePhoneTarget = null },
-            title = { Text("Revoke this phone on " + target.alias + "?") },
-            text = { Text("Sends one devices.revoke for this phone (" + target.deviceId + ") to the host. This phone will be disconnected and must pair again. " + (revokeError ?: "")) },
+            title = { Text(stringResource(R.string.ops_revoke_this_phone_on) + target.alias + "?") },
+            text = { Text(stringResource(R.string.ops_sends_one_devices_revoke_for_this_phone) + target.deviceId + ") to the host. This phone will be disconnected and must pair again. " + (revokeError ?: "")) },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
@@ -216,9 +218,9 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
                             revokeError = "Revoke failed: " + (result.second ?: "not-sent")
                         }
                     }
-                }) { Text("Revoke remotely") }
+                }) { Text(stringResource(R.string.ops_revoke_remotely)) }
             },
-            dismissButton = { TextButton(onClick = { revokePhoneTarget = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { revokePhoneTarget = null }) { Text(stringResource(R.string.ops_cancel)) } },
         )
     }
 }
@@ -259,12 +261,12 @@ private fun HostReadinessAndDevicesContent(host: PairedHost, onBack: () -> Unit,
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            ListGroup(title = "Host readiness") {
+            ListGroup(title = stringResource(R.string.ops_host_readiness)) {
                 ListRow(title = if (loading) "Checking…" else readinessText, subtitle = message, icon = WhaleIcons.Check)
                 readinessDetail.forEach { row -> RowDivider(16.dp); ListRow(title = row) }
             }
-            ListGroup(title = "Paired devices", footer = "Revocation is sent once and never retried blindly. Revoking this phone disconnects it from that host.") {
-                if (devices.isEmpty()) ListRow(title = "No devices listed (or devices.list unsupported)", enabled = false)
+            ListGroup(title = stringResource(R.string.ops_paired_devices), footer = "Revocation is sent once and never retried blindly. Revoking this phone disconnects it from that host.") {
+                if (devices.isEmpty()) ListRow(title = stringResource(R.string.ops_no_devices_listed_or_devices_list_unsupported), enabled = false)
                 devices.forEach { device ->
                     RowDivider(16.dp)
                     ListRow(
@@ -273,7 +275,7 @@ private fun HostReadinessAndDevicesContent(host: PairedHost, onBack: () -> Unit,
                         value = device.pushPlatform,
                     )
                     TextButton(onClick = { revokeTarget = device }, modifier = Modifier.padding(start = 16.dp)) {
-                        Text("Revoke", color = MaterialTheme.colorScheme.error)
+                        Text(stringResource(R.string.ops_revoke), color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -283,7 +285,7 @@ private fun HostReadinessAndDevicesContent(host: PairedHost, onBack: () -> Unit,
     revokeTarget?.let { device ->
         AlertDialog(
             onDismissRequest = { revokeTarget = null },
-            title = { Text("Revoke " + device.deviceId + "?") },
+            title = { Text(stringResource(R.string.ops_revoke_2) + device.deviceId + "?") },
             text = { Text(if (device.isCurrent) "This revokes THIS phone on " + host.alias + "; you will need to pair again." else "This device will no longer be able to connect to " + host.alias + ".") },
             confirmButton = {
                 TextButton(onClick = {
@@ -298,9 +300,9 @@ private fun HostReadinessAndDevicesContent(host: PairedHost, onBack: () -> Unit,
                             } else loadAll()
                         }
                     }
-                }) { Text("Revoke") }
+                }) { Text(stringResource(R.string.ops_revoke)) }
             },
-            dismissButton = { TextButton(onClick = { revokeTarget = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { revokeTarget = null }) { Text(stringResource(R.string.ops_cancel)) } },
         )
     }
 }
@@ -316,21 +318,21 @@ internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifie
     var newMutedId by remember { mutableStateOf("") }
 
     val currentPrefs = prefs?.value
-    OpsPageFrame(title = "Push & notification prefs", onBack = onBack, modifier = modifier) {
+    OpsPageFrame(title = stringResource(R.string.ops_push_notification_prefs), onBack = onBack, modifier = modifier) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             val fcmNotConfigured = !BuildConfig.FCM_CONFIGURED || mainPushState?.value is PushRegistrationState.FirebaseNotConfigured
             ListGroup(
-                title = "Delivery mode",
+                title = stringResource(R.string.ops_delivery_mode),
                 footer = if (fcmNotConfigured)
                     "FCM is not configured in this build (google-services.json absent). Background push cannot arrive; foreground live sockets and local notifications still work. Settings below are saved locally and synced via push.prefs to live hosts that support it."
                 else "Preferences are synced to each live host through push.prefs (push.prefs.v1). Offline hosts receive the last preferences accepted by their bridge."
             ) {
                 val mainState = mainPushState?.value
                 ListRow(
-                    title = "Remote push status",
+                    title = stringResource(R.string.ops_remote_push_status),
                     value = when {
                         fcmNotConfigured -> "FCM off"
                         mainState is PushRegistrationState.Registered -> "Registered"
@@ -341,24 +343,24 @@ internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifie
             }
 
             if (currentPrefs != null && services != null) {
-                ListGroup(title = "Notification tier") {
+                ListGroup(title = stringResource(R.string.ops_notification_tier)) {
                     ListRow(
-                        title = "All session notifications",
+                        title = stringResource(R.string.ops_all_session_notifications),
                         trailing = { if (currentPrefs.tier == PushPreferenceTier.ALL) Text("✓") },
                         onClick = { services?.setPushPreferences(currentPrefs.copy(tier = PushPreferenceTier.ALL)) },
                     )
                     RowDivider(16.dp)
                     ListRow(
-                        title = "Decisions only",
-                        subtitle = "Only approvals and questions bypass filtering",
+                        title = stringResource(R.string.ops_decisions_only),
+                        subtitle = stringResource(R.string.ops_only_approvals_and_questions_bypass_filtering),
                         trailing = { if (currentPrefs.tier == PushPreferenceTier.DECISIONS) Text("✓") },
                         onClick = { services?.setPushPreferences(currentPrefs.copy(tier = PushPreferenceTier.DECISIONS)) },
                     )
                 }
 
-                ListGroup(title = "Quiet hours (non-decision events)") {
+                ListGroup(title = stringResource(R.string.ops_quiet_hours_non_decision_events)) {
                     SwitchRow(
-                        title = "Enable quiet hours",
+                        title = stringResource(R.string.ops_enable_quiet_hours),
                         checked = currentPrefs.quietHours.enabled,
                         onCheckedChange = { enabled ->
                             services?.setPushPreferences(currentPrefs.copy(quietHours = currentPrefs.quietHours.copy(enabled = enabled)))
@@ -366,9 +368,9 @@ internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifie
                     )
                     RowDivider(16.dp)
                     ListRow(
-                        title = "Start",
+                        title = stringResource(R.string.ops_start),
                         value = formatMinute(currentPrefs.quietHours.startMinute),
-                        subtitle = "Tap for +30 min; overnight windows such as 22:00-07:00 are supported",
+                        subtitle = stringResource(R.string.ops_tap_for_30_min_overnight_windows_such_as_22_00_0),
                         onClick = {
                             val next = (currentPrefs.quietHours.startMinute + 30) % 1440
                             services?.setPushPreferences(currentPrefs.copy(quietHours = currentPrefs.quietHours.copy(startMinute = next)))
@@ -376,7 +378,7 @@ internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifie
                     )
                     RowDivider(16.dp)
                     ListRow(
-                        title = "End",
+                        title = stringResource(R.string.ops_end),
                         value = formatMinute(currentPrefs.quietHours.endMinute),
                         onClick = {
                             val next = (currentPrefs.quietHours.endMinute + 30) % 1440
@@ -385,7 +387,7 @@ internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifie
                     )
                 }
 
-                ListGroup(title = "Muted sessions (" + currentPrefs.mutedSessionIds.size + "/512)") {
+                ListGroup(title = stringResource(R.string.ops_muted_sessions) + currentPrefs.mutedSessionIds.size + "/512)") {
                     currentPrefs.mutedSessionIds.sorted().take(50).forEach { sid ->
                         RowDivider(16.dp)
                         ListRow(
@@ -393,7 +395,7 @@ internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifie
                             trailing = {
                                 TextButton(onClick = {
                                     services?.setPushPreferences(currentPrefs.copy(mutedSessionIds = currentPrefs.mutedSessionIds - sid))
-                                }) { Text("Remove") }
+                                }) { Text(stringResource(R.string.ops_remove)) }
                             },
                         )
                     }
@@ -403,20 +405,20 @@ internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifie
                             value = newMutedId,
                             onValueChange = { newMutedId = it.take(200) },
                             modifier = Modifier.weight(1f),
-                            label = { Text("Session id to mute") },
+                            label = { Text(stringResource(R.string.ops_session_id_to_mute)) },
                             singleLine = true,
                         )
                         TextButton(onClick = {
                             val cleaned = PushPreferencesWire.cleanMutedSessions(currentPrefs.mutedSessionIds + newMutedId)
                             if (cleaned.isNotEmpty()) services?.setPushPreferences(currentPrefs.copy(mutedSessionIds = cleaned.toSet()))
                             newMutedId = ""
-                        }) { Text("Add") }
+                        }) { Text(stringResource(R.string.ops_add)) }
                     }
                 }
             }
 
-            ListGroup(title = "Per-host push status") {
-                if (hosts.isEmpty()) ListRow(title = "No paired hosts", enabled = false)
+            ListGroup(title = stringResource(R.string.ops_per_host_push_status)) {
+                if (hosts.isEmpty()) ListRow(title = stringResource(R.string.ops_no_paired_hosts), enabled = false)
                 hosts.forEach { host ->
                     val status = pushStates?.value?.get(host.id)
                     RowDivider(16.dp)

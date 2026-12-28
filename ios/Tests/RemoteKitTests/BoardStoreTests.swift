@@ -42,7 +42,9 @@ private func boardBody(revision: Int, token: String, tasks: [JSONValue]) -> JSON
     for _ in 0..<20 { await Task.yield() }
     #expect((s1.applying, s1.errorMessage == nil, await f1.applyCalls) == (true, true, 1))
     await f1.release()
-    #expect((await w1.value, s1.revision, s1.errorMessage == nil, await f1.applied.first?.action.kind, await f1.applyCalls) == (true, 5, true, "move", 2))
+    #expect(await w1.value)
+    _ = await queuedArchive.value
+    #expect((s1.revision, s1.errorMessage == nil, await f1.applied.first?.action.kind, await f1.applyCalls) == (5, true, "move", 2))
     let queuedKinds = await f1.applied.map { $0.action.kind }
     #expect((await queuedArchive.value, queuedKinds, s1.applying) == (true, ["move", "archive"], false))
     let f2 = FakeBoardTransport(snapshots: [.body(F.snapshot(revision: 5, tasks: [F.task(id: "t1", status: "todo")]))], applies: [.failure(.init(code: ProtocolV1.Code.boardRefused, message: "archived task is read-only"))])

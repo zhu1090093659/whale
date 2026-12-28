@@ -11,7 +11,7 @@ import Testing
     #expect(ProtocolV1.clientCapabilities.contains(ProtocolV1.agentsCapability))
     #expect(ProtocolV1.clientCapabilities.dropLast(29).last == ProtocolV1.agentsCapability)
     let text = try Envelope.request(id: 1, method: ProtocolV1.Method.hello, payload: ProtocolV1.helloPayload)
-    #expect(text.contains(#"session.deep-history.v1","agents.v1","approvals.v1","frame.deflate.v1","session.snapshot.since.v1","session.fork.v1","commands.v1","questions.list.v1","workspace.v1","session.admin.v1","squads.v1","push.v1","usage.v1","usage.stats.v1","ui.v1","ui.list.v1","approvals.query.v1","push.prefs.v1","push.fcm.v1","host.ops.v1","jobs.output.v1","jobs.kill.v1","schedule.v1","queue.v1","queue.edit.v1","search.v1","session.file-references.v1","prompt.file.v1","files.read.v1","diagnostics.v1"]"#))
+    #expect(text.contains(#"session.deep-history.v1","agents.v1","approvals.v1","frame.deflate.v1","session.snapshot.since.v1","session.fork.v1","commands.v1","questions.list.v1","workspace.v1","session.admin.v1","squads.v1","push.v1","usage.v1","usage.stats.v1","ui.v1","ui.list.v1","approvals.query.v1","push.prefs.v1","push.fcm.v1","host.ops.v1","jobs.output.v1","jobs.kill.v1","schedule.v1","queue.v1","queue.edit.v1","search.v1","session.file-references.v1","prompt.file.v1","files.read.v1","diagnostics.v1","terminal.v1"]"#))
   }
   @Test("a hello reply that serves the channel is read as declaring agents.v1") func readsDeclaredCapability() {
     let reply: JSONValue = .object(["proto": .int(1), "minor": .int(7), "server": .string("dsh-remote-bridge"), "capabilities": .array([.string("session.snapshot.trim.v1"),.string("agents.v1"),.string("session.deep-history.v1")]), "auth": .string("paired")])
