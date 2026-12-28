@@ -1,6 +1,8 @@
 package dev.dsh.whale.ui.ops
 
 import androidx.compose.foundation.background
+import dev.dsh.whale.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,14 +55,14 @@ import kotlinx.serialization.json.buildJsonObject
 
 @Composable
 fun FileOpsSheet(store: FileOpsStore, fixedSessionId: String? = null, initialPath: String? = null, onDismiss: () -> Unit) {
-    OpsSheetFrame(title = "Workspace files", onClose = onDismiss) {
+    OpsSheetFrame(title = stringResource(R.string.ops_workspace_files), onClose = onDismiss) {
         FileOpsBody(store = store, fixedSessionId = fixedSessionId, initialPath = initialPath)
     }
 }
 
 @Composable
 fun FileOpsScreen(store: FileOpsStore, onBack: (() -> Unit)? = null, fixedSessionId: String? = null, initialPath: String? = null) {
-    OpsPageFrame(title = "Workspace files", onBack = onBack) {
+    OpsPageFrame(title = stringResource(R.string.ops_workspace_files), onBack = onBack) {
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
             FileOpsBody(store = store, fixedSessionId = fixedSessionId, initialPath = initialPath)
         }
@@ -102,15 +104,15 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
                 OpsUnavailableCard("Workspace files", code)
             } else {
                 Text("Enter the absolute workspace directory path on the host for session $fixedSessionId.", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
-                OutlinedTextField(value = pathInput, onValueChange = { pathInput = it }, label = { Text("Absolute path") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                SecondaryButton(onClick = { scope.launch { store.openScope(fixedSessionId, pathInput.trim()) } }, enabled = WorkspacePath.isAbsolute(pathInput)) { Text("Open directory") }
+                OutlinedTextField(value = pathInput, onValueChange = { pathInput = it }, label = { Text(stringResource(R.string.ops_absolute_path)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                SecondaryButton(onClick = { scope.launch { store.openScope(fixedSessionId, pathInput.trim()) } }, enabled = WorkspacePath.isAbsolute(pathInput)) { Text(stringResource(R.string.ops_open_directory)) }
             }
         }
         return
     }
     if (state.scopeId == null && fixedSessionId == null) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Choose a session to browse its read-only workspace files.", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+            Text(stringResource(R.string.ops_choose_a_session_to_browse_its_read_only_workspa), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
             if (transport != null) {
                 SessionScopePicker(
                     transport = transport, selectedSessionId = pendingCwdSession?.first,
@@ -126,11 +128,11 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
                 )
             }
             if (pendingCwdSession?.second == null && pendingCwdSession != null) {
-                Text("This session has no recorded cwd. Enter an absolute workspace directory on the host.", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                Text(stringResource(R.string.ops_this_session_has_no_recorded_cwd_enter_an_absolu), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
             }
             OutlinedTextField(
                 value = pathInput, onValueChange = { pathInput = it },
-                label = { Text("Absolute directory path") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.ops_absolute_directory_path)) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             )
             SecondaryButton(onClick = {
                 val scopeId = pendingCwdSession?.first ?: fixedSessionId
@@ -138,7 +140,7 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
                     scope.launch { store.openScope(scopeId, pathInput.trim()) }
                     showPathInput = false
                 }
-            }, enabled = WorkspacePath.isAbsolute(pathInput) && pendingCwdSession != null) { Text("Open directory") }
+            }, enabled = WorkspacePath.isAbsolute(pathInput) && pendingCwdSession != null) { Text(stringResource(R.string.ops_open_directory)) }
         }
         return
     }
@@ -147,7 +149,7 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
     if (preview != null) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                QuietButton(onClick = { store.closePreview() }) { Text("‹ Files") }
+                QuietButton(onClick = { store.closePreview() }) { Text(stringResource(R.string.ops_files)) }
                 Text(preview.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 MetaTag(if (preview.mode == FilePreviewMode.TEXT) "text" else "hex")
             }
@@ -164,8 +166,8 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
                     actionLabel = "Reload", onAction = { scope.launch { store.openPreview(preview.path, preview.name) } },
                 )
             }
-            if (preview.stalled) Text("Preview paging stopped: host skipped line offsets.", color = colors.warning, style = MaterialTheme.typography.bodySmall)
-            if (preview.phoneLimitReached) Text("Reached phone preview size cap; rest of file is not loaded.", color = colors.warning, style = MaterialTheme.typography.bodySmall)
+            if (preview.stalled) Text(stringResource(R.string.ops_preview_paging_stopped_host_skipped_line_offsets), color = colors.warning, style = MaterialTheme.typography.bodySmall)
+            if (preview.phoneLimitReached) Text(stringResource(R.string.ops_reached_phone_preview_size_cap_rest_of_file_is_n), color = colors.warning, style = MaterialTheme.typography.bodySmall)
             OpsErrorBanner(preview.errorMessage)
             val vertical = rememberScrollState()
             val horizontal = rememberScrollState()
@@ -205,33 +207,33 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedTextField(
                 value = query, onValueChange = { query = it },
-                placeholder = { Text("Search names under this folder") }, singleLine = true, modifier = Modifier.weight(1f),
+                placeholder = { Text(stringResource(R.string.ops_search_names_under_this_folder)) }, singleLine = true, modifier = Modifier.weight(1f),
             )
-            QuietButton(onClick = { scope.launch { store.search(query) } }, enabled = query.isNotBlank()) { Text("Search") }
-            if (state.searchActive) QuietButton(onClick = { store.clearSearch(); query = "" }) { Text("Clear") }
+            QuietButton(onClick = { scope.launch { store.search(query) } }, enabled = query.isNotBlank()) { Text(stringResource(R.string.ops_search)) }
+            if (state.searchActive) QuietButton(onClick = { store.clearSearch(); query = "" }) { Text(stringResource(R.string.ops_clear)) }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterPill(selected = state.includeHidden, onClick = { scope.launch { store.setSearchOptions(includeHidden = !state.includeHidden) } }, label = { Text("Hidden") })
-            FilterPill(selected = state.respectGitignore, onClick = { scope.launch { store.setSearchOptions(respectGitignore = !state.respectGitignore) } }, label = { Text("gitignore") })
-            SecondaryButton(onClick = { scope.launch { store.listDirectory() } }, compact = true) { Text("Refresh") }
-            SecondaryButton(onClick = { showPathInput = !showPathInput }, compact = true) { Text("Go to path") }
+            FilterPill(selected = state.includeHidden, onClick = { scope.launch { store.setSearchOptions(includeHidden = !state.includeHidden) } }, label = { Text(stringResource(R.string.ops_hidden)) })
+            FilterPill(selected = state.respectGitignore, onClick = { scope.launch { store.setSearchOptions(respectGitignore = !state.respectGitignore) } }, label = { Text(stringResource(R.string.ops_gitignore)) })
+            SecondaryButton(onClick = { scope.launch { store.listDirectory() } }, compact = true) { Text(stringResource(R.string.ops_refresh)) }
+            SecondaryButton(onClick = { showPathInput = !showPathInput }, compact = true) { Text(stringResource(R.string.ops_go_to_path)) }
         }
         if (showPathInput) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(value = pathInput, onValueChange = { pathInput = it }, placeholder = { Text("Absolute path") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = pathInput, onValueChange = { pathInput = it }, placeholder = { Text(stringResource(R.string.ops_absolute_path)) }, singleLine = true, modifier = Modifier.weight(1f))
                 QuietButton(onClick = {
                     val s = state.scopeId
                     if (s != null && WorkspacePath.isAbsolute(pathInput)) {
                         scope.launch { store.listDirectory(pathInput.trim()) }
                         showPathInput = false
                     }
-                }) { Text("Open") }
+                }) { Text(stringResource(R.string.ops_open)) }
             }
         }
 
         OpsErrorBanner(state.errorMessage, onDismiss = { store.clearError() })
         if (state.directoryTruncated && !state.searchActive) {
-            Text("Directory listing was capped by host limits; use search to find specific names.", style = MaterialTheme.typography.bodySmall, color = colors.warning)
+            Text(stringResource(R.string.ops_directory_listing_was_capped_by_host_limits_use_), style = MaterialTheme.typography.bodySmall, color = colors.warning)
         }
         if (state.searchTruncated || state.searchIncomplete) {
             Text(
@@ -247,7 +249,7 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
             OpsLoadingRow(if (state.searchLoading) "Searching files…" else "Listing directory…")
         } else if (state.searchActive) {
             if (state.searchMatches.isEmpty()) {
-                EmptyState(title = "No matches", detail = "No file or folder name matched “${state.searchQuery}” under this directory.")
+                EmptyState(title = stringResource(R.string.ops_no_matches), detail = "No file or folder name matched “${state.searchQuery}” under this directory.")
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(state.searchMatches, key = { it.path }) { match ->
@@ -262,7 +264,7 @@ private fun FileOpsBody(store: FileOpsStore, fixedSessionId: String?, initialPat
                 }
             }
         } else if (state.entries.isEmpty()) {
-            EmptyState(title = "Empty folder", detail = state.relativePath.ifEmpty { "This directory has no direct children, or only filtered entries." })
+            EmptyState(title = stringResource(R.string.ops_empty_folder), detail = state.relativePath.ifEmpty { "This directory has no direct children, or only filtered entries." })
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 items(state.entries, key = { it.name }) { entry ->

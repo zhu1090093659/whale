@@ -1,6 +1,8 @@
 package dev.dsh.whale.ui.ops
 
 import androidx.activity.compose.BackHandler
+import dev.dsh.whale.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,14 +66,14 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun ScheduleOpsSheet(store: ScheduleOpsStore, initialSessionId: String? = null, onDismiss: () -> Unit) {
-    OpsSheetFrame(title = "Scheduled tasks", onClose = onDismiss) {
+    OpsSheetFrame(title = stringResource(R.string.ops_scheduled_tasks), onClose = onDismiss) {
         ScheduleOpsContent(store = store, initialSessionId = initialSessionId)
     }
 }
 
 @Composable
 fun ScheduleOpsScreen(store: ScheduleOpsStore, onBack: (() -> Unit)? = null, initialSessionId: String? = null) {
-    OpsPageFrame(title = "Scheduled tasks", onBack = onBack) {
+    OpsPageFrame(title = stringResource(R.string.ops_scheduled_tasks), onBack = onBack) {
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
             ScheduleOpsContent(store = store, initialSessionId = initialSessionId)
         }
@@ -99,12 +101,12 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
     if (showHistory && state.historyTaskId != null) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                QuietButton(onClick = { showHistory = false; store.clearHistory() }) { Text("‹ Schedules") }
-                Text("Delivery history", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                QuietButton(onClick = { showHistory = false; store.clearHistory() }) { Text(stringResource(R.string.ops_schedules)) }
+                Text(stringResource(R.string.ops_delivery_history), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
             OpsErrorBanner(state.historyNotice, onDismiss = null)
             if (state.history.isEmpty() && !state.historyLoading) {
-                EmptyState(title = "No deliveries yet", detail = state.historyNotice ?: "Recorded deliveries for this schedule appear here.")
+                EmptyState(title = stringResource(R.string.ops_no_deliveries_yet), detail = state.historyNotice ?: "Recorded deliveries for this schedule appear here.")
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.history, key = { it.messageId }) { rec ->
@@ -139,11 +141,11 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
                 })
             }
             Spacer(Modifier.weight(1f))
-            PrimaryButton(onClick = { editingTask = null; showEditor = true }, enabled = !state.availability.isUnavailable, compact = true) { Text("+ New") }
+            PrimaryButton(onClick = { editingTask = null; showEditor = true }, enabled = !state.availability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_new)) }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SecondaryButton(onClick = { scope.launch { store.refresh(silent = false) } }, enabled = !state.loading && !state.availability.isUnavailable, compact = true) { Text("Refresh") }
-            SecondaryButton(onClick = { confirmDeleteInactive = true }, enabled = !state.mutationInFlight && !state.availability.isUnavailable, compact = true) { Text("Delete inactive") }
+            SecondaryButton(onClick = { scope.launch { store.refresh(silent = false) } }, enabled = !state.loading && !state.availability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_refresh)) }
+            SecondaryButton(onClick = { confirmDeleteInactive = true }, enabled = !state.mutationInFlight && !state.availability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_delete_inactive)) }
         }
 
         OpsErrorBanner(state.errorMessage, onDismiss = { store.clearFeedback() })
@@ -153,7 +155,7 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
         if (conflict != null) {
             SectionCard {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Schedule changed on another device", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.warning)
+                    Text(stringResource(R.string.ops_schedule_changed_on_another_device), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.warning)
                     val latest = conflict.latestTask
                     val conflictMsg = if (latest != null) {
                         "Host now has “${latest.title}” updated at ${latest.updatedAt ?: "—"}. Your ${if (conflict.isDelete) "delete" else "edit"} is not applied."
@@ -168,9 +170,9 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
                                 store.dismissConflict()
                                 store.refresh(silent = true)
                             }
-                        }, compact = true) { Text("Reload latest") }
-                        PrimaryButton(onClick = { scope.launch { store.reapplyConflict() } }, enabled = latest != null && !state.mutationInFlight, compact = true) { Text("Reapply mine") }
-                        QuietButton(onClick = { store.dismissConflict() }) { Text("Dismiss") }
+                        }, compact = true) { Text(stringResource(R.string.ops_reload_latest)) }
+                        PrimaryButton(onClick = { scope.launch { store.reapplyConflict() } }, enabled = latest != null && !state.mutationInFlight, compact = true) { Text(stringResource(R.string.ops_reapply_mine)) }
+                        QuietButton(onClick = { store.dismissConflict() }) { Text(stringResource(R.string.ops_dismiss)) }
                     }
                 }
             }
@@ -182,7 +184,7 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
         } else if (state.loading) {
             OpsLoadingRow("Loading schedules…")
         } else if (state.tasks.isEmpty()) {
-            EmptyState(title = "No scheduled tasks", detail = "Schedules on this host are listed here. Use “+ New” to create one.")
+            EmptyState(title = stringResource(R.string.ops_no_scheduled_tasks), detail = "Schedules on this host are listed here. Use “+ New” to create one.")
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(state.tasks, key = { it.id }) { task ->
@@ -205,18 +207,18 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
                                 Text(listOfNotNull(targetLine, task.updatedAt?.let { "updated $it" }).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = colors.textFaint, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                QuietButton(onClick = { scope.launch { store.runNow(task) } }, enabled = !state.mutationInFlight) { Text("Run") }
+                                QuietButton(onClick = { scope.launch { store.runNow(task) } }, enabled = !state.mutationInFlight) { Text(stringResource(R.string.ops_run)) }
                                 if (task.isActive || task.isPaused) {
                                     QuietButton(onClick = { scope.launch { store.setPaused(task.isPaused, task) } }, enabled = !state.mutationInFlight) { Text(if (task.isPaused) "Resume" else "Pause") }
                                 }
-                                QuietButton(onClick = { editingTask = task; showEditor = true }, enabled = !state.mutationInFlight) { Text("Edit") }
+                                QuietButton(onClick = { editingTask = task; showEditor = true }, enabled = !state.mutationInFlight) { Text(stringResource(R.string.ops_edit)) }
                                 QuietButton(onClick = {
                                     scope.launch {
                                         store.loadHistory(task.id, reset = true)
                                         showHistory = true
                                     }
-                                }) { Text("History") }
-                                QuietButton(onClick = { deleteTarget = task }, enabled = !state.mutationInFlight) { Text("Delete", color = colors.danger) }
+                                }) { Text(stringResource(R.string.ops_history)) }
+                                QuietButton(onClick = { deleteTarget = task }, enabled = !state.mutationInFlight) { Text(stringResource(R.string.ops_delete), color = colors.danger) }
                             }
                         }
                     }
@@ -259,29 +261,29 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Delete “${target.title}”?") },
-            text = { Text("Deletes this schedule on the host with compare-and-swap against its updatedAt timestamp. Past delivery history is unaffected.") },
+            text = { Text(stringResource(R.string.ops_deletes_this_schedule_on_the_host_with_compare_a)) },
             confirmButton = {
                 TextButton(onClick = {
                     deleteTarget = null
                     scope.launch { store.delete(target) }
-                }) { Text("Delete", color = colors.danger) }
+                }) { Text(stringResource(R.string.ops_delete), color = colors.danger) }
             },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text(stringResource(R.string.ops_cancel)) } },
         )
     }
 
     if (confirmDeleteInactive) {
         AlertDialog(
             onDismissRequest = { confirmDeleteInactive = false },
-            title = { Text("Delete all inactive schedules?") },
-            text = { Text("Calls schedule/deleteInactive once on the host to remove ended schedules.") },
+            title = { Text(stringResource(R.string.ops_delete_all_inactive_schedules)) },
+            text = { Text(stringResource(R.string.ops_calls_schedule_deleteinactive_once_on_the_host_t)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDeleteInactive = false
                     scope.launch { store.deleteInactive() }
-                }) { Text("Delete inactive", color = colors.danger) }
+                }) { Text(stringResource(R.string.ops_delete_inactive), color = colors.danger) }
             },
-            dismissButton = { TextButton(onClick = { confirmDeleteInactive = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmDeleteInactive = false }) { Text(stringResource(R.string.ops_cancel)) } },
         )
     }
 }
@@ -341,10 +343,10 @@ private fun ScheduleEditorDialog(
         title = { Text(if (existing == null) "New schedule" else "Edit schedule") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title (1–120)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text("Prompt") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(stringResource(R.string.ops_title_1_120)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text(stringResource(R.string.ops_prompt)) }, minLines = 3, modifier = Modifier.fillMaxWidth())
 
-                Text("Timing", style = MaterialTheme.typography.labelLarge, color = WhaleTheme.colors.textMuted)
+                Text(stringResource(R.string.ops_timing), style = MaterialTheme.typography.labelLarge, color = WhaleTheme.colors.textMuted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("after", "at", "every", "daily", "weekly", "cron", "rrule").forEach { kind ->
                         FilterPill(selected = timingKind == kind, onClick = { timingKind = kind }, label = { Text(kind) })
@@ -356,15 +358,15 @@ private fun ScheduleEditorDialog(
                         label = { Text(if (timingKind == "after") "Delay seconds (>0)" else "Interval seconds (>=60)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth(),
                     )
-                    "at" -> OutlinedTextField(value = atText, onValueChange = { atText = it }, label = { Text("RFC3339 instant (UTC)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    "at" -> OutlinedTextField(value = atText, onValueChange = { atText = it }, label = { Text(stringResource(R.string.ops_rfc3339_instant_utc)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     "daily" -> {
-                        OutlinedTextField(value = timeText, onValueChange = { timeText = it }, label = { Text("Time HH:mm") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text("Time zone (IANA)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = timeText, onValueChange = { timeText = it }, label = { Text(stringResource(R.string.ops_time_hh_mm)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text(stringResource(R.string.ops_time_zone_iana)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
                     "weekly" -> {
-                        OutlinedTextField(value = timeText, onValueChange = { timeText = it }, label = { Text("Time HH:mm") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text("Time zone (IANA)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        Text("Weekdays (1=Mon … 7=Sun)", style = MaterialTheme.typography.labelSmall)
+                        OutlinedTextField(value = timeText, onValueChange = { timeText = it }, label = { Text(stringResource(R.string.ops_time_hh_mm)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text(stringResource(R.string.ops_time_zone_iana)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Text(stringResource(R.string.ops_weekdays_1_mon_7_sun), style = MaterialTheme.typography.labelSmall)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (day in 1..7) {
                                 FilterPill(selected = day in weekdays, onClick = {
@@ -374,20 +376,20 @@ private fun ScheduleEditorDialog(
                         }
                     }
                     "cron" -> {
-                        OutlinedTextField(value = cronText, onValueChange = { cronText = it }, label = { Text("Cron (5 fields)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text("Time zone (IANA)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = cronText, onValueChange = { cronText = it }, label = { Text(stringResource(R.string.ops_cron_5_fields)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text(stringResource(R.string.ops_time_zone_iana)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
-                    else -> OutlinedTextField(value = rruleText, onValueChange = { rruleText = it }, label = { Text("RRULE") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    else -> OutlinedTextField(value = rruleText, onValueChange = { rruleText = it }, label = { Text(stringResource(R.string.ops_rrule)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
 
-                Text("Target", style = MaterialTheme.typography.labelLarge, color = WhaleTheme.colors.textMuted)
+                Text(stringResource(R.string.ops_target), style = MaterialTheme.typography.labelLarge, color = WhaleTheme.colors.textMuted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("session" to "Existing session", "new_once" to "New once (reused)", "new" to "New each run").forEach { (k, label) ->
                         FilterPill(selected = targetKind == k, onClick = { targetKind = k }, label = { Text(label) })
                     }
                 }
                 if (targetKind == "session") {
-                    OutlinedTextField(value = targetSessionId, onValueChange = { targetSessionId = it }, label = { Text("Target sessionId") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = targetSessionId, onValueChange = { targetSessionId = it }, label = { Text(stringResource(R.string.ops_target_sessionid)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
                 localError?.let { Text(it, color = WhaleTheme.colors.danger, style = MaterialTheme.typography.bodySmall) }
             }
@@ -410,8 +412,8 @@ private fun ScheduleEditorDialog(
                 }
                 localError = null
                 onSubmit(title, prompt, timing, target)
-            }) { Text("Save") }
+            }) { Text(stringResource(R.string.ops_save)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ops_cancel)) } },
     )
 }

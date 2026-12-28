@@ -1,6 +1,8 @@
 package dev.dsh.whale.ui.ops
 
 import androidx.compose.foundation.background
+import dev.dsh.whale.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +54,7 @@ import dev.dsh.whale.ui.components.IconAction
 import dev.dsh.whale.ui.components.NoticeBanner
 import dev.dsh.whale.ui.components.NoticeTone
 import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.components.WhaleSheet
 import dev.dsh.whale.ui.components.WhaleTopBar
@@ -116,7 +119,7 @@ internal fun OpsUnavailableCard(title: String, code: String, onRetry: (() -> Uni
         )
         if (onRetry != null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                PrimaryButton(onClick = onRetry, compact = true) { Text("Try again") }
+                PrimaryButton(onClick = onRetry, compact = true) { Text(stringResource(R.string.ops_try_again)) }
             }
         }
     }
@@ -149,7 +152,7 @@ internal fun OpsNoticeBanner(message: String?, onDismiss: (() -> Unit)? = null) 
 internal fun OpsLinkBanner(link: LinkState) {
     if (link is LinkState.Live && link.paired) return
     NoticeBanner(
-        text = "Not connected to a paired host right now. Retrying or reconnecting will refresh this page.",
+        text = stringResource(R.string.ops_not_connected_to_a_paired_host_right_now_retryin),
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         tone = NoticeTone.Neutral,
     )
@@ -180,28 +183,30 @@ fun SessionScopePicker(
             options = parseSessionScopeOptions(body)
             failed = null
         } catch (_: Throwable) {
-            failed = "Could not load session list."
+            failed = null
         } finally {
             loading = false
         }
     }
     val selected = options.firstOrNull { it.id == selectedSessionId }
-    Column(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Session scope (workspaceFileScopeId)", style = MaterialTheme.typography.labelMedium, color = WhaleTheme.colors.textMuted)
-        if (selected != null) {
-            Text("${selected.title} · ${selected.cwd ?: selected.id}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        } else {
-            Text("Choose a session to scope this view to its workspace.", style = MaterialTheme.typography.bodySmall, color = WhaleTheme.colors.textFaint)
-        }
-        when {
-            loading -> Text("Loading sessions…", style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.textFaint)
-            failed != null -> Text(failed.orEmpty(), style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.danger)
-            options.isEmpty() -> Text("No sessions listed on this host.", style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.textFaint)
-            else -> Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (opt in options.take(80)) {
-                    FilterPill(selected = opt.id == selectedSessionId, onClick = { onSelect(opt) }, label = {
-                        Text(opt.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
-                    })
+    SectionCard(modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.ops_session_scope_workspacefilescopeid), style = MaterialTheme.typography.labelMedium, color = WhaleTheme.colors.textMuted)
+            if (selected != null) {
+                Text("${selected.title} · ${selected.cwd ?: selected.id}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            } else {
+                Text(stringResource(R.string.ops_choose_a_session_to_scope_this_view_to_its_works), style = MaterialTheme.typography.bodySmall, color = WhaleTheme.colors.textFaint)
+            }
+            when {
+                loading -> Text(stringResource(R.string.ops_loading_sessions), style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.textFaint)
+                failed != null -> Text(stringResource(R.string.ops_could_not_load_session_list), style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.danger)
+                options.isEmpty() -> Text(stringResource(R.string.ops_no_sessions_listed_on_this_host), style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.textFaint)
+                else -> Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (opt in options.take(80)) {
+                        FilterPill(selected = opt.id == selectedSessionId, onClick = { onSelect(opt) }, label = {
+                            Text(opt.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+                        })
+                    }
                 }
             }
         }

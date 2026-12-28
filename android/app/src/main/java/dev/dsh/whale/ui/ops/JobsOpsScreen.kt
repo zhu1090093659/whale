@@ -1,6 +1,8 @@
 package dev.dsh.whale.ui.ops
 
 import androidx.activity.compose.BackHandler
+import dev.dsh.whale.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -57,14 +59,14 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun JobOpsSheet(store: JobOpsStore, fixedSessionId: String? = null, onDismiss: () -> Unit) {
-    OpsSheetFrame(title = "Jobs & output", onClose = onDismiss) {
+    OpsSheetFrame(title = stringResource(R.string.ops_jobs_output), onClose = onDismiss) {
         JobOpsBody(store = store, fixedSessionId = fixedSessionId)
     }
 }
 
 @Composable
 fun JobOpsScreen(store: JobOpsStore, onBack: (() -> Unit)? = null, fixedSessionId: String? = null) {
-    OpsPageFrame(title = "Jobs & output", onBack = onBack) {
+    OpsPageFrame(title = stringResource(R.string.ops_jobs_output), onBack = onBack) {
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
             JobOpsBody(store = store, fixedSessionId = fixedSessionId)
         }
@@ -95,13 +97,13 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
     if (selected != null) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                QuietButton(onClick = { store.closeOutput() }) { Text("‹ Jobs") }
+                QuietButton(onClick = { store.closeOutput() }) { Text(stringResource(R.string.ops_jobs)) }
                 Text(selected.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 StatusPill(selected.status.word, statusHue(selected.status.word), live = selected.isActive)
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 FilterPill(selected = state.following, enabled = !state.outputEof && !state.outputAvailability.isUnavailable, onClick = { store.setFollowing(!state.following) }, label = { Text(if (state.following) "Following" else "Follow") })
-                SecondaryButton(onClick = { scope.launch { store.reloadOutput() } }, enabled = !state.outputLoading && !state.outputAvailability.isUnavailable, compact = true) { Text("Reload") }
+                SecondaryButton(onClick = { scope.launch { store.reloadOutput() } }, enabled = !state.outputLoading && !state.outputAvailability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_reload)) }
                 SecondaryButton(onClick = { scope.launch { store.loadMoreOutput() } }, enabled = !state.outputEof && !state.outputLoadingMore && !state.outputLoading, compact = true) { Text(if (state.outputLoadingMore) "Reading…" else "Load more") }
                 PrimaryButton(
                     onClick = { confirmKill = true },
@@ -119,7 +121,7 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
                 style = MaterialTheme.typography.labelSmall, color = colors.textFaint,
             )
             if (state.outputLossy || state.outputGap) {
-                Text("Some output bytes were skipped or dropped by the host ring; shown text is marked lossy.", style = MaterialTheme.typography.bodySmall, color = colors.warning)
+                Text(stringResource(R.string.ops_some_output_bytes_were_skipped_or_dropped_by_the), style = MaterialTheme.typography.bodySmall, color = colors.warning)
             }
             OpsNoticeBanner(state.killNotice, onDismiss = { store.clearFeedback() })
             OpsErrorBanner(state.killError, onDismiss = { store.clearFeedback() })
@@ -166,12 +168,12 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterPill(selected = selectedTab == JobScope.SESSION, enabled = chosenSessionId != null, onClick = { selectedTab = JobScope.SESSION }, label = { Text("This session") })
-                FilterPill(selected = selectedTab == JobScope.UNOWNED, onClick = { selectedTab = JobScope.UNOWNED }, label = { Text("Unowned") })
+                FilterPill(selected = selectedTab == JobScope.SESSION, enabled = chosenSessionId != null, onClick = { selectedTab = JobScope.SESSION }, label = { Text(stringResource(R.string.ops_this_session)) })
+                FilterPill(selected = selectedTab == JobScope.UNOWNED, onClick = { selectedTab = JobScope.UNOWNED }, label = { Text(stringResource(R.string.ops_unowned)) })
                 Spacer(Modifier.weight(1f))
                 SecondaryButton(onClick = {
                     scope.launch { store.loadJobs(selectedTab, if (selectedTab == JobScope.SESSION) chosenSessionId else null) }
-                }, enabled = !state.rosterLoading && !state.rosterAvailability.isUnavailable, compact = true) { Text("Refresh") }
+                }, enabled = !state.rosterLoading && !state.rosterAvailability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_refresh)) }
             }
             OpsErrorBanner(state.rosterError, onDismiss = { store.clearFeedback() })
             if (state.rosterAvailability.isUnavailable) {
@@ -180,7 +182,7 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
             } else if (state.rosterLoading) {
                 OpsLoadingRow("Loading jobs…")
             } else if (state.jobs.isEmpty()) {
-                EmptyState(title = "No jobs in this scope", detail = "Background jobs owned by this session (or unowned jobs) appear here while they run and after they settle.")
+                EmptyState(title = stringResource(R.string.ops_no_jobs_in_this_scope), detail = "Background jobs owned by this session (or unowned jobs) appear here while they run and after they settle.")
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.jobs, key = { it.id }) { job ->
@@ -202,15 +204,15 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
     if (confirmKill) {
         AlertDialog(
             onDismissRequest = { confirmKill = false },
-            title = { Text("Stop this job on the host?") },
-            text = { Text("Sends one stop request (job/kill) to the host. It is never retried automatically if the connection drops; check the job status afterwards.") },
+            title = { Text(stringResource(R.string.ops_stop_this_job_on_the_host)) },
+            text = { Text(stringResource(R.string.ops_sends_one_stop_request_job_kill_to_the_host_it_i)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmKill = false
                     scope.launch { store.kill() }
-                }) { Text("Stop job", color = colors.danger) }
+                }) { Text(stringResource(R.string.ops_stop_job), color = colors.danger) }
             },
-            dismissButton = { TextButton(onClick = { confirmKill = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmKill = false }) { Text(stringResource(R.string.ops_cancel)) } },
         )
     }
 }

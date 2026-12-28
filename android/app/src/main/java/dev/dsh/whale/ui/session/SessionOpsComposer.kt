@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -52,10 +53,14 @@ import dev.dsh.whale.session.model.SubagentClosingPreview
 import dev.dsh.whale.session.model.WireSize
 import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.ui.components.ButtonLabel
+import dev.dsh.whale.ui.components.IconAction
 import dev.dsh.whale.ui.components.MarkdownText
+import dev.dsh.whale.ui.components.MetaTag
 import dev.dsh.whale.ui.components.PrimaryButton
 import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.RowDivider
 import dev.dsh.whale.ui.components.SecondaryButton
+import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.StatusPill
 import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.components.WhaleSheet
@@ -113,13 +118,13 @@ internal fun ApprovalWithContextCard(
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (prompt.callId != null) {
-                    Text("call " + prompt.callId.takeLast(12), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.ops_call) + prompt.callId.takeLast(12), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (prompt.createdAt != null) {
                     RowMetaText(formatClock(prompt.createdAt.toDouble()) ?: "")
                 }
                 Spacer(Modifier.weight(1f))
-                Text("id " + prompt.id.takeLast(6), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.ops_id) + prompt.id.takeLast(6), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             localFailure?.let { SessionBanner(text = it, isError = true, onDismiss = { localFailure = null }) }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -159,7 +164,7 @@ internal fun FileMentionPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Files" + (if (query.isNotEmpty()) " · @" + query else " · @"),
+                    text = stringResource(R.string.ops_files_2) + (if (query.isNotEmpty()) " · @" + query else " · @"),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -178,7 +183,7 @@ internal fun FileMentionPanel(
                     QuietButton(onClick = onRetry) { Text(stringResource(R.string.session_retry)) }
                 }
                 !loading && items.isEmpty() -> Text(
-                    "No matching workspace files",
+                    stringResource(R.string.ops_no_matching_workspace_files),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(12.dp),
@@ -205,9 +210,9 @@ internal fun FileMentionPanel(
                                 }
                             }
                             if (item.isDirectory) {
-                                QuietButton(onClick = { onPick(item) }) { Text("Insert") }
+                                QuietButton(onClick = { onPick(item) }) { Text(stringResource(R.string.ops_insert)) }
                                 IconButton(onClick = { onDrill(item) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(WhaleIcons.Forward, contentDescription = "Open folder", modifier = Modifier.size(16.dp))
+                                    Icon(WhaleIcons.Forward, contentDescription = stringResource(R.string.ops_open_folder), modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -231,45 +236,56 @@ internal fun SessionQueueStrip(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<QueueItem?>(null) }
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = WhaleTheme.colors.raised,
-        modifier = Modifier.fillMaxWidth().testTag("session-queue-strip"),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    SectionCard(modifier = Modifier.fillMaxWidth().testTag("session-queue-strip")) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
-                    modifier = Modifier.weight(1f).clickable { expanded = !expanded }.padding(vertical = 6.dp),
+                    modifier = Modifier.weight(1f).clickable { expanded = !expanded }.padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(WhaleIcons.Queued, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Host queue" + if (items.isNotEmpty()) " (" + items.size + ")" else "", style = MaterialTheme.typography.labelMedium)
-                    if (loading) CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                    Icon(WhaleIcons.Queued, contentDescription = null, modifier = Modifier.size(18.dp), tint = WhaleTheme.colors.textMuted)
+                    Text(stringResource(R.string.ops_host_queue), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    if (items.isNotEmpty()) MetaTag(items.size.toString())
+                    if (loading) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                     FoldChevron(open = expanded, contentDescription = null)
                 }
                 if (queueEditable) {
-                    QuietButton(onClick = onResume) { Text("Resume") }
+                    QuietButton(onClick = onResume) { Text(stringResource(R.string.ops_resume)) }
                 }
-                IconButton(onClick = onRefresh, modifier = Modifier.size(30.dp)) {
-                    Icon(WhaleIcons.Refresh, contentDescription = stringResource(R.string.session_retry), modifier = Modifier.size(14.dp))
-                }
+                IconAction(
+                    icon = WhaleIcons.Refresh,
+                    contentDescription = stringResource(R.string.session_retry),
+                    onClick = onRefresh,
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                    tint = WhaleTheme.colors.textMuted,
+                )
             }
-            error?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2) }
+            error?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
+            }
             if (expanded) {
-                HorizontalDivider(thickness = 0.5.dp, color = WhaleTheme.colors.pressed)
-                items.take(20).forEach { item ->
+                Spacer(Modifier.height(6.dp))
+                RowDivider(startIndent = 0.dp)
+                items.take(20).forEachIndexed { index, item ->
+                    if (index > 0) RowDivider(startIndent = 0.dp)
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(item.text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         if (queueEditable) {
-                            QuietButton(onClick = { editing = item }) { Text("Edit") }
-                            IconButton(onClick = { onRemove(item.itemId) }, modifier = Modifier.size(30.dp)) {
-                                Icon(WhaleIcons.Delete, contentDescription = "Remove from queue", modifier = Modifier.size(15.dp))
-                            }
+                            QuietButton(onClick = { editing = item }) { Text(stringResource(R.string.ops_edit)) }
+                            IconAction(
+                                icon = WhaleIcons.Delete,
+                                contentDescription = stringResource(R.string.ops_remove_from_queue),
+                                onClick = { onRemove(item.itemId) },
+                                size = 30.dp,
+                                iconSize = 16.dp,
+                                tint = WhaleTheme.colors.textMuted,
+                            )
                         }
                     }
                 }
@@ -280,12 +296,12 @@ internal fun SessionQueueStrip(
         var text by remember(item.itemId) { mutableStateOf(item.text) }
         AlertDialog(
             onDismissRequest = { editing = null },
-            title = { Text("Edit queued message") },
+            title = { Text(stringResource(R.string.ops_edit_queued_message)) },
             text = { WhaleTextField(value = text, onValueChange = { text = it }, singleLine = false, minLines = 2, modifier = Modifier.fillMaxWidth()) },
             confirmButton = {
-                QuietButton(onClick = { onEdit(item.itemId, text); editing = null }, enabled = text.trim().isNotEmpty()) { Text("Save") }
+                QuietButton(onClick = { onEdit(item.itemId, text); editing = null }, enabled = text.trim().isNotEmpty()) { Text(stringResource(R.string.ops_save)) }
             },
-            dismissButton = { QuietButton(onClick = { editing = null }) { Text("Cancel") } },
+            dismissButton = { QuietButton(onClick = { editing = null }) { Text(stringResource(R.string.ops_cancel)) } },
         )
     }
 }
@@ -303,7 +319,7 @@ internal fun StagedFilesStrip(pendingFiles: List<StagedFileAttachment>, uploadin
                 Row(modifier = Modifier.padding(start = 10.dp, top = 4.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Column(modifier = Modifier.width(132.dp)) {
                         Text(file.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(file.bytes?.let { WireSize.text(it) } ?: "Ready to send", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(file.bytes?.let { WireSize.text(it) } ?: stringResource(R.string.ops_ready_to_send), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = { onRemove(file.receiptId) }, modifier = Modifier.size(28.dp)) {
                         Icon(WhaleIcons.Close, contentDescription = stringResource(R.string.session_remove_attachment), modifier = Modifier.size(16.dp))
@@ -313,7 +329,7 @@ internal fun StagedFilesStrip(pendingFiles: List<StagedFileAttachment>, uploadin
         }
         if (uploading) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-            Text("Uploading…", style = MaterialTheme.typography.labelSmall)
+            Text(stringResource(R.string.ops_uploading), style = MaterialTheme.typography.labelSmall)
         }
     }
 }
@@ -388,7 +404,7 @@ internal fun SubagentStoppedCard(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text("Tap to expand", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.ops_tap_to_expand), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -410,22 +426,22 @@ internal fun GlobalSearchSheet(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Search all sessions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.ops_search_all_sessions), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             if (!state.searchSupported) {
-                Text("This host does not advertise search.v1.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.ops_this_host_does_not_advertise_search_v1), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     WhaleTextField(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        placeholder = { Text("Message text or title") },
+                        placeholder = { Text(stringResource(R.string.ops_message_text_or_title)) },
                         modifier = Modifier.weight(1f).testTag("global-search-input"),
                     )
                     PrimaryButton(
                         onClick = { scope.launch { sessionStore.searchGlobal(query) } },
                         enabled = query.trim().isNotEmpty() && !search.loading,
-                    ) { Text("Search") }
+                    ) { Text(stringResource(R.string.ops_search)) }
                 }
                 search.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 if (search.loading) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -433,7 +449,7 @@ internal fun GlobalSearchSheet(
                     Text(stringResource(R.string.session_sending), style = MaterialTheme.typography.labelSmall)
                 }
                 if (search.searched && !search.loading && search.items.isEmpty() && search.error == null) {
-                    Text("No sessions matched", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.ops_no_sessions_matched), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                     items(items = search.items, key = { it.sessionId }) { match ->

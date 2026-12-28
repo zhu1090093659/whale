@@ -242,7 +242,11 @@ public struct TerminalScreenBuffer: Sendable, Equatable {
   }
 
   public mutating func feed(_ chunk: String) {
-    for ch in chunk { consume(ch) }
+    for ch in chunk {
+      // Swift reads CR LF as one grapheme cluster, so it never reaches the single-character cases.
+      if ch == "\r\n" { col = 0; wrapPending = false; linefeed(); continue }
+      consume(ch)
+    }
   }
 
   private mutating func consume(_ ch: Character) {

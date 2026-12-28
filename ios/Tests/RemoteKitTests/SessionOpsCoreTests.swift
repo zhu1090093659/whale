@@ -285,8 +285,8 @@ private final class AnswerCounter: PendingCardAnswerTransport, @unchecked Sendab
     #expect(!deniedResume)
 
     store.armLinkForAutomation(.live(paired: true), capabilities: [ProtocolV1.queueCapability, ProtocolV1.queueEditCapability])
-    #expect(await store.updateQueueItem(itemID: "q1", action: .edit(text: "changed")))
-    #expect(await store.updateQueueItem(itemID: "q1", action: .remove))
+    #expect(await store.updateQueueItem(sessionID: "s1", itemID: "q1", action: .edit(text: "changed")))
+    #expect(await store.updateQueueItem(sessionID: "s1", itemID: "q1", action: .remove))
     #expect(await store.resumeSessionQueue(sessionID: "s1"))
     let updatePayloads = ops.payloads(ProtocolV1.Method.sessionQueueUpdate)
     #expect(updatePayloads[0]["action"]?.stringValue == "edit")

@@ -969,7 +969,9 @@ public final class SessionStore {
     }
     pruneExpiredApprovals()
     let held = pendingApprovals.first { $0.prompt.id == prompt.id }
-    let arrivedAt = now()
+    // A replay updates the card in place and keeps its original arrival, so the approval
+    // window still runs from the first announcement instead of restarting on every echo.
+    let arrivedAt = held?.arrivedAt ?? now()
     foldApproval(prompt, arrivedAt: arrivedAt)
     writeApprovalCard(prompt, arrivedAt: arrivedAt)
     if held != nil {
