@@ -287,7 +287,7 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
 }
 
 @Composable
-private fun Modifier.horizontalScrollRow(): Modifier = Modifier.horizontalScroll(rememberScrollState())
+private fun Modifier.horizontalScrollRow(): Modifier = horizontalScroll(rememberScrollState())
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
