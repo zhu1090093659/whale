@@ -35,7 +35,7 @@ public enum HostDeepLink {
     let fromURL: String? = {
       guard let raw = clean(userInfo["url"] as? String), let url = URL(string: raw),
             url.scheme?.lowercased() == DeepLink.scheme, url.host?.lowercased() == "session" else { return nil }
-      return url.pathComponents.last.map(String.init)
+      return url.pathComponents.last
     }()
     guard let session = direct ?? fromURL else { return nil }
     let primary = clean(userInfo["aid"] as? String)

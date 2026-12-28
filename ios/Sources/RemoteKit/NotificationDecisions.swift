@@ -221,7 +221,7 @@ public enum NotificationActionResolver {
       return openTarget(userInfo: userInfo, hostID: hostID, hostTag: hostTag)
     }
     // Stale or unregistered question categories can only navigate to the session, never send an answer.
-    if isQuestionCategory(categoryIdentifier) {
+    if NotificationCategories.isQuestionCategory(categoryIdentifier) {
       return openTarget(userInfo: userInfo, hostID: hostID, hostTag: hostTag)
     }
     return .ignore(reason: "unrecognized notification action")

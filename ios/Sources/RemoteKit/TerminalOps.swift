@@ -584,7 +584,7 @@ public final class TerminalStore {
     resizeTask?.cancel()
     if let old = attachedID, old != id {
       attachedID = nil
-      _ = try? await transport.opsRequest(ProtocolV1.Method.terminalDetach, payload: TerminalRequest.detach(old))
+      _ = try? await transport.opsRequest(ProtocolV1.Method.terminalDetach, payload: TerminalRequest.detach(id: old))
     }
     generation &+= 1
     let gen = generation
@@ -604,7 +604,7 @@ public final class TerminalStore {
     do {
       _ = try await transport.opsRequest(ProtocolV1.Method.terminalAttach, payload: TerminalRequest.attach(id: id, sessionID: sessionID))
       guard gen == generation else {
-        _ = try? await transport.opsRequest(ProtocolV1.Method.terminalDetach, payload: TerminalRequest.detach(id))
+        _ = try? await transport.opsRequest(ProtocolV1.Method.terminalDetach, payload: TerminalRequest.detach(id: id))
         return
       }
       attachingID = nil
@@ -636,7 +636,7 @@ public final class TerminalStore {
     inputDraft = ""
     connectionState = .detached
     if let targetID {
-      _ = try? await transport.opsRequest(ProtocolV1.Method.terminalDetach, payload: TerminalRequest.detach(targetID))
+      _ = try? await transport.opsRequest(ProtocolV1.Method.terminalDetach, payload: TerminalRequest.detach(id: targetID))
     }
   }
 

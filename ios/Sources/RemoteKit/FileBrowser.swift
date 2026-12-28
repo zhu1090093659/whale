@@ -183,7 +183,7 @@ public struct WorkspaceSearchPage: Sendable, Equatable {
 
 public enum WorkspaceFilesRequest {
   public static func location(scope: String, path: String, hostId: String? = nil) -> [String: JSONValue] {
-    var body: [String: JSONValue] = ["workspaceFileScopeId": .string(scope), "path": path]
+    var body: [String: JSONValue] = ["workspaceFileScopeId": .string(scope), "path": .string(path)]
     if let hostId, !hostId.isEmpty { body["hostId"] = .string(hostId) }
     return body
   }

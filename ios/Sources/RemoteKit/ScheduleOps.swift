@@ -348,13 +348,13 @@ public enum ScheduleEditOutcome: Sendable, Equatable {
 
   public static func parse(_ json: JSONValue, expectID: String? = nil) -> ScheduleEditOutcome {
     if json.nonEmpty("code") == ScheduleOpsMethod.codeConflict {
-      return .conflict(json.nonEmpty("id") ?? expectID ?? "")
+      return .conflict(id: json.nonEmpty("id") ?? expectID ?? "")
     }
     if json.nonEmpty("code") == ScheduleOpsMethod.codeExecutionPending {
-      return .executionPending(json.nonEmpty("id") ?? expectID ?? "")
+      return .executionPending(id: json.nonEmpty("id") ?? expectID ?? "")
     }
     if json.nonEmpty("code") == ScheduleOpsMethod.codeNotFound || json.nonEmpty("code") == ScheduleOpsMethod.codeCursorNotFound {
-      return .notFound(json.nonEmpty("id") ?? expectID ?? "")
+      return .notFound(id: json.nonEmpty("id") ?? expectID ?? "")
     }
     if json.bool("deleted") != nil {
       return .deleted(id: json.nonEmpty("id") ?? expectID ?? "", removed: json.bool("deleted") == true)
