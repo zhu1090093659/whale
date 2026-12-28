@@ -5,6 +5,7 @@ struct HostSwitcherSheet: View {
   let pick: (PairedHost) -> Void
   var pairAnother: (() -> Void)?
   @Environment(AppModel.self) private var model
+  @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var withoutToken: Set<String> = []
   @State private var editing = false
@@ -14,6 +15,8 @@ struct HostSwitcherSheet: View {
   var body: some View {
     DSSheetScaffold(title: "Devices") {
       List {
+        crossDeviceSection
+        readinessSection
         Section {
           ForEach(model.hosts) { host in
             if editing {
@@ -40,12 +43,73 @@ struct HostSwitcherSheet: View {
       isPresented: deletionAsked,
       presenting: pendingDeletion
     ) { host in
-      Button("Delete", role: .destructive) { forget(host) }
+      Button("Forget locally", role: .destructive) { forget(host) }
       Button("Cancel", role: .cancel) { pendingDeletion = nil }
     } message: { _ in
-      Text("Its credential is removed from this phone, and its record is removed from your account.")
+      Text("Forgets this pairing on this phone and removes its account backup. It does not revoke access on the Mac itself; remote revocation is in Settings › Paired devices.")
     }
   }
+  private var crossDeviceSection: some View {
+    let overview = model.hostOverview
+    return Section {
+      if overview.hostCount > 0 {
+        Text("\(overview.liveHostCount)/\(overview.hostCount) online · \(overview.runningCount) running · \(overview.waitingCount) waiting · \(overview.failureCount) failed")
+          .font(DS.Typography.l2).foregroundStyle(DSColor.secondaryLabel)
+          .accessibilityIdentifier("host-overview-counts")
+      }
+      Button {
+        Task { await model.refreshAllHosts() }
+      } label: { DSListRow(icon: .refresh, title: String(localized: "Refresh all devices")) }
+      .buttonStyle(.plain).dsListRows().accessibilityIdentifier("host-switcher-refresh-all")
+      ForEach(overview.todos.prefix(20), id: \.id) { item in
+        Button { open(item) } label: {
+          HStack(spacing: DS.Space.m) {
+            DSStatusDot(
+              role: item.kind == .approval || item.kind == .question ? .warning : .danger,
+              label: item.kind.rawValue, showsLabel: false)
+            DSListRow(icon: nil, title: item.title, subtitle: "\(item.hostAlias) · \(item.detail)")
+          }
+          .frame(minHeight: DS.Metric.tapTarget).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).dsListRows()
+        .accessibilityIdentifier("host-todo-\(item.id)")
+      }
+      ForEach(overview.runningRows.prefix(8), id: \.id) { row in
+        let alias = model.hosts.first { $0.id == row.hostID }?.alias ?? row.hostID
+        Button {
+          open(hostID: row.hostID, sessionID: row.sessionID)
+        } label: {
+          DSListRow(icon: .flash, title: row.title.isEmpty ? row.sessionID : row.title, subtitle: "\(alias) · running")
+        }
+        .buttonStyle(.plain).dsListRows()
+      }
+    } header: { Text("Across devices") }
+  }
+
+  private var readinessSection: some View {
+    Section {
+      Button {
+        Task { _ = await model.preflightLongRunReadiness() }
+      } label: { DSListRow(icon: .shieldCheck, title: String(localized: "Check readiness before a long run")) }
+      .buttonStyle(.plain).dsListRows().accessibilityIdentifier("host-readiness-preflight")
+      if let report = model.longRunReadinessReport {
+        Text(report.summary).font(DS.Typography.l2)
+          .foregroundStyle(report.canProceed ? DSColor.ok : DSColor.danger)
+          .dsMultiline().accessibilityIdentifier("host-readiness-report")
+      }
+    }
+  }
+
+  private func open(_ item: HostTodoItem) {
+    dismiss()
+    Task { @MainActor in await model.openHostTodo(item) }
+  }
+  private func open(hostID: String, sessionID: String) {
+    dismiss()
+    guard let url = HostDeepLink.sessionURL(sessionID: sessionID, hostID: hostID) else { return }
+    Task { @MainActor in model.open(url: url) }
+  }
+
   private func row(_ host: PairedHost) -> some View {
     let state = state(of: host)
     let isCurrent = host.id == model.activeHost?.id
@@ -53,7 +117,7 @@ struct HostSwitcherSheet: View {
       pick(host)
     } label: {
       HStack(spacing: DS.Space.m) {
-        DSStatusDot(role: state.role, label: state.word, showsLabel: false, isConnecting: state == .dialling)
+        DSStatusDot(role: model.hostSummary(for: host.id).isLive ? DSStatusRole.ok : state.role, label: state.word, showsLabel: false, isConnecting: state == .dialling)
         DSListRow(icon: nil, title: host.alias, subtitle: subtitle(host, state: state)) {
           if isCurrent { DSGlyph(.check, size: DS.Metric.iconGlyph).foregroundStyle(DSColor.ok).accessibilityHidden(true) }
         }
@@ -150,8 +214,10 @@ struct HostSwitcherSheet: View {
   }
   private func subtitle(_ host: PairedHost, state: DeviceState) -> String {
     let used = DSRelativeTime.string(host.lastUsedAt)
-    guard let sentence = state.sentence else { return used }
-    return String(format: NSLocalizedString("%@ · %@", comment: ""), used, sentence)
+    let base = state.sentence.map { String(format: NSLocalizedString("%@ · %@", comment: ""), used, $0) } ?? used
+    let summary = model.hostSummary(for: host.id)
+    guard summary.isLive || summary.lastUpdatedAt != nil else { return base }
+    return base + " · " + summary.statusLine
   }
   private func spoken(_ host: PairedHost) -> String {
     String(format: NSLocalizedString("%1$@, used %2$@", comment: ""), host.alias, DSRelativeTime.string(host.lastUsedAt))

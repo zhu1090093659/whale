@@ -62,6 +62,7 @@ internal class TranscriptController(
     private val isLinkLive: () -> Boolean,
     private val onReconciled: suspend () -> Unit,
     private val onTurnEnded: (sessionId: String) -> Unit,
+    private val onOutboxEntryClaimed: (String) -> Unit = {},
 ) {
     private val lock = Any()
 
@@ -69,6 +70,8 @@ internal class TranscriptController(
 
     private val turnCursor = TurnCursor()
     private val userMessages = UserMessageLedger()
+    private val unconfirmedRequestIds = LinkedHashSet<String>()
+    private val claimedOutboxIds = ArrayList<String>()
     private var streamBuffer = ArrayList<dev.dsh.whale.session.model.StreamIncrement>()
     private var streamJob: Job? = null
 
@@ -146,6 +149,8 @@ internal class TranscriptController(
             pager = HistoryPager.initial(null, false, HistoryMethod.DEEP)
             historySessionId = sessionId
             heldBaseline = null
+            unconfirmedRequestIds.clear()
+            claimedOutboxIds.clear()
             paintedPrefix = emptyList()
             lastCachedRowCount = -1
             lastCachedSeq = -1L
@@ -291,7 +296,7 @@ internal class TranscriptController(
         val sessionId = payload.string("sessionId")
         val state = readState()
         if (sessionId == null || sessionId != state.selectedSessionId) {
-            log.write("EVENT", "delta for " + (sessionId ?: "no session") + " ignored; not the open session")
+            // High-volume foreign session deltas are routine when subscribed to lineage siblings; never log-flood them.
             return
         }
         val kind = payload.string("kind") ?: ""
@@ -300,6 +305,7 @@ internal class TranscriptController(
         var turnEndedSession: String? = null
         synchronized(lock) {
             val current = readState()
+            if (sessionId != current.selectedSessionId) return
             var rows = current.transcript
             when (delta) {
                 is SessionDelta.Text -> {
@@ -364,6 +370,12 @@ internal class TranscriptController(
                 is SessionDelta.Unhandled -> log.write("EVENT", "ignored session.delta kind=" + delta.kind + " at seq=" + seq)
             }
         }
+        val claimed = synchronized(lock) {
+            val copy = claimedOutboxIds.toList()
+            claimedOutboxIds.clear()
+            copy
+        }
+        claimed.forEach(onOutboxEntryClaimed)
         turnEndedSession?.let { onTurnEnded(it) }
     }
 
@@ -388,18 +400,51 @@ internal class TranscriptController(
             if (threads != current.threads) updateState { s -> s.copy(threads = threads) }
             return
         }
+        // Prefer exact requestId == optimisticId claiming over text heuristics: identical repeated
+        // prompts and accepted-before-echo reconnects must not attach the echo to the wrong bubble.
+        if (!message.optimisticId.isNullOrEmpty()) {
+            val tIdx = current.transcript.indexOfFirst { it.kind == TranscriptItem.Kind.USER && it.requestId == message.optimisticId }
+            val qIdx = current.queuedBehindTurn.indexOfFirst { it.kind == TranscriptItem.Kind.USER && it.requestId == message.optimisticId }
+            if (tIdx >= 0 || qIdx >= 0) {
+                userMessages.recordMessageId(message.messageId)
+                val baseRow = if (tIdx >= 0) current.transcript[tIdx] else current.queuedBehindTurn[qIdx]
+                userMessages.cancelEcho(baseRow.text)
+                unconfirmedRequestIds.remove(baseRow.requestId)
+                baseRow.outboxEntryId?.let { if (it !in claimedOutboxIds) claimedOutboxIds.add(it) }
+                val landed = baseRow.copy(
+                    attachments = message.attachments.ifEmpty { baseRow.attachments },
+                    fileAttachments = message.files.ifEmpty { baseRow.fileAttachments },
+                    delivery = null,
+                    deliveryFailure = null,
+                    isError = false,
+                    outboxEntryId = null,
+                    messageId = message.messageId ?: baseRow.messageId,
+                    turn = if (baseRow.turn != null) baseRow.turn else turnCursor.liveUserMessage(),
+                    sourceKind = message.actor?.sourceKind ?: baseRow.sourceKind ?: "user",
+                )
+                val rows = current.transcript.toMutableList()
+                if (tIdx >= 0) rows[tIdx] = landed else rows.add(landed)
+                val q = if (qIdx >= 0) current.queuedBehindTurn.filterIndexed { i, _ -> i != qIdx } else current.queuedBehindTurn
+                updateState { s -> s.copy(transcript = TranscriptStream.settleStreamingRows(rows), queuedBehindTurn = q, threads = threads) }
+                return
+            }
+        }
         val verdict = userMessages.decide(message.messageId, message.text)
         if (verdict != UserMessageLedger.Verdict.DUPLICATE) {
             val qIdx = current.queuedBehindTurn.indexOfLast { it.kind == TranscriptItem.Kind.USER && it.text == message.text }
             if (qIdx >= 0) {
                 val q = current.queuedBehindTurn.toMutableList()
                 val waiting = q.removeAt(qIdx)
+                waiting.outboxEntryId?.let { if (it !in claimedOutboxIds) claimedOutboxIds.add(it) }
+                unconfirmedRequestIds.remove(waiting.requestId)
                 val landed = waiting.copy(
                     attachments = message.attachments.ifEmpty { waiting.attachments },
+                    fileAttachments = message.files.ifEmpty { waiting.fileAttachments },
                     delivery = null,
                     deliveryFailure = null,
                     isError = false,
                     outboxEntryId = null,
+                    messageId = message.messageId ?: waiting.messageId,
                     turn = turnCursor.liveUserMessage(),
                     sourceKind = message.actor?.sourceKind ?: waiting.sourceKind ?: "user",
                 )
@@ -410,9 +455,13 @@ internal class TranscriptController(
             val idx = current.transcript.indexOfFirst { isQueuedRow(it, message.text) }
             if (idx >= 0) {
                 val rows = current.transcript.toMutableList()
+                unconfirmedRequestIds.remove(rows[idx].requestId)
+                rows[idx].outboxEntryId?.let { if (it !in claimedOutboxIds) claimedOutboxIds.add(it) }
                 rows[idx] = rows[idx].copy(
                     attachments = message.attachments.ifEmpty { null },
-                    delivery = null, deliveryFailure = null, isError = false,
+                    fileAttachments = message.files.ifEmpty { rows[idx].fileAttachments },
+                    messageId = message.messageId ?: rows[idx].messageId,
+                    delivery = null, deliveryFailure = null, isError = false, outboxEntryId = null,
                 )
                 updateState { s -> s.copy(transcript = rows, threads = threads) }
                 return
@@ -426,7 +475,12 @@ internal class TranscriptController(
                 val idx = current.transcript.indexOfLast { it.kind == TranscriptItem.Kind.USER && it.text == message.text }
                 if (idx >= 0) {
                     val rows = current.transcript.toMutableList()
-                    rows[idx] = rows[idx].copy(attachments = message.attachments.ifEmpty { null })
+                    unconfirmedRequestIds.remove(rows[idx].requestId)
+                    rows[idx] = rows[idx].copy(
+                        attachments = message.attachments.ifEmpty { null },
+                        fileAttachments = message.files.ifEmpty { rows[idx].fileAttachments },
+                        messageId = message.messageId ?: rows[idx].messageId,
+                    )
                     updateState { s -> s.copy(transcript = rows, threads = threads) }
                 } else {
                     val rows = TranscriptStream.appendUserMessage(
@@ -434,6 +488,8 @@ internal class TranscriptController(
                         fromPerson = message.actor == null || message.actor.kind == dev.dsh.whale.session.model.MessageActor.Kind.HUMAN,
                         sourceKind = message.actor?.sourceKind ?: "user",
                         turn = turnCursor.liveUserMessage(),
+                        messageId = message.messageId,
+                        files = message.files,
                     )
                     updateState { s -> s.copy(transcript = rows, threads = threads) }
                 }
@@ -445,6 +501,8 @@ internal class TranscriptController(
                     fromPerson = message.actor == null || message.actor.kind == dev.dsh.whale.session.model.MessageActor.Kind.HUMAN,
                     sourceKind = message.actor?.sourceKind ?: "user",
                     turn = turn,
+                    messageId = message.messageId,
+                    files = message.files,
                 )
                 updateState { s -> s.copy(transcript = rows, threads = threads) }
             }
@@ -612,7 +670,9 @@ internal class TranscriptController(
                             val mergedBase = SnapshotMerge.merged(durable, rendered, live)
                             val liveExtra = SnapshotMerge.liveTail(beforeTail, live, rendered)
                             val mergedAll = mergedBase + liveExtra
-                            val withOutbox = appendOutboxRows(mergedAll, latest.outbox, sessionId)
+                            pruneConfirmedRequestsLocked(mergedBase)
+                            val mergedClean = SnapshotMerge.dedupeBySeqAndMessage(mergedAll)
+                            val withOutbox = appendOutboxRows(mergedClean, latest.outbox, sessionId)
                             heldBaseline = HeldBaseline(rendered.lastSeq, mergedBase.lastOrNull()?.id)
                             updateState { cur ->
                                 cur.copy(
@@ -653,19 +713,29 @@ internal class TranscriptController(
                 return
             }
 
-            val outboxSnapshot = readState().outbox
-            val localSeq = readState().lastAlignedSeq
-            val landing = CachedPrefix.landing(rendered.items, rendered.lastSeq, paintedPrefix, localSeq)
-            val cursorForPager = landing.prefix.firstOrNull()?.seq?.let { JsonPrimitive(it) } ?: SessionHistory.oldestCursor(payload)
             val hostHasMore = SessionHistory.hasMore(payload) ?: true
             val budgetLimited = SessionHistory.pageWasBudgetLimited(answerBytes, SessionHistory.BASELINE_PAGE_BYTES, hostHasMore)
             synchronized(lock) {
+                val currentAtEntry = readState()
+                // Re-check selection, generation and socket watermark under the lock: a slower whole
+                // snapshot must never overwrite a newer open or snapshot that landed meanwhile.
+                if (currentAtEntry.selectedSessionId != sessionId || socketEpoch != startSocketEpoch || myGen != latestSnapshotGen) {
+                    log.write("SYNC", "snapshot(" + reason + ") whole landing superseded; dropped")
+                    return
+                }
                 streamJob?.cancel()
                 streamJob = null
                 landStreamBufferLocked("snapshot-whole")
                 val current = readState()
+                val outboxSnapshot = current.outbox
+                val localSeq = current.lastAlignedSeq
+                val landing = CachedPrefix.landing(rendered.items, rendered.lastSeq, paintedPrefix, localSeq)
+                val cursorForPager = landing.prefix.firstOrNull()?.seq?.let { JsonPrimitive(it) } ?: SessionHistory.oldestCursor(payload)
                 paintedPrefix = emptyList()
-                val finalTranscript = appendOutboxRows(landing.rows, current.outbox, sessionId)
+                pruneConfirmedRequestsLocked(landing.rows)
+                val keptUnconfirmed = unconfirmedRows(current.transcript, landing.rows)
+                val mergedBase = SnapshotMerge.dedupeBySeqAndMessage(landing.rows + keptUnconfirmed)
+                val finalTranscript = appendOutboxRows(mergedBase, outboxSnapshot, sessionId)
                 heldBaseline = HeldBaseline(landing.seq, landing.rows.lastOrNull()?.id)
                 val servesDeep = current.hasCapability(ProtocolV1.Capability.DEEP_HISTORY) && sessionId !in legacyHistorySessions
                 val start = HistoryPagerStart.initial(servesDeep, hostHasMore, budgetLimited)
@@ -704,7 +774,7 @@ internal class TranscriptController(
                 landed = true
                 persistCacheLocked(sessionId, landing.seq, heldBaseline?.marker)
             }
-            log.write("SYNC", "snapshot(" + reason + ") -> " + landing.rows.size + " row(s), lastSeq=" + landing.seq + ", basis hasMore=" + (pager.hasMore))
+            log.write("SYNC", "snapshot(" + reason + ") -> " + readState().transcript.size + " row(s), lastSeq=" + readState().lastAlignedSeq + ", basis hasMore=" + (pager.hasMore))
             onReconciled()
         } catch (e: CancellationException) {
             throw e
@@ -961,18 +1031,42 @@ internal class TranscriptController(
         appendOutboxRows(s.transcript.filter { it.delivery == null }, outbox, s.selectedSessionId)
     }
 
+    private fun pruneConfirmedRequestsLocked(rows: List<TranscriptItem>) {
+        val durableRequestIds = rows.mapNotNullTo(HashSet()) { it.requestId?.takeIf(String::isNotEmpty) }
+        if (durableRequestIds.isNotEmpty()) unconfirmedRequestIds.retainAll { it !in durableRequestIds }
+    }
+
+    private fun unconfirmedRows(latestRows: List<TranscriptItem>, baselineRows: List<TranscriptItem>): List<TranscriptItem> {
+        if (unconfirmedRequestIds.isEmpty()) return emptyList()
+        val baselineRequestIds = baselineRows.mapNotNullTo(HashSet()) { it.requestId }
+        return latestRows.filter { row ->
+            row.kind == TranscriptItem.Kind.USER && row.delivery != TranscriptItem.Delivery.FAILED &&
+                row.requestId != null && row.requestId in unconfirmedRequestIds && row.requestId !in baselineRequestIds
+        }
+    }
+
+    fun noteBaselineTimeout(sessionId: String) {
+        synchronized(lock) {
+            if (readState().selectedSessionId != sessionId) return
+            updateState { s -> s.copy(aligning = false, snapshotErrorCode = s.snapshotErrorCode ?: "timeout") }
+        }
+    }
+
     private fun appendOutboxRows(base: List<TranscriptItem>, outbox: List<OutboxEntry>, sessionId: String?): List<TranscriptItem> {
         if (sessionId == null) return base
-        val additions = outbox.filter { it.sessionId == sessionId }.map { entry ->
+        val baseRequestIds = base.mapNotNullTo(HashSet()) { it.requestId }
+        val additions = outbox.filter { it.sessionId == sessionId && it.requestId !in baseRequestIds }.map { entry ->
             TranscriptItem(
                 kind = TranscriptItem.Kind.USER,
                 text = entry.text,
                 isError = entry.failure != null,
                 attachments = entry.rowAttachments,
+                fileAttachments = entry.rowFileAttachments,
                 fromPerson = true,
                 delivery = if (entry.failure == null) TranscriptItem.Delivery.QUEUED else TranscriptItem.Delivery.FAILED,
                 deliveryFailure = entry.failure,
                 outboxEntryId = entry.id,
+                requestId = entry.requestId,
             )
         }
         return if (additions.isEmpty()) base else base + additions
@@ -990,18 +1084,27 @@ internal class TranscriptController(
             landStreamBufferLocked("queued-prompt")
             val row = TranscriptItem(
                 kind = TranscriptItem.Kind.USER, text = entry.text, attachments = entry.rowAttachments,
+                fileAttachments = entry.rowFileAttachments,
                 fromPerson = true, delivery = TranscriptItem.Delivery.QUEUED, outboxEntryId = entry.id,
+                requestId = entry.requestId,
             )
             updateState { s -> s.copy(transcript = s.transcript + row) }
         }
     }
 
-    fun beginOnlinePrompt(text: String, attachments: List<MessageAttachment>, behindTurn: Boolean): TranscriptItem = synchronized(lock) {
+    fun beginOnlinePrompt(
+        text: String,
+        attachments: List<MessageAttachment>,
+        behindTurn: Boolean,
+        requestId: String = java.util.UUID.randomUUID().toString(),
+        files: List<MessageAttachment> = emptyList(),
+    ): TranscriptItem = synchronized(lock) {
         landStreamBufferLocked("prompt")
         val turn = if (behindTurn) null else turnCursor.openedTurn()
         val row = TranscriptItem(
             kind = TranscriptItem.Kind.USER, text = text, attachments = attachments.ifEmpty { null },
-            fromPerson = true, turn = turn,
+            fileAttachments = files,
+            fromPerson = true, turn = turn, requestId = requestId,
         )
         updateState { s ->
             s.copy(
@@ -1012,12 +1115,14 @@ internal class TranscriptController(
             )
         }
         userMessages.expectEcho(text)
+        unconfirmedRequestIds.add(requestId)
         row
     }
 
     fun rollbackOnlinePrompt(row: TranscriptItem, text: String, behindTurn: Boolean) {
         synchronized(lock) {
             userMessages.cancelEcho(text)
+            row.requestId?.let { unconfirmedRequestIds.remove(it) }
             updateState { s ->
                 if (behindTurn) {
                     s.copy(queuedBehindTurn = s.queuedBehindTurn.filterNot { it.id == row.id })
@@ -1044,7 +1149,8 @@ internal class TranscriptController(
                 rows = rows.filterNot { isQueuedRow(it, entry) }
                 val row = TranscriptItem(
                     kind = TranscriptItem.Kind.USER, text = entry.text, attachments = entry.rowAttachments,
-                    fromPerson = true, outboxEntryId = entry.id,
+                    fileAttachments = entry.rowFileAttachments,
+                    fromPerson = true, outboxEntryId = entry.id, requestId = entry.requestId,
                 )
                 waiting = waiting + row
             } else {
@@ -1056,7 +1162,9 @@ internal class TranscriptController(
                 } else {
                     val opened = TranscriptItem(
                         kind = TranscriptItem.Kind.USER, text = entry.text, attachments = entry.rowAttachments,
+                        fileAttachments = entry.rowFileAttachments,
                         fromPerson = true, turn = turnCursor.openedTurn(), outboxEntryId = entry.id,
+                        requestId = entry.requestId,
                     )
                     rows = rows + opened
                 }
@@ -1064,6 +1172,7 @@ internal class TranscriptController(
             s.copy(transcript = rows, queuedBehindTurn = waiting, busy = true, turnRunning = true)
         }
         userMessages.expectEcho(entry.text)
+        unconfirmedRequestIds.add(entry.requestId)
         behindTurn
     }
 
@@ -1077,6 +1186,25 @@ internal class TranscriptController(
                     m[idx] = m[idx].copy(delivery = null, deliveryFailure = null, isError = false, outboxEntryId = null)
                     s.copy(transcript = m)
                 }
+            }
+        }
+    }
+
+    /**
+     * Host session.queue rpcId reconciliation accepted an Outbox entry without us sending prompt:
+     * clear delivery/outboxEntryId on transcript and queuedBehindTurn rows so no dangling outbox link remains.
+     */
+    fun clearReconciledOutboxTracking(entry: OutboxEntry, sameSession: Boolean) {
+        synchronized(lock) {
+            if (!sameSession) return
+            updateState { s ->
+                val rows = s.transcript.map { row ->
+                    if (row.outboxEntryId == entry.id) row.copy(delivery = null, deliveryFailure = null, isError = false, outboxEntryId = null) else row
+                }
+                val waiting = s.queuedBehindTurn.map { row ->
+                    if (row.outboxEntryId == entry.id) row.copy(delivery = null, deliveryFailure = null, isError = false, outboxEntryId = null) else row
+                }
+                if (rows == s.transcript && waiting == s.queuedBehindTurn) s else s.copy(transcript = rows, queuedBehindTurn = waiting)
             }
         }
     }
@@ -1148,6 +1276,7 @@ internal class TranscriptController(
 
     fun discardOutboxRow(entry: OutboxEntry) {
         synchronized(lock) {
+            unconfirmedRequestIds.remove(entry.requestId)
             updateState { s ->
                 s.copy(
                     transcript = s.transcript.filterNot { isQueuedRow(it, entry) },

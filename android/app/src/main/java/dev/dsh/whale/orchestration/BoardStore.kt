@@ -299,7 +299,11 @@ class BoardStore(
             }
             when (val body = parsed.body) {
                 is BoardAnswer.Body.Reset -> {
-                    val adopted = adopt(body.snapshot, parsed.frame.token.takeIf { it.isNotEmpty() })
+                    val adopted = adopt(
+                        body.snapshot,
+                        parsed.frame.token.takeIf { it.isNotEmpty() },
+                        clearMissingToken = true,
+                    )
                     edit {
                         it.copy(
                             availability = StoreAvailability.Available,
@@ -405,12 +409,12 @@ class BoardStore(
         }
     }
 
-    private fun adopt(incoming: BoardSnapshot, token: String?): Boolean {
+    private fun adopt(incoming: BoardSnapshot, token: String?, clearMissingToken: Boolean = false): Boolean {
         synchronized(stateLock) {
             val current = _state.value.snapshot
             if (current == null) {
                 _state.value = _state.value.copy(snapshot = incoming, cacheRestored = false)
-                adoptedToken = token
+                if (token != null || clearMissingToken) adoptedToken = token
                 return true
             }
             if (incoming.revision < current.revision) {
@@ -418,7 +422,9 @@ class BoardStore(
                 return false
             }
             _state.value = _state.value.copy(snapshot = current.merging(incoming), cacheRestored = false)
-            adoptedToken = token
+            // board.apply answers normally carry no sync token: keep the token belonging to our
+            // last adopted read instead of regressing it to null.
+            if (token != null || clearMissingToken) adoptedToken = token
             return true
         }
     }
@@ -537,16 +543,20 @@ class BoardStore(
             previous to projected
         }
         val previous = projectionPair.first
+        val projectedSnapshot = projectionPair.second
+        val expectedSnapshot = projectedSnapshot ?: previous
         val projectedRevision = previous?.revision
         try {
             val payload = try {
                 transport.applyBoard(command)
             } catch (cancel: CancellationException) {
-                rollback(previous, projectedRevision)
+                rollback(previous, expectedSnapshot, projectedRevision)
                 throw cancel
             } catch (error: Exception) {
-                rollback(previous, projectedRevision)
-                if (latestEventRevision.get() > (_state.value.snapshot?.revision ?: 0L)) catchUp()
+                rollback(previous, expectedSnapshot, projectedRevision)
+                if (latestEventRevision.get() > (_state.value.snapshot?.revision ?: 0L)) {
+                    refreshMutex.withLock { catchUp() }
+                }
                 val text = OrchestrationText.boardApplyFailed(action.kind, error.hostFailureText())
                 val refusal = error.hostBridgeFailure()
                 edit { it.copy(errorMessage = text, lastHostFailure = refusal) }
@@ -559,7 +569,7 @@ class BoardStore(
             }
             val parsed = BoardSnapshot.parseResponse(payload)
             if (parsed == null) {
-                rollback(previous, projectedRevision)
+                rollback(previous, expectedSnapshot, projectedRevision)
                 val text = OrchestrationText.boardApplyMissingSnapshot(action.kind)
                 edit { it.copy(errorMessage = text, lastHostFailure = null) }
                 log.write("WARN", "board.apply ${action.kind} answered without a snapshot; rolled back")
@@ -575,7 +585,9 @@ class BoardStore(
             }
             if (adopted) persistCache()
             log.write("ACTION", "board.apply ${action.kind} requestId=${command.requestId} -> revision ${parsed.revision}")
-            catchUp()
+            // Serialize with refresh() so a slow read using an older base token cannot land
+            // after this apply and roll adoptedToken (or an equal-revision snapshot) back.
+            refreshMutex.withLock { catchUp() }
             return BoardWriteOutcome.Applied(
                 revision = parsed.revision,
                 requestId = command.requestId,
@@ -595,9 +607,11 @@ class BoardStore(
         catch (error: Exception) { log.write("WARN", "board launch cache write failed: ${error.javaClass.simpleName}") }
     }
 
-    private fun rollback(previous: BoardSnapshot?, ifRevisionIs: Long?) {
+    private fun rollback(previous: BoardSnapshot?, expected: BoardSnapshot?, ifRevisionIs: Long?) {
         synchronized(stateLock) {
-            if (_state.value.snapshot?.revision == ifRevisionIs) {
+            // Identity check prevents rolling back over a concurrent host read that landed at
+            // the same ledger revision while this write was in flight.
+            if (_state.value.snapshot === expected && _state.value.snapshot?.revision == ifRevisionIs) {
                 _state.value = _state.value.copy(snapshot = previous)
             }
         }

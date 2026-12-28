@@ -64,6 +64,60 @@ private func sectionRows(_ sessions: [RemoteSession], query: RosterQuery) -> [Ro
     let before = sectionRows(abc, query: .init(ordering: .manual, manualOrder: [])).map(\.id)
     #expect(sectionRows(abc, query: .init(ordering: .manual, manualOrder: Roster.spliced(before, visible: Roster.moved(before, fromOffsets: [2], toOffset: 0)))).map(\.id) == ["c", "a", "b"])
   }
+
+  @Test func subagentsNestUnderParentsWithoutWhaleFallbackOrCountInflation() {
+    let cwd = "/Users/zcl/code/whale"
+    let all = [
+      makeSession("p1", title: "", updated: 40, cwd: cwd),
+      makeSession("c1", title: "", updated: 35, cwd: cwd, parent: "p1", origin: "subagent"),
+      makeSession("c2", title: "", updated: 30, cwd: cwd, parent: "p1", origin: "subagent"),
+      makeSession("p2", title: "Second", updated: 20, cwd: cwd),
+      makeSession("c3", title: "Explore", updated: 15, cwd: cwd, parent: "p2", origin: "subagent")
+    ]
+    for grouping in RosterGrouping.allCases {
+      let sections = Roster.sections(all, query: RosterQuery(grouping: grouping))
+      let rows = sections.flatMap(\.rows)
+      #expect(Roster.topLevelRowCount(sections) == 2)
+      #expect(rows.filter { $0.depth == 0 }.map(\.id) == ["p1", "p2"])
+      let c1 = rows.first { $0.id == "c1" }
+      #expect(c1?.depth == 1 && c1?.isSubagent == true && c1?.hasName == false)
+      #expect(c1?.label == SessionHeader.untitledSubagent && c1?.label != "whale")
+      let idxP1 = rows.firstIndex { $0.id == "p1" }!
+      #expect(rows[idxP1 + 1].id == "c1" || rows[idxP1 + 1].id == "c2")
+    }
+    #expect(Roster.topLevelSessionCount(all) == 2)
+    #expect(Roster.label(for: all[1], names: [:]) == SessionHeader.untitledSubagent)
+    let hidden = Roster.sections(all, query: RosterQuery(filters: RosterFilters(hideSubagent: true))).flatMap(\.rows)
+    #expect(hidden.map(\.id).sorted() == ["p1", "p2"])
+    let orphan = [makeSession("sub", title: "", cwd: cwd, parent: "gone", origin: "subagent")]
+    let orphanRow = Roster.sections(orphan, query: RosterQuery()).first?.rows.first
+    #expect(orphanRow?.depth == 0 && orphanRow?.label == SessionHeader.untitledSubagent)
+  }
+  @Test func subagentSearchAndRunningFiltersKeepGroupedDrillDown() {
+    let cwd = "/Users/zcl/code/whale"
+    let sessions = [
+      RemoteSession(id: "p1", title: "Main goal", updatedAt: 40, agentRunning: false, cwd: cwd),
+      RemoteSession(id: "c1", title: "Audit parser", updatedAt: 30, agentRunning: true, cwd: cwd, parentSessionId: "p1", origin: "subagent"),
+      RemoteSession(id: "c2", title: "Idle helper", updatedAt: 20, agentRunning: false, cwd: cwd, parentSessionId: "p1", origin: "subagent"),
+      RemoteSession(id: "other", title: "Audit elsewhere", updatedAt: 10, agentRunning: true, cwd: cwd)
+    ]
+    let childMatch = Roster.sections(sessions, query: RosterQuery(needle: "Audit parser"))
+    let childRows = childMatch.flatMap(\.rows)
+    #expect(childRows.map(\.id) == ["p1", "c1"])
+    #expect(childRows.map(\.depth) == [0, 1])
+    #expect(Roster.topLevelRowCount(childMatch) == 1)
+    let parentMatch = Roster.sections(sessions, query: RosterQuery(needle: "Main goal")).flatMap(\.rows)
+    #expect(parentMatch.map(\.id) == ["p1", "c1", "c2"])
+    #expect(parentMatch.map(\.depth) == [0, 1, 1])
+    #expect(Roster.topLevelRowCount([RosterSection(id: "t", header: .none, rows: parentMatch)]) == 1)
+    let running = Roster.sections(sessions, query: RosterQuery(runningOnly: true))
+    let runningRows = running.flatMap(\.rows)
+    #expect(Set(runningRows.map(\.id)) == Set(["p1", "c1", "other"]))
+    #expect(runningRows.first { $0.id == "c1" }?.depth == 1)
+    #expect(runningRows.first { $0.id == "p1" }?.subagentRunning == true)
+    #expect(Roster.topLevelRowCount(running) == 2)
+  }
+
   @Test func inheritedRunningAndLineageTermination() {
     let r1 = sectionRows([makeSession("parent"), makeSession("child", running: true, parent: "parent", origin: "subagent")], query: RosterQuery()), p1 = r1.first { $0.id == "parent" }
     #expect((p1?.agentRunning, p1?.subagentRunning, p1?.isRunning) == (false, true, true))

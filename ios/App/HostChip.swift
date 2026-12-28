@@ -15,14 +15,26 @@ struct HostChip: View {
           isSyncing: model.store.aligning,
           isConnecting: model.store.link == .connecting)
         face
+        let attention = model.hostOverview.waitingCount + model.hostOverview.failureCount
+        if attention > 0 {
+          Text("\(attention)").font(DS.Typography.l4.monospacedDigit())
+            .foregroundStyle(DSColor.warning).accessibilityHidden(true)
+            .accessibilityIdentifier("host-chip-attention")
+        }
       }
       .frame(minWidth: DS.Metric.tapTarget, minHeight: DS.Metric.tapTarget, alignment: .leading).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityLabel("\(alias), \(NSLocalizedString(link.label, comment: ""))")
+    .accessibilityLabel(chipAccessibilityLabel)
     .accessibilityHint(String(localized: "Shows the devices this phone is paired with")).accessibilityIdentifier("host-chip")
   }
   private var alias: String { model.activeHost?.alias ?? String(localized: "Devices") }
+  private var chipAccessibilityLabel: String {
+    let base = "\(alias), \(NSLocalizedString(link.label, comment: ""))"
+    let overview = model.hostOverview
+    guard overview.hostCount > 1 || overview.waitingCount > 0 else { return base }
+    return base + ", \(overview.hostCount) devices, \(overview.waitingCount) waiting, \(overview.runningCount) running"
+  }
   private var link: LinkPresentation { LinkPresentation(model.store) }
   @ViewBuilder private var face: some View {
     if dynamicTypeSize.isAccessibilitySize {

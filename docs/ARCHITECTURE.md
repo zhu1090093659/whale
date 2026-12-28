@@ -13,7 +13,7 @@
 
 <div align="center">
 
-[拓扑与数据流](#1-系统拓扑与数据流) · [RemoteKit](#2-remotekit-协议内核) · [安全与加密](#3-安全体系与端到端加密架构) · [服务端](#4-go-账号与中继服务端架构) · [界面与微前端](#5-界面架构与受控微前端系统) · [架构演进](#6-架构演进与-tailscale-测量仪历史溯源) · [索引](#7-文档索引与权威基线)
+[拓扑与数据流](#1-系统拓扑与数据流) · [RemoteKit](#2-remotekit-协议内核) · [安全与加密](#3-安全体系与端到端加密架构) · [服务端](#4-go-账号与中继服务端架构) · [界面与微前端](#5-界面架构与受控微前端系统) · [架构演进](#6-架构演进与-tailscale-测量仪历史溯源) · [索引](#7-文档索引与权威基线) · [移动运维台与多宿主](#8-移动运维台双向终端与多宿主连接架构2026-12-28-追加)
 
 </div>
 
@@ -103,7 +103,7 @@ DSH Remote 系统是一个轻量级、低延迟、面向智能体交互的原生
 #### 链路 C：APNs 推送中继闭环
 1. **设备登记**：Whale 本地获取 APNs Device Token 与实时活动 Push Token，调用 `POST /v1/push/register`，携带手机 SPKI 公钥指纹，服务端签发有约束的 `relayToken` 并存入 `push_devices`。
 2. **名册上报**：Whale 在与 DSH 宿主握手时，通过 `push.register` 方法将该 `relayToken` 与账号服务中继地址登记至宿主。
-3. **事件代发**：当会话完成执行或需要用户输入时，宿主将精简脱敏的通知载荷发往 Go 账号服务，Go 服务完成滑动窗口去重与限流后，通过 HTTP/2 APNs 原生通道将通知精准下发给 Apple 终端。
+3. **事件代发**：当会话完成执行或需要用户输入时，宿主桥向 Go 账号服务 `POST /v1/push/relay` 发送 `{event, sessionId, hostTag?, approvalId?, questionKey?, category?}`（桥直连 APNs/FCM 亦携带同源元数据），Go 服务完成鉴权、滑动窗口限流与元数据白名单清洗后，重建 APNs 或 FCM 载荷并分别经 HTTP/2 APNs 或 FCM HTTP v1 下发（详见 §4.5 与协议 §42.6）。
 
 ---
 
@@ -338,6 +338,9 @@ Go 账号与中继服务部署于独立 VPS (`account.chatwithai.icu`)，负责�
 2. **原生 HTTP/2 投递**
    - 服务端常驻基于 Apple .p8 证书的 HTTP/2 客户端，直连 `api.push.apple.com:443`。
    - 针对不同通知类型精准配置 APNs 标头（如 `apns-push-type: alert` 或 `apns-push-type: liveactivity`，以及匹配的 Topic 后缀）。
+3. **推送元数据白名单与代发载荷重建**
+   - 中继请求只白名单提取字符串 `hostTag`（≤128 UTF-8 字节）、`approvalId`（≤200 字节）、`questionKey`（≤512 字节）与 `category`（≤48 字节，读顶层 `category` 或字符串 `aps.category`）；非字符串、空串、超长或含控制字符的字段逐个丢弃，未知字段不透传也不使整次推送失败。
+   - APNs 顶层只输出上述非空三个标识字段，`aps.category` 仅取审批固定分类或合法/由 `questionKey` 派生的提问 FNV-1a 分类；FCM `data` 同步携带非空字符串 `hostTag`/`approvalId`/`questionKey`/`category`。桥直连 APNs/FCM 与桥中继请求、Go 白名单代码均已交付；线上服务部署版本与真机 APNs/FCM 端到端投递尚未在本轮实测。
 
 ---
 
@@ -448,7 +451,7 @@ Whale 前端基于 SwiftUI 构建，设计语言全面拥抱现代化控制层�
 
 | 规范文档 | 核心定位与章节内容 |
 |---|---|
-| `docs/protocol-v1.md` | **协议 v1 唯一权威规格**。覆盖信封定义 (§1)、方法集 (§2)、事件主题 (§3)、鉴权与配对 (§4)、断流恢复 (§5)、名册扩展 (§9, §16)、输入框对等 (§10)、提问与审批 (§11, §24)、看板扩展 (§12)、子代理线程 (§13, §22)、后台任务 (§14)、增量应答 (§15)、Agent 通道 (§17)、深历史分页 (§18)、审批重放 (§19)、帧压缩 (§20)、会话 Fork (§21)、命令通道 (§23)、会话管理 (§25)、小队通道 (§27)、推送通道与实况卡 (§28-§30, §36)、Android 推送 (§40)、用量卡片与趋势 (§31, §33)、离线代认领 (§32)、可交互微前端回复 (§35)。 |
+| `docs/protocol-v1.md` | **协议 v1 唯一权威规格**。覆盖信封定义 (§1)、方法集 (§2)、事件主题 (§3)、鉴权与配对 (§4)、断流恢复 (§5)、名册扩展 (§9, §16)、输入框对等 (§10)、提问与审批 (§11, §24)、看板扩展 (§12)、子代理线程 (§13, §22)、后台任务 (§14)、增量应答 (§15)、Agent 通道 (§17)、深历史分页 (§18)、审批重放 (§19)、帧压缩 (§20)、会话 Fork (§21)、命令通道 (§23)、会话管理 (§25)、小队通道 (§27)、推送通道与实况卡 (§28-§30, §36)、Android 推送 (§40)、用量卡片与趋势 (§31, §33)、离线代认领 (§32)、可交互微前端回复 (§35)、移动运维台/双向终端/推送偏好 (§42)、子代理寻址与重连一致性 (§43)、看板模型目录与失败语义 (§44)。 |
 | `docs/contract-dsh-api.md` | **DSH 宿主底层 HTTP / 事件流契约勘察**。基于 `@deepseek-ai/dsh@0.2.0-rc.2` 逆向与接口分析，梳理 `POST /api/<endpoint>` RPC 与 `ws://<host>/api/remote.mux` 内部通道。 |
 | `docs/account-and-subscription.md` | **账号与订阅体系权威规范**。约定登录墙机制、API 路由、SQLite 表结构、StoreKit 2 产品档位 (Free/Plus/Pro)、配对加密 Vault 格式及 Webhook 签名证书校验机制。 |
 | `docs/measurement-protocol.md` | **锁屏后 Tailnet 数据面恢复实测协议**。定义人侧实测步骤、TCP Dial 判定标准与恢复阶梯衡量机制。 |
@@ -488,3 +491,51 @@ Whale 前端基于 SwiftUI 构建，设计语言全面拥抱现代化控制层�
    - `docs/evidence/2026-10-19-frame-compression-ab.md`：应用层裸 DEFLATE 压缩前后网络耗时与流量 A/B 对比证据。
 4. **锁屏与网络测量归档**：
    - `docs/evidence/raw/20261019T125158Z-measure-device.log`：真机 iPhone 17 上运行 MeasureKit 探测锁屏 TCP 假死的完整原始数据记录。
+---
+
+## 8. 移动运维台、双向终端与多宿主连接架构（2026-12-28 追加）
+
+本节记录协议 v1 §42–§44 对应的客户端与桥接结构取舍。原则是**宿主是唯一事实源、一条控制 WebSocket 承载全部运维域、桥只做翻译与有界转发**。取舍详情见 [三项缺陷根因记录](../.agents/notes/implemented/bug-fix/2026-12-28-subagent-reconnect-and-board-model-fixes.md)、[终审一致性与推送透传修复记录](../.agents/notes/implemented/bug-fix/2026-12-29-final-review-cross-platform-consistency-fixes.md)、[iOS 运维台与中文表记录](../.agents/notes/implemented/feature/2026-12-28-ios-ops-console-composer-and-i18n.md) 与 [Android 多宿主架构记录](../.agents/notes/implemented/architecture/2026-12-28-android-multihost-pool-aid-push-and-readiness.md)。
+
+### 8.1 桥接层：真实 Remote 端点与 `gateway.stream`，不自建执行面
+
+- `dsh-web/packages/dsh-remote-bridge` 在 `MINOR=23` 内公告 16 个新能力名（15 个方法门控能力管 38 个方法，另加 `push.fcm.v1`）。`METHOD_CAPABILITY` 检查早于 `unpaired` 检查：客户端未声明能力回 `unknown-method` 且不读宿主状态；已声明未配对回 `unpaired`。
+- 非终端运维集中在 `OpsService`（`src/core/ops.ts`）：参数按 `wire.ts` 的 `WIRE_TABLE` 精确映射到宿主 `job/follow`、`job/kill`、`schedule/*`、`session/state`、`session/updateQueue`、`session/resumeQueue`、`session/searchStream`、`fileReferences/list`、`fileUploads/upload` 与 `workspaceFiles/*`。桥不复制宿主看板/调度/文件权限语义：文件路径边界、调度输入 schema、CAS 与权限确认都归宿主裁决，宿主业务错误码原样透传。
+- 写操作除普通 `session/prompt`（宿主 `requestId` 持久去重 + 桥 `#receipts`）外全部单次调用、绝不盲重试。`jobs.output` 从长挂起的 `job/follow` 流按字节偏移与 250 ms 静默窗口主动截断并返回精确 `next`，避免客户端等到流自然结束才拿到数据。`schedule.changed` 只向声明 `schedule.v1` 的连接广播 100 ms 合并后的提示。
+- 双向终端（`src/core/terminal.ts`）不引入 `node-pty`、不自行 fork shell，而是对 `terminalController` 的 `terminal/attach` 调 `gateway.stream`，传 256 KiB 有界 `uplink` 队列与 `uplinkWindow`（`maxBytes:262144, frameOverheadBytes:64`）。桥按附件从 1 分配宿主连续输入 sequence 并支持单调客户端 `sequence` 去重和 `ack.clientSequence` 回显；校验与入队全同步，避免并发 `handleText` 乱序。
+- 终端作用域隔离是硬约束：`terminal.frame` 只经 owning connection 的 `#emit` 发给持有附件的那条 socket，绝不 `broadcast`。`detach`、断线与重 attach 只 abort 附件流、丢弃未读输入，绝不调 `terminal/close`；只有 `close` 杀进程。重连屏幕恢复完全靠宿主新 `snapshot`，客户端与桥都不重放历史输入。输入、屏幕与输出正文不写日志。
+
+### 8.2 客户端运维 Store 与信号隔离
+
+- **iOS**：运维方法经 `OpsTransport`（`DiagnosticsOps.swift` / 各 Ops 模型）复用 `BridgeClient` 单链路；Job、Schedule、FileBrowser、TerminalOps、ScheduleOps 与诊断模型独立于 `SessionStore` 状态机。`BridgeClient.signals()` 支持多订阅者广播，终端帧、审批与 `session.delta` 各自有界消费；`SessionToolbarSheets.swift` 按会话能力裁剪入口，Settings 提供宿主级运维/诊断/设备页。
+- **Android**：`ops/` 包通过 `OpsTransport`（`BridgeClientOpsTransport`）复用主 `BridgeClient.requestElement`（兼容数组/字符串返回值）与能力/信号流。每个 Store 自带 `OpsAvailability` 降级状态；`BridgeClient` 的 `READ_ONLY_METHODS` 补齐只读运维方法，写方法仍受主 writer lease 门控。`SignalPriorityBus` 给每个订阅者独立有界队列，终端帧洪峰只让本订阅者产生 Gap 而不会挤掉审批事件。正文敏感类方法与主题帧在 `EventLog` 整体抑制正文，终端/文件正文不进 Room。
+- **两端看板修正**：`BoardOptions` 优先解析顶层非空 `catalog` 再回退 `verification.catalog`，`nil/null` 目录不按空白名单处理；模型选择 patch 省略 `reasoningEffort`。iOS 用 FIFO `writeQueue` 串行 `board.apply`，Android 用实例同一性回滚 + `refreshMutex` 串行 `catchUp` 并保留 apply 应答缺失的 token。
+
+### 8.3 多宿主连接拓扑（iOS 与 Android 有意不同）
+
+桥在 `pairedClients` 降为 0 时立即 `abandonAll()` 撤回未结算审批认领，因此两端都必须避免「为拉一次列表或点一次按钮临时开短连接再关掉」：
+
+| 维度 | iOS（`HostAggregationStore` / `AppModel.move`） | Android（`HostRuntimeRegistry` / `HostAggregationStore` / `AndroidServices.selectHost`） |
+|---|---|---|
+| 活跃宿主 | 唯一主 `SessionStore`；池绝不持有活跃宿主 | 唯一主 `BridgeClient`/`SessionStore`；池排除 `ledger.activeId` |
+| 非活跃宿主 | 每宿主至多一条持久轻量 `BridgeClient`（池），读 `OpsTransport` | 每宿主至多一条池 `HostPoolLink`，用该宿主专属 origin/token/credential/candidate provider |
+| 自动刷新节流 | 最小 20 s；事件提示 1.5 s 防抖且 ≥10 s 间隔 | 退后台只暂停自动刷新定时器，尽力保留副 socket，不承诺后台保活 |
+| 切机方式 | 先拨通旧活跃池连接（≤6 s）→ 目标池 live socket **直接移交**新主 Store（`adoptExternalLink`）→ 停旧主连接 | 先 `beforeActiveHostSwitch` **退役目标副连接** → `rebuildHostStores` 断旧主并新建目标主连接 → `afterActiveHostSwitch` 对齐池 |
+| 审批撤回窗口 | 目标宿主无断开窗口；旧宿主靠预拨池连接覆盖，交接瞬间旧宿主有短暂双 socket 重叠 | **目标与旧活跃宿主均有 `pairedClients=0` 窗口**：新主 socket 未 `paired` 前目标桥可撤回未结算审批，旧主断开至池补连前旧桥同理；拨号失败会拉长窗口。此风险未做真机/真实宿主实测 |
+
+- 两端都用本地查询参数 `whale://session/<id>?aid=...&hostId=...`（或 `hostTag`）定位宿主与会话，桥冻结 `url` 不变；`HostLedger`/`WhaleHostTags` 存唯一 `hostTag` 映射，多义 tag 拒绝盲选。
+- 非活跃宿主的 `push.register`/`push.prefs` 只走池里已 live 的连接（iOS/Android 均不为推送额外开 socket）。通知审批按钮对非活跃宿主也只复用已 live 连接并先 `approval.list` 对账，超时/断连记为结果不确定绝不重发。
+- **推送元数据链路与外部依赖**：桥直连 APNs（顶层 `hostTag`/`approvalId`/`questionKey` + `aps.category`）、直连 FCM `data`（字符串 `hostTag`/`approvalId`/`questionKey`/`category`）与桥 `/v1/push/relay` 请求（顶层 `event`/`sessionId`/可选 `hostTag`/`approvalId`/`questionKey`/`category`）均已发送元数据；账号服务 `pushMetadataFromBody` 按长度/控制字符白名单清洗后重建 APNs/FCM 载荷。代码与测试断言已交付，未验证的是公网部署是否已升级与真实云端投递闭环。Android 无 `google-services.json` 时 FCM 如实标 `UNSUPPORTED`，只有前台 socket 与本地通知可用。
+
+### 8.4 三项新增缺陷的跨层修复链路与剩余边界
+
+1. **多子代理打开持续加载与端点误路由**：宿主 `validateAddress` 要求 `SessionAddress` 携带父 id，而桥旧血缘只从不含归档项的列表学习且 `#ensureSubscription` 不核对地址。桥在归档过滤前记录原始血缘、回退在线/冷会话头 `origin=="subagent"` 的 `lineageOf`、有界重试与祖先链授权，子代理 prompt 改走 `subagents/prompt`；子代理 `setModel`/`setEffort` 改走单次 `subagents/selectModelByUser`（`{request:{childSessionId, provider, model, reasoningEffort?}}`，RPC 成功后才保存 effort 偏好），冷子代理 interrupt 在 `session/agent-busy`/`session/not-found` 且血缘复核确认后回退 `subagents/interruptByUser`；客户端增加基线超时与非关键加载解耦。
+2. **主代理重连后排布、增量落盘与 Outbox 状态错乱**：桥修复「基线前先漏实时增量」「回合未按 seq 排序去重且切片 seq 硬编码 0」；iOS 非空 `since` 合并结果先赋 `transcript = merged` 再更新游标与持久缓存。因 `accepted:true` 仅代表进 agent 收件箱而非已生成 `user/message`，客户端 Outbox 保持同一 `requestId`、按 `optimisticId` 认领、快照保留未回声挂起行，并在 `session.queue` 中**只按非空 `rpcId == requestId` 精确对账**（绝不按文本删除、不补发 `session.prompt`，缺 `rpcId` 原样保留），清理气泡与持久 Outbox 的悬挂投递标记，严格按会话 id 与水位守卫合并。Android 精确认领时只消费对应的一条文本 echo 期待，后续其他来源的同文消息仍追加为新气泡。
+3. **看板模型目录缺失与模型/编辑写异常**：`dsh-task-board-remote` 补回 `verification.catalog` 并保留顶层 `catalog`；runner 显式钉模型被拒时抛 `ModelSelectionError("model-selection-failed")`、零 Prompt 落 `failed`+`errorCode`；patch 省略保留/空串或 null 清除语义与客户端乐观/串行写/token 修正见协议 §44。
+4. **终审吊销确认与 Android 收尾预览**：两端 `devices.revoke` 只在 `revoked:true` 时确认成功，iOS 主设置页 `AppModel.revokeCurrentPhoneOnHost` 与设备页 `DevicesStore.revoke` 共用 RemoteKit `DeviceRevokeConfirmation.isConfirmed`（仅 `body.bool("revoked") == true`），确认前绝不调用 `forgetHost`，消除主设置页原先 `?? true` / `ok` 回退并无条件 `forgetHost` 的旁路；Android 自吊销确认后才清 Vault/HostLedger 并退出诊断页；`revoked:false`、缺 `revoked`（含仅 `ok:true`）、超时、断连不清理本地配对也不自动重试。Android `SubagentClosingPreview` 对齐 iOS 提取 closing message 正文再做纯文本化与 160 字截断，折叠不再只截模板头，展开仍渲染完整 Markdown。
+
+### 8.5 验证基线与未证明项
+
+- 本机 Windows 可执行并已跑通：`dsh-remote-bridge` `pnpm run typecheck` 与全量 Vitest（100 文件 / 1353 passed / 6 skipped）；Whale Android 在测试 JVM 环回 hosts 覆盖（`jdk.net.hosts.file` 将 `localhost` 与本机名映射到 `127.0.0.1`）下 `testDebugUnitTest` 75 套件 / 497 测试全过与 `assembleDebug`；Whale 结构/相对链接与发版脚本离线检查。lead 使用仓外便携 Go 1.23.12 实跑 `go vet ./...` 及 `go test ./internal/api/ ./internal/store/ ./cmd/... -count=1` 均通过（含 `TestPushMetadataWhitelist`、`TestFCMRelayMetadataWhitelist`）。`go test ./... -count=1` 仍有 `internal/relay` 两个既有 Windows 文件锁并发用例失败（`TestRendezvousSnapshotAtomicSaveLoadAndPermissions`、`TestRendezvousSnapshotConcurrentWrites`），与本次通知 API 修改无依赖关系，未宣称全量 Go 测试通过。
+- 本机无 Swift/Xcode 工具链：iOS 新源码、测试文件与 `Localizable.strings` 新增词条**未经过 Swift 编译或真机运行**；iOS 真机 APNs 分类与按钮、Live Activity 联动未验证。
+- 两端真机均未做本轮新功能验收：交互终端与真实 shell 控制权交还、跨宿主多连接切换与后台存活、真实 schedule 执行、公网账号服务新版本部署与经中继的真实 APNs/FCM 投递和 token 失效清理、iOS 真机通知按钮/队列对账/吊销确认，全部留待 macOS/真机与部署环境验证。

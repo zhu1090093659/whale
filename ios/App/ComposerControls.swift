@@ -203,6 +203,8 @@ struct ComposerDraftField: UIViewRepresentable {
   let placeholder: String
   let isEditable: Bool
   let focus: ComposerDraftFocus
+  var cursorUTF16: Int? = nil
+  var onCursorChange: (Int) -> Void = { _ in }
   var onPasteImages: ([UIImage]) -> Void = { _ in }
   @Environment(\.dynamicTypeSize) private var typeSize
   private var lineCap: Int { typeSize.isAccessibilitySize ? 3 : 5 }
@@ -235,6 +237,9 @@ struct ComposerDraftField: UIViewRepresentable {
     view.onPasteImages = { [weak coordinator] images in
       coordinator?.parent.onPasteImages(images)
     }
+    view.onCursorChange = { [weak coordinator] offset in
+      coordinator?.parent.onCursorChange(offset)
+    }
     focus.view = view
     configure(view)
     return view
@@ -245,6 +250,10 @@ struct ComposerDraftField: UIViewRepresentable {
     configure(view)
     if view.text != text {
       view.text = text
+      if let cursorUTF16 {
+        let location = max(0, min(cursorUTF16, text.utf16.count))
+        view.selectedRange = NSRange(location: location, length: 0)
+      }
       view.revealCaret()
     }
     view.settleScrollPosition()
@@ -281,10 +290,12 @@ struct ComposerDraftField: UIViewRepresentable {
     func textViewDidChange(_ textView: UITextView) {
       guard let field = textView as? ComposerDraftTextView else { return }
       if parent.text != field.text { parent.text = field.text }
+      parent.onCursorChange(textView.selectedRange.location)
       field.revealCaret()
     }
     func textViewDidChangeSelection(_ textView: UITextView) {
       guard let field = textView as? ComposerDraftTextView else { return }
+      parent.onCursorChange(textView.selectedRange.location)
       field.revealCaret()
     }
     func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
@@ -308,6 +319,7 @@ struct ComposerDraftField: UIViewRepresentable {
 }
 final class ComposerDraftTextView: UITextView {
   @MainActor var onPasteImages: (([UIImage]) -> Void)?
+  @MainActor var onCursorChange: ((Int) -> Void)?
   private var settling = false
   private var cached: (text: String, width: CGFloat, font: UIFont, layout: DraftLayout)?
   struct DraftLayout {
@@ -428,6 +440,38 @@ struct DraftAttachmentStrip: View {
     }
   }
 }
+struct DraftFileStrip: View {
+  let files: [PendingFileAttachment]
+  let isEnabled: Bool
+  let onRemove: (UUID) -> Void
+  var body: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: DS.Space.s) {
+        ForEach(files) { file in
+          HStack(spacing: DS.Space.s) {
+            DSGlyph(.page, size: DS.Metric.iconGlyph).foregroundStyle(DSColor.supporting)
+              .frame(width: 32, height: 32).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: DS.Space.xxs) {
+              Text(file.name).font(DS.Typography.l2).foregroundStyle(DSColor.onSurface)
+                .lineLimit(1).truncationMode(.middle)
+              Text(WireSize.text(file.byteSize)).font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+            }
+            .frame(maxWidth: DS.Metric.sheetMaxWidth, alignment: .leading)
+            DSIconButton(
+              icon: .xmarkCircle,
+              accessibilityLabel: "Remove " + file.name,
+              tint: DSColor.supporting
+            ) { onRemove(file.id) }
+            .disabled(!isEnabled).accessibilityIdentifier("remove-file-attachment")
+          }
+          .padding(.leading, DS.Space.s).padding(.trailing, DS.Space.xs).padding(.vertical, DS.Space.xs)
+          .dsContentSurface(DS.Radius.chip)
+        }
+      }
+    }
+    .frame(minHeight: DS.Metric.tapTarget + DS.Space.s)
+  }
+}
 struct ProseQuoteStrip: View {
   let quotes: [ProseQuote]
   let goesToNewThread: Bool
@@ -471,10 +515,9 @@ struct ProseQuoteStrip: View {
 }
 enum AttachmentMedia {
   static func symbol(for mediaType: String) -> Iconoir {
-    switch mediaType.lowercased() {
-    case "image/gif": return .mediaImageList
-    default: return .mediaImage
-    }
+    let lower = mediaType.lowercased()
+    guard lower.hasPrefix("image/") else { return .page }
+    return lower == "image/gif" ? .mediaImageList : .mediaImage
   }
   static func mediaType(for url: URL) -> String? {
     guard let type = UTType(filenameExtension: url.pathExtension.lowercased()),
@@ -599,15 +642,16 @@ private struct MessageAttachmentTile: View {
         .background(DSColor.surface2, in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
       }
     }
-    .accessibilityLabel(attachment.name ?? String(localized: "attached image"))
+    .accessibilityLabel(attachment.name ?? (isImage ? String(localized: "attached image") : String(localized: "attachment")))
     .task(id: attachment.attachmentID) { await load() }
     .onChange(of: model.store.remoteAttachments[attachment.attachmentID]) { _, data in
       guard let data, image == nil else { return }
       image = UIImage(data: data)
     }
   }
+  private var isImage: Bool { AttachmentLimits.isSupported(mediaType: attachment.mediaType) }
   private func load() async {
-    guard attachment.isFetchable else { return }
+    guard attachment.isFetchable, isImage else { return }
     if let bytes = model.store.attachmentBytes(attachment.attachmentID) {
       image = UIImage(data: bytes)
       return
@@ -901,9 +945,11 @@ struct AttachmentSourceSheet: View {
   let cameraAvailable: Bool
   let pasteAvailable: Bool
   let isEnabled: Bool
+  var filesEnabled: Bool? = nil
+  var allowsNonImageFiles: Bool = false
   let onPick: (AttachmentSource) -> Void
   var body: some View {
-    DSSheetScaffold(title: "Attach an image") {
+    DSSheetScaffold(title: allowsNonImageFiles ? "Attach a file or image" : "Attach an image") {
       List {
         Section {
           Button { onPick(.photos) } label: {
@@ -922,14 +968,17 @@ struct AttachmentSourceSheet: View {
           }
           .disabled(!isEnabled || !cameraAvailable)
           Button { onPick(.files) } label: {
-            Label { Text("Files") } icon: { DSGlyph(.folder, size: 15) }
+            Label { Text(allowsNonImageFiles ? "Files" : "Image files") } icon: { DSGlyph(.folder, size: 15) }
               .font(DS.Typography.l1)
           }
-          .disabled(!isEnabled)
+          .disabled(!(filesEnabled ?? isEnabled))
         } footer: {
           VStack(alignment: .leading, spacing: DS.Space.s) {
             if !cameraAvailable { Text("No camera on this device, so that source is unavailable here.") }
             if !pasteAvailable { Text("The clipboard holds no picture, so Paste is unavailable here.") }
+            if allowsNonImageFiles {
+              Text("Other files are staged with the host and sent as file receipts.")
+            }
             DSDisclosure(
               summary: "PNG, JPEG, WebP and GIF up to 6 MB of base64 each.",
               detail: "A photo in another format is converted to JPEG before it is sent.",

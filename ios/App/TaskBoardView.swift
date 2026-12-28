@@ -16,7 +16,7 @@ struct TaskBoardView: View {
   @State private var openTask: BoardTarget? = BoardTarget.launchTarget
   @State private var newTaskParent: String?
   @State private var showingNewTask = false
-  @State private var writingTask: String?
+  @State private var writingTasks: Set<String> = []
   private var board: BoardStore { model.board }
   var body: some View {
     Group {
@@ -294,7 +294,7 @@ struct TaskBoardView: View {
     } label: {
       WorkCardRow(
         item: item,
-        isWriting: task.map { writingTask == $0.id } ?? false,
+        isWriting: task.map { writingTasks.contains($0.id) } ?? false,
         hiddenSubtasks: task.map { showsSubtasks ? 0 : (childCounts[$0.id] ?? 0) } ?? 0,
         opensPage: item.issue != nil
       )
@@ -308,7 +308,7 @@ struct TaskBoardView: View {
         } label: {
           Label { Text(BoardFacts.launchTitle(task)) } icon: { DSGlyph(.play, size: 15) }
         }
-        .tint(DSColor.ok).disabled(board.applying)
+        .tint(DSColor.ok)
       }
     }
     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -318,14 +318,14 @@ struct TaskBoardView: View {
         } label: {
           Label { Text("Restore") } icon: { DSGlyph(.undo, size: 15) }
         }
-        .tint(DSColor.accentFill).disabled(board.applying)
+        .tint(DSColor.accentFill)
       } else if let task {
         Button {
           perform(.archive(taskID: task.id), on: task)
         } label: {
           Label { Text("Archive") } icon: { DSGlyph(.archive, size: 15) }
         }
-        .tint(DSColor.warning).disabled(board.applying)
+        .tint(DSColor.warning)
       }
     }
     .contextMenu {
@@ -338,18 +338,17 @@ struct TaskBoardView: View {
               DSGlyph(BoardFacts.role(column).symbol, size: 15)
             }
           }
-          .disabled(task.column == column || board.applying)
+          .disabled(task.column == column)
         }
       }
     }
   }
   private func perform(_ action: BoardAction, on task: BoardTask) {
-    guard !board.applying else { return }
     BoardHaptics.impact()
-    writingTask = task.id
+    writingTasks.insert(task.id)
     Task {
       let took = await board.apply(action)
-      writingTask = nil
+      writingTasks.remove(task.id)
       BoardHaptics.notify(succeeded: took)
     }
   }
@@ -552,9 +551,30 @@ struct NewTaskSheet: View {
   @State private var title = ""
   @State private var prompt = ""
   @State private var description = ""
+  @State private var modelChoice = ""
+  @State private var effortChoice = ""
+  @State private var creating = false
   private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var trimmedPrompt: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
-  private var canCreate: Bool { !model.board.applying && !trimmedTitle.isEmpty && !trimmedPrompt.isEmpty }
+  private var canCreate: Bool { !creating && !trimmedTitle.isEmpty && !trimmedPrompt.isEmpty }
+  private var selectedModelRoute: (provider: String, model: String)? {
+    let parts = modelChoice.split(separator: "/", maxSplits: 1).map(String.init)
+    guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+    return (parts[0], parts[1])
+  }
+  private var effortChoices: [BoardEffortOption] {
+    guard let route = selectedModelRoute else { return [] }
+    return model.board.effortOptions(provider: route.provider, model: route.model)
+  }
+  private var modelMenuLabel: String {
+    guard let route = selectedModelRoute else { return String(localized: "Board default") }
+    let match = model.board.modelOptions.first { $0.provider == route.provider && $0.model == route.model }
+    return match.map { "\($0.name) · \($0.providerName)" } ?? modelChoice
+  }
+  private var effortMenuLabel: String {
+    guard !effortChoice.isEmpty else { return String(localized: "Model default") }
+    return effortChoices.first { $0.id == effortChoice }?.name ?? effortChoice
+  }
   var body: some View {
     DSSheetScaffold(title: parentID == nil ? String(localized: "New task") : String(localized: "New subtask")) {
       ScrollView {
@@ -565,9 +585,10 @@ struct NewTaskSheet: View {
           field("Title", prompt: "What has to happen, in one line", text: $title)
           field("Prompt", prompt: "What the agent is asked to do", text: $prompt, axis: .vertical)
           field("Description", prompt: "Anything worth knowing before it runs (optional)", text: $description, axis: .vertical)
-          DSActionButton(title: "Create", role: .primary, icon: .plus, isLoading: model.board.applying) { create() }
+          targetPickers
+          DSActionButton(title: "Create", role: .primary, icon: .plus, isLoading: creating) { create() }
           .disabled(!canCreate).accessibilityIdentifier("board-create")
-          Text("The new card lands in the backlog; its execution targets and schedule are set on the card itself.")
+          Text("The new card lands in the backlog. Model and effort are optional here; other targets and the schedule can be set on the card.")
             .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
         }
         .padding(.horizontal, DS.Metric.contentInset).padding(.vertical, DS.Space.l)
@@ -576,7 +597,63 @@ struct NewTaskSheet: View {
       }
       .dsCanvas()
     }
+    .task { await model.board.loadOptions() }
     .presentationDetents([.large])
+  }
+  @ViewBuilder private var targetPickers: some View {
+    VStack(alignment: .leading, spacing: DS.Space.s) {
+      Text("Execution target").font(DS.Typography.l3).foregroundStyle(DSColor.tertiaryLabel)
+      Menu {
+        Button { modelChoice = "" } label: {
+          HStack { Text("Board default"); if modelChoice.isEmpty { DSGlyph(.check, size: 13) } }
+        }
+        ForEach(model.board.modelOptions) { option in
+          Button {
+            modelChoice = option.id
+            reconcileEffort()
+          } label: {
+            HStack { Text("\(option.name) · \(option.providerName)"); if modelChoice == option.id { DSGlyph(.check, size: 13) } }
+          }
+        }
+      } label: {
+        targetRow(title: String(localized: "Model"), value: modelMenuLabel)
+      }
+      .accessibilityIdentifier("board-new-model-menu")
+      Menu {
+        Button { effortChoice = "" } label: {
+          HStack { Text("Model default"); if effortChoice.isEmpty { DSGlyph(.check, size: 13) } }
+        }
+        ForEach(effortChoices) { option in
+          Button { effortChoice = option.id } label: {
+            HStack { Text(option.name); if effortChoice == option.id { DSGlyph(.check, size: 13) } }
+          }
+        }
+      } label: {
+        targetRow(title: String(localized: "Reasoning effort"), value: effortMenuLabel)
+      }
+      .disabled(selectedModelRoute == nil)
+      .accessibilityIdentifier("board-new-effort-menu")
+      if selectedModelRoute == nil {
+        Text("Choose a specific model to also pin a reasoning effort; left on defaults, the board catalog default applies.")
+          .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).dsMultiline()
+      }
+    }
+  }
+  private func targetRow(title: String, value: String) -> some View {
+    HStack(spacing: DS.Space.s) {
+      Text(title).font(DS.Typography.l1).foregroundStyle(DSColor.onSurface)
+      Spacer(minLength: DS.Space.s)
+      Text(value).font(DS.Typography.l2).foregroundStyle(DSColor.secondaryLabel).lineLimit(1).truncationMode(.middle)
+      DSGlyph(.navArrowDown, size: 12).foregroundStyle(DSColor.tertiaryLabel)
+    }
+    .padding(.horizontal, DS.Space.m).frame(minHeight: DS.Metric.tapTarget, alignment: .leading)
+    .dsContentSurface(DS.Radius.chip).contentShape(Rectangle())
+  }
+  private func reconcileEffort() {
+    guard !effortChoice.isEmpty, let route = selectedModelRoute else { return }
+    if !BoardRules.supportsEffort(effortChoice, provider: route.provider, model: route.model, catalog: model.board.catalog) {
+      effortChoice = ""
+    }
   }
   @ViewBuilder private func field(
     _ label: LocalizedStringKey,
@@ -593,10 +670,16 @@ struct NewTaskSheet: View {
     }
   }
   private func create() {
-    let input = BoardNewTaskInput(title: trimmedTitle, description: description, prompt: trimmedPrompt, parentID: parentID)
+    guard canCreate else { return }
+    let input = BoardNewTaskInput(
+      title: trimmedTitle, description: description, prompt: trimmedPrompt, parentID: parentID,
+      model: selectedModelRoute == nil ? nil : modelChoice,
+      reasoningEffort: effortChoice.isEmpty ? nil : effortChoice)
     BoardHaptics.impact()
+    creating = true
     Task {
       let took = await model.board.apply(.createTask(input: input))
+      creating = false
       BoardHaptics.notify(succeeded: took)
       if took { dismiss() }
     }

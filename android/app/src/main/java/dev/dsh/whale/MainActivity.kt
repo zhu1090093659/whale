@@ -40,11 +40,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        (application as WhaleApplication).core.bridge.appForegrounded()
+        val app = application as WhaleApplication
+        app.services.setAppForeground(true)
+        app.core.bridge.appForegrounded()
     }
 
     override fun onStop() {
-        (application as WhaleApplication).core.bridge.appBackgrounded()
+        val app = application as WhaleApplication
+        app.services.setAppForeground(false)
+        app.core.bridge.appBackgrounded()
         super.onStop()
     }
 
@@ -54,8 +58,19 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent, importShare = true)
     }
 
+    /** Used by in-app multi-host todo rows so deep links also switch the bottom tab via WhaleAppRoot. */
+    fun openDeepLinkString(raw: String) {
+        val target = (application as WhaleApplication).services.routeExternalDeepLink(raw)
+        deepLink.value = null
+        deepLink.value = Uri.parse(target)
+    }
+
     private fun handleIntent(value: Intent?, importShare: Boolean) {
-        value?.data?.let { deepLink.value = it }
+        value?.data?.let { uri ->
+            val services = (application as WhaleApplication).services
+            val resolved = services.routeExternalDeepLink(uri.toString())
+            deepLink.value = Uri.parse(resolved)
+        }
         if (importShare && (value?.action == Intent.ACTION_SEND || value?.action == Intent.ACTION_SEND_MULTIPLE)) {
             val app = application as WhaleApplication
             lifecycleScope.launch {
@@ -67,7 +82,7 @@ class MainActivity : ComponentActivity() {
                         value.removeExtra(Intent.EXTRA_STREAM)
                     }
                 }.onFailure { error ->
-                    app.core.log.write("SHARE", "draft import failed: ${error.javaClass.simpleName}")
+                    app.core.log.write("SHARE", "draft import failed: " + error.javaClass.simpleName)
                 }
             }
         }

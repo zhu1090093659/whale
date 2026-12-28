@@ -1,7 +1,9 @@
+import Combine
 import Iconoir
 import PhotosUI
 import RemoteKit
 import SwiftUI
+import UniformTypeIdentifiers
 private struct SlashPanelHeightPreference: PreferenceKey {
   static let defaultValue: CGFloat = 0
   static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
@@ -106,6 +108,7 @@ private struct SlashCommandPanel: View {
 @Observable
 final class ComposerDraft {
   var text = ""
+  var cursorUTF16 = 0
 }
 struct SessionDetailView: View {
   @Environment(AppModel.self) private var model
@@ -152,6 +155,13 @@ struct SessionDetailView: View {
   @State private var cardOpening = WaitingCardPreferences.standard.opening
   @State private var cardOpeningIsRead = false
   @State private var approvalCardHeight: CGFloat = 0
+  @State private var linkedApprovalNotice: String?
+  @State private var draftHostID: String?
+  @State private var loadedDraftSessionID: String?
+  @State private var draftSaveTask: Task<Void, Never>?
+  @State private var showingQueue = false
+  @State private var showingGlobalSearch = false
+  @State private var pendingSearchOpen: String?
   @State private var anchors: [TurnAnchor] = []
   @State private var turnExcerpts: [UUID: String] = [:]
   @State private var anchorsBuiltFrom = AnchorShape()
@@ -232,7 +242,7 @@ struct SessionDetailView: View {
     waitingSheet = which
   }
   @ViewBuilder private var waitingStrip: some View {
-    let approvals = approvalOnThisPage == nil ? 0 : 1
+    let approvals = approvalsOnThisPage.count
     let questions = waitingQuestions.count
     if waitingSheet == nil, approvals + questions > 0 {
       DSBanner(
@@ -249,13 +259,15 @@ struct SessionDetailView: View {
         ? String(localized: "A question is waiting")
         : String(format: NSLocalizedString("%lld questions are waiting", comment: ""), questions)
     }
-    guard questions > 0 else { return String(localized: "An approval is waiting") }
-    return questions == 1
-      ? String(localized: "An approval and a question are waiting")
-      : String(format: NSLocalizedString("An approval and %lld questions are waiting", comment: ""), questions)
+    if questions == 0 {
+      return approvals == 1
+        ? String(localized: "An approval is waiting")
+        : String(format: NSLocalizedString("%lld approvals are waiting", comment: ""), approvals)
+    }
+    return String(format: NSLocalizedString("%1$lld approval(s) and %2$lld question(s) are waiting", comment: ""), approvals, questions)
   }
   private func presentWaitingCards() {
-    if let approval = approvalOnThisPage {
+    if let approval = approvalsOnThisPage.first {
       opener.note(.init(.approval, approval.id))
       openWaitingSheet(.approval)
       return
@@ -270,14 +282,14 @@ struct SessionDetailView: View {
     return min(questionStackIndex, waitingQuestions.count - 1)
   }
   private struct WaitingShape: Equatable {
-    var approval: String?
+    var approvals: [String]
     var questions: [String]
   }
-  private var waitingShape: WaitingShape { WaitingShape(approval: approvalOnThisPage?.id, questions: questionKeysOnThisPage) }
+  private var waitingShape: WaitingShape { WaitingShape(approvals: approvalsOnThisPage.map(\.id), questions: questionKeysOnThisPage) }
   private func presentArrivingCards() {
     guard cardOpeningIsRead, !pageIsPresenting else { return }
     guard
-      let next = opener.arrival(approval: approvalOnThisPage?.id, questions: questionKeysOnThisPage, opening: cardOpening)
+      let next = opener.arrival(approval: approvalsOnThisPage.first?.id, questions: questionKeysOnThisPage, opening: cardOpening)
     else { return }
     switch next.kind {
     case .approval: openWaitingSheet(.approval)
@@ -288,18 +300,18 @@ struct SessionDetailView: View {
     }
   }
   private func waitingCardsChanged() {
-    if waitingSheet == .approval, let id = approvalOnThisPage?.id { opener.note(.init(.approval, id)) }
+    if waitingSheet == .approval, let id = approvalsOnThisPage.first?.id { opener.note(.init(.approval, id)) }
     if waitingSheet == .question, let index = presentedQuestionIndex {
       opener.note(.init(.question, waitingQuestions[index].key))
     }
-    if waitingSheet == .approval, approvalOnThisPage == nil { waitingSheet = nil }
+    if waitingSheet == .approval, approvalsOnThisPage.isEmpty { waitingSheet = nil }
     if waitingSheet == .question, waitingQuestions.isEmpty { waitingSheet = nil }
     presentArrivingCards()
   }
   private func waitingSheetDismissed(_ dismissed: WaitingSheet) {
     switch dismissed {
     case .approval:
-      if let approval = approvalOnThisPage { opener.dismiss(.init(.approval, approval.id)) }
+      if let approval = approvalsOnThisPage.first { opener.dismiss(.init(.approval, approval.id)) }
     case .question:
       if let index = presentedQuestionIndex {
         let card = waitingQuestions[index]
@@ -311,15 +323,14 @@ struct SessionDetailView: View {
   }
   private var pageIsPresenting: Bool { waitingSheet != nil || anotherSheetIsPresenting }
   private var anotherSheetIsPresenting: Bool {
-    sheet != nil || showingPairing || showingThreads || showingTopicThreads || showingJobs || showingUsage || showingTurns
+    sheet != nil || showingPairing || showingThreads || showingTopicThreads || showingJobs || showingUsage || showingTurns || showingQueue || showingGlobalSearch
   }
-  private var approvalOnThisPage: SessionStore.ApprovalPrompt? {
-    guard let approval = model.store.approval, approval.sessionID == sessionID else { return nil }
-    return approval
+  private var approvalsOnThisPage: [SessionStore.ApprovalPrompt] {
+    model.store.pendingApprovalPrompts.filter { $0.sessionID == sessionID }
   }
   @ViewBuilder private var approvalSheet: some View {
-    if let approval = approvalOnThisPage {
-      ApprovalSheet(approval: approval)
+    if !approvalsOnThisPage.isEmpty {
+      ApprovalSheet(approvals: approvalsOnThisPage)
         .presentationDetents(approvalDetents).presentationDragIndicator(.visible).accessibilityIdentifier("approval-sheet")
     } else {
       Color.clear.task { waitingSheet = nil }
@@ -336,13 +347,14 @@ struct SessionDetailView: View {
   }
   private static let questionSheetAir = DS.Space.xxl + DS.Space.l
   private var approvalDetents: Set<PresentationDetent> {
+    if approvalsOnThisPage.count > 1 { return [.medium, .large] }
     guard approvalCardHeight > 0 else { return [.medium] }
     return [.height(approvalCardHeight + Self.approvalHead + Self.approvalSheetAir)]
   }
   private static let approvalHead = DS.Space.m + DS.Metric.tapTarget + DS.Space.s
   private static let approvalSheetAir = DS.Space.xl
   @ViewBuilder private var approvalMeasure: some View {
-    if let approval = approvalOnThisPage {
+    if let approval = approvalsOnThisPage.first {
       ApprovalCard(prompt: approval)
         .padding(.horizontal, DS.Space.l).frame(maxWidth: DS.Metric.contentColumn(for: widthClass))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -368,6 +380,10 @@ struct SessionDetailView: View {
         DSBanner(kind: notice.kind, failure: notice.failure).dsBannerChrome(reduceMotion: reduceMotion)
           .accessibilityIdentifier("question-notice")
       }
+      if let note = linkedApprovalNotice {
+        DSBanner(kind: .notice, text: note).dsBannerChrome(reduceMotion: reduceMotion)
+          .accessibilityIdentifier("linked-approval-notice")
+      }
       transcript(runningChildIDs: run.runningIDs)
       composer
     }
@@ -390,6 +406,16 @@ struct SessionDetailView: View {
       }
     }
     .task(id: sessionID) {
+      draftSaveTask?.cancel()
+      if let previous = loadedDraftSessionID, previous != sessionID, let hostID = draftHostID {
+        model.store.saveDraft(sessionID: previous, hostID: hostID, text: draft.text)
+      }
+      loadedDraftSessionID = sessionID
+      linkedApprovalNotice = nil
+      let hostID = await model.store.draftScopeHostID()
+      draftHostID = hostID
+      draft.text = model.store.loadDraft(sessionID: sessionID, hostID: hostID)
+      draft.cursorUTF16 = draft.text.utf16.count
       passedTopReach = false
       follow.follow()
       atTail = true
@@ -401,10 +427,15 @@ struct SessionDetailView: View {
       cardOpeningIsRead = true
       await model.store.open(sessionID: sessionID)
       revealLinkedQuestion()
+      await revealLinkedApproval()
       await model.jobs.load(scope: .session, sessionID: sessionID)
       presentArrivingCards()
     }
     .onChange(of: model.pendingAnswerKey) { _, _ in revealLinkedQuestion() }
+    .onChange(of: draft.text) { _, newText in scheduleDraftSave(newText) }
+    .onReceive(NotificationCenter.default.publisher(for: DeepLink.approvalNotificationName)) { _ in
+      Task { await revealLinkedApproval() }
+    }
     .onChange(of: model.store.selectedSessionID) { _, selected in
       guard selected != sessionID else { return }
       quotes = []
@@ -419,6 +450,10 @@ struct SessionDetailView: View {
       } else { presentArrivingCards() }
     }
     .onDisappear {
+      draftSaveTask?.cancel()
+      if let hostID = draftHostID, let loaded = loadedDraftSessionID {
+        model.store.saveDraft(sessionID: loaded, hostID: hostID, text: draft.text)
+      }
       model.shareNotice = nil
       model.questionNotice = nil
     }
@@ -442,6 +477,13 @@ struct SessionDetailView: View {
       }
     }
     .sheet(isPresented: $showingJobs) { JobsSheet(scope: .session, sessionID: sessionID) }
+    .sheet(isPresented: $showingQueue) { SessionQueueSheet(sessionID: sessionID) }
+    .sheet(isPresented: $showingGlobalSearch, onDismiss: openPendingSearchSession) {
+      GlobalSearchSheet { targetID in
+        pendingSearchOpen = targetID
+        showingGlobalSearch = false
+      }
+    }
     .sheet(isPresented: $showingUsage) { UsageCardSheet(sessionID: sessionID, totals: usageReadings) }
     .sheet(item: $waitingSheet, onDismiss: {
       if let closed = lastOpenedSheet { waitingSheetDismissed(closed) }
@@ -467,7 +509,7 @@ struct SessionDetailView: View {
     }
     .fileImporter(
       isPresented: $showingFiles,
-      allowedContentTypes: [.png, .jpeg, .webP, .gif, .image],
+      allowedContentTypes: [.item],
       allowsMultipleSelection: true
     ) { result in
       switch result {
@@ -535,6 +577,22 @@ struct SessionDetailView: View {
             Label { Text(jobsMenuTitle) } icon: { DSGlyph(.terminal, size: 15) }
           }
         }
+        if model.store.queueAvailable {
+          Button {
+            showingQueue = true
+          } label: {
+            Label { Text("Message queue") } icon: { DSGlyph(.list, size: 15) }
+          }
+          .accessibilityIdentifier("session-menu-queue")
+        }
+        if model.store.globalSearchAvailable {
+          Button {
+            showingGlobalSearch = true
+          } label: {
+            Label { Text("Search all sessions") } icon: { DSGlyph(.search, size: 15) }
+          }
+          .accessibilityIdentifier("session-menu-global-search")
+        }
       } label: {
         DSGlyph(.moreHorizCircle, size: 17).foregroundStyle(DSColor.accent)
           .frame(width: DS.Metric.barGlyphSlot, height: DS.Metric.tapTarget).contentShape(Rectangle())
@@ -572,12 +630,39 @@ struct SessionDetailView: View {
       AttachmentSourceSheet(
         cameraAvailable: CameraPicker.isAvailable,
         pasteAvailable: UIPasteboard.general.hasImages,
-        isEnabled: attachmentsEnabled
+        isEnabled: attachmentsEnabled,
+        filesEnabled: filesSourceEnabled,
+        allowsNonImageFiles: model.store.promptFilesAvailable
       ) { source in
         pendingSource = source
         sheet = nil
       }
     }
+  }
+  private func scheduleDraftSave(_ text: String) {
+    draftSaveTask?.cancel()
+    guard let hostID = draftHostID else { return }
+    draftSaveTask = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(250))
+      guard !Task.isCancelled else { return }
+      model.store.saveDraft(sessionID: sessionID, hostID: hostID, text: text)
+    }
+  }
+  private func revealLinkedApproval() async {
+    guard let aid = DeepLink.consumeApprovalID(sessionID: sessionID) else { return }
+    linkedApprovalNotice = nil
+    let open = await model.store.approvalStillOpen(sessionID: sessionID, approvalID: aid)
+    if open, approvalsOnThisPage.contains(where: { $0.id == aid }) {
+      opener.note(.init(.approval, aid))
+      openWaitingSheet(.approval)
+    } else {
+      linkedApprovalNotice = String(localized: "That approval is no longer waiting on the host.")
+    }
+  }
+  private func openPendingSearchSession() {
+    guard let target = pendingSearchOpen else { return }
+    pendingSearchOpen = nil
+    openThreadSessionID = target
   }
   private func openPendingThread() {
     guard let childID = pendingThreadOpen else { return }
@@ -657,18 +742,32 @@ struct SessionDetailView: View {
   private func importFile(_ url: URL) {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-    guard let attachment = AttachmentLoader.draft(fromFile: url) else {
-      model.store.reportComposerFailure(
-      String(
-        format: NSLocalizedString("%@ could not be read as an image", comment: ""),
-        url.lastPathComponent))
+    if AttachmentMedia.mediaType(for: url) != nil {
+      guard let attachment = AttachmentLoader.draft(fromFile: url) else {
+        model.store.reportComposerFailure(
+        String(
+          format: NSLocalizedString("%@ could not be read as an image", comment: ""),
+          url.lastPathComponent))
+        return
+      }
+      if let refusal = AttachmentSizeGate.refusal(attachment) {
+        model.store.reportComposerFailure(refusal)
+        return
+      }
+      model.store.addAttachment(attachment)
       return
     }
-    if let refusal = AttachmentSizeGate.refusal(attachment) {
-      model.store.reportComposerFailure(refusal)
+    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+    if let size, size > FileAttachmentLimits.maxRawBytes {
+      model.store.reportComposerFailure(FileAttachmentError.overSizeLimit.localizedDescription)
       return
     }
-    model.store.addAttachment(attachment)
+    guard let data = try? Data(contentsOf: url) else {
+      model.store.reportComposerFailure(String(format: NSLocalizedString("%@ could not be read.", comment: ""), url.lastPathComponent))
+      return
+    }
+    let mime = UTType(filenameExtension: url.pathExtension.lowercased())?.preferredMIMEType ?? "application/octet-stream"
+    _ = model.store.addFile(data: data, name: url.lastPathComponent, mediaType: mime)
   }
   private func transcript(runningChildIDs: Set<String>) -> some View {
     let headPlacements = placements
@@ -987,7 +1086,7 @@ struct SessionDetailView: View {
   }
   private static func trailingCardAnchor(_ key: String) -> String { "tail-surface:" + key }
   private var rowTransition: AnyTransition { reduceMotion ? .opacity : .opacity.combined(with: .offset(y: DS.Space.s)) }
-  private var approvalPresent: Bool { approvalOnThisPage != nil }
+  private var approvalPresent: Bool { !approvalsOnThisPage.isEmpty }
   private var transientKey: String {
     "\(model.store.aligning)|\(approvalPresent)|\(waitingQuestions.isEmpty)"
       + "|\(model.store.historyExplanation ?? "")|\(model.store.olderHistoryNote ?? "")"
@@ -1027,6 +1126,14 @@ struct SessionDetailView: View {
             model.store.removeAttachment(id: id)
           }
         }
+        if !model.store.pendingFiles.isEmpty {
+          DraftFileStrip(
+            files: model.store.pendingFiles,
+            isEnabled: !model.store.stagingFiles
+          ) { id in
+            model.store.removeFile(id: id)
+          }
+        }
         ComposerDraftArea(
           box: draft,
           isEditable: model.store.selectedSessionID != nil,
@@ -1043,13 +1150,22 @@ struct SessionDetailView: View {
       }
       .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xs).dsGlass(.composer, cornerRadius: DS.Radius.panel)
       .overlay(alignment: .topLeading) {
-        ComposerSlashOverlay(
-          box: draft,
-          commandsAvailable: model.store.commandsAvailable,
-          cap: slashPanelCap,
-          reduceMotion: reduceMotion,
-          onPick: { item in completeDraft(with: item) }
-        )
+        ZStack(alignment: .topLeading) {
+          ComposerSlashOverlay(
+            box: draft,
+            commandsAvailable: model.store.commandsAvailable,
+            cap: slashPanelCap,
+            reduceMotion: reduceMotion,
+            onPick: { item in completeDraft(with: item) }
+          )
+          ComposerReferenceOverlay(
+            sessionID: sessionID,
+            workspaceRoot: referenceWorkspaceRoot,
+            box: draft,
+            cap: slashPanelCap,
+            reduceMotion: reduceMotion
+          )
+        }
       }
       statusLine
     }
@@ -1105,8 +1221,9 @@ struct SessionDetailView: View {
         ComposerSendKey(
           box: draft,
           sessionSelected: model.store.selectedSessionID != nil,
-          carriesOtherContent: !model.store.pendingAttachments.isEmpty || !quotes.isEmpty,
+          carriesOtherContent: !model.store.pendingAttachments.isEmpty || !model.store.pendingFiles.isEmpty || !quotes.isEmpty,
           running: model.store.turnRunning,
+          staging: model.store.stagingFiles,
           onSend: { send() }
         )
       }
@@ -1229,6 +1346,12 @@ struct SessionDetailView: View {
   }
   private var isLocked: Bool { !model.store.link.isLive || !model.store.paired || model.store.selectedSessionID == nil }
   private var attachmentsEnabled: Bool { model.store.selectedSessionID != nil && !model.store.turnRunning }
+  private var filesSourceEnabled: Bool {
+    model.store.selectedSessionID != nil && !model.store.stagingFiles && (attachmentsEnabled || model.store.promptFilesAvailable)
+  }
+  private var referenceWorkspaceRoot: String? {
+    model.store.sessions.first(where: { $0.id == sessionID })?.workspacePath
+  }
   private var permissionControlsEnabled: Bool {
     !isLocked && !model.store.turnRunning && !model.store.permissionSupport.isRefused
   }
@@ -1244,7 +1367,10 @@ struct SessionDetailView: View {
       Task {
         let composed = ProseQuoteComposition.prompt(quotes, question: text) ?? text
         if await model.store.send(composed) {
+          draftSaveTask?.cancel()
           draft.text = ""
+          draft.cursorUTF16 = 0
+          if let hostID = draftHostID { model.store.clearDraft(sessionID: sessionID, hostID: hostID) }
           quotes = []
           quotesOpenThread = false
         }
@@ -1427,6 +1553,10 @@ private struct ComposerDraftArea: View {
         placeholder: "Send a message or create a task; enter / to call commands and skills",
         isEditable: isEditable,
         focus: focus,
+        cursorUTF16: box.cursorUTF16,
+        onCursorChange: { offset in
+          if box.cursorUTF16 != offset { box.cursorUTF16 = offset }
+        },
         onPasteImages: onPasteImages
       )
     }
@@ -1473,6 +1603,7 @@ private struct ComposerSendKey: View {
   let sessionSelected: Bool
   let carriesOtherContent: Bool
   let running: Bool
+  var staging: Bool = false
   let onSend: () -> Void
   var body: some View {
     DSActionButton(
@@ -1485,7 +1616,7 @@ private struct ComposerSendKey: View {
       slot: DS.Metric.composerSlot,
       bare: true
     ) { onSend() }
-    .accessibilityValue(running ? String(localized: "Queued after this turn") : "").disabled(!canSend)
+    .accessibilityValue(running ? String(localized: "Queued after this turn") : "").disabled(!canSend || staging)
   }
   private var canSend: Bool {
     Self.canSend(text: box.text, sessionSelected: sessionSelected, carriesOther: carriesOtherContent)
@@ -1506,32 +1637,57 @@ struct ApprovalCard: View {
           .foregroundStyle(DSColor.onSurface)
       }
       Text(prompt.summary).font(DS.Typography.l2).foregroundStyle(DSColor.onSurface).dsMultiline()
+      if let reason = prompt.reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty, reason != prompt.summary {
+        Text(reason).font(DS.Typography.l3).foregroundStyle(DSColor.secondaryLabel).dsMultiline()
+      }
+      if prompt.callID != nil || prompt.createdAt != nil {
+        HStack(spacing: DS.Space.s) {
+          if let callID = prompt.callID {
+            Text(callID).font(DS.Typography.l4.monospaced()).foregroundStyle(DSColor.tertiaryLabel).lineLimit(1)
+          }
+          Spacer(minLength: 0)
+          if let createdAt = prompt.createdAt {
+            Text(DSRelativeTime.string(Date(timeIntervalSince1970: createdAt / 1000))).font(DS.Typography.l4)
+              .foregroundStyle(DSColor.tertiaryLabel).lineLimit(1)
+          }
+        }
+      }
       HStack(spacing: DS.Space.s) {
         DSActionButton(title: "Allow once", role: .primary, onGlass: true) {
-          Task { await model.store.resolveApproval(ProtocolV1.ApprovalDecision.allowedOnce) }
+          Task { await model.store.resolveApproval(ProtocolV1.ApprovalDecision.allowedOnce, id: prompt.id) }
         }
+        .accessibilityIdentifier("approval-allow-" + prompt.id)
         DSActionButton(title: "Reject", role: .secondary, onGlass: true) {
-          Task { await model.store.resolveApproval(ProtocolV1.ApprovalDecision.rejected) }
+          Task { await model.store.resolveApproval(ProtocolV1.ApprovalDecision.rejected, id: prompt.id) }
         }
+        .accessibilityIdentifier("approval-reject-" + prompt.id)
       }
     }
     .padding(DS.Space.m).dsLeading().dsContentSurface(DS.Radius.card)
+    .accessibilityIdentifier("approval-card-" + prompt.id)
   }
 }
 struct ApprovalSheet: View {
-  let approval: SessionStore.ApprovalPrompt
+  let approvals: [SessionStore.ApprovalPrompt]
   @Environment(\.dismiss) private var dismiss
   @Environment(\.widthClass) private var widthClass
   var body: some View {
     VStack(spacing: DS.Space.s) {
       HStack(spacing: DS.Space.s) {
         Text("Approval").font(DS.Typography.l1Title).foregroundStyle(DSColor.onSurface)
+        if approvals.count > 1 {
+          DSBadge(text: String(approvals.count), role: .accent).accessibilityIdentifier("approval-sheet-count")
+        }
         Spacer(minLength: DS.Space.s)
         DSIconButton(icon: .xmark, accessibilityLabel: "Close the approval") { dismiss() }
       }
       ScrollView {
-        ApprovalCard(prompt: approval)
-          .frame(maxWidth: DS.Metric.contentColumn(for: widthClass)).frame(maxWidth: .infinity)
+        LazyVStack(spacing: DS.Space.m) {
+          ForEach(approvals) { prompt in
+            ApprovalCard(prompt: prompt)
+          }
+        }
+        .frame(maxWidth: DS.Metric.contentColumn(for: widthClass)).frame(maxWidth: .infinity)
       }
       .scrollBounceBehavior(.basedOnSize)
     }
@@ -1945,6 +2101,7 @@ private struct TaskMessageRow: View {
   let text: String
   let time: Double?
   var onOpenPeer: ((String) -> Void)?
+  @State private var closingExpanded = false
   @Environment(\.widthClass) private var widthClass
   private enum Layout {
     static let padding = DS.Space.m
@@ -1958,7 +2115,9 @@ private struct TaskMessageRow: View {
   }
   private var identifier: String { "task-row-\(task.kind.rawValue)" }
   @ViewBuilder var body: some View {
-    if let peer {
+    if task.isNotice {
+      notice.accessibilityElement(children: .contain).accessibilityIdentifier(identifier)
+    } else if let peer {
       shape
         .contentShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
         .onTapGesture { onOpenPeer?(peer) }.accessibilityElement(children: .contain).accessibilityAddTraits(.isButton)
@@ -1985,12 +2144,41 @@ private struct TaskMessageRow: View {
     }
     .padding(Layout.padding).dsLeading().dsContentSurface(DS.Radius.card)
   }
-  private var notice: some View {
+  @ViewBuilder private var notice: some View {
+    let closing = SubagentClosingPreview(text: text)
     VStack(alignment: .leading, spacing: 0) {
       directionLine
-      if !text.isEmpty {
-        prose(text, tone: DSColor.secondaryLabel)
-          .padding(.top, Layout.headerToBody)
+      if closing.hasToggleableContent {
+        Button { closingExpanded.toggle() } label: {
+          HStack(spacing: DS.Space.xs) {
+            Text(closingExpanded ? String(localized: "Hide closing message") : String(localized: "Closing message"))
+              .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).lineLimit(1)
+            Spacer(minLength: DS.Space.s)
+            DSFoldChevron(isOpen: closingExpanded).dsOpticalMark(.l4).accessibilityHidden(true)
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).padding(.top, Layout.headerToBody)
+        .accessibilityValue(closingExpanded ? String(localized: "expanded") : String(localized: "collapsed"))
+        .accessibilityHint(closingExpanded ? String(localized: "Collapses the closing message") : String(localized: "Expands the full closing message"))
+        .accessibilityIdentifier("task-notice-closing-toggle")
+        if closingExpanded {
+          prose(closing.closingMessage, tone: DSColor.onSurface).padding(.top, DS.Space.xs)
+        } else {
+          Text(closing.previewText).font(DS.Typography.l3).foregroundStyle(DSColor.secondaryLabel)
+            .lineLimit(2).dsLeading().padding(.top, DS.Space.xs)
+        }
+      }
+      if let peer {
+        Button { onOpenPeer?(peer) } label: {
+          HStack(spacing: DS.Space.xs) {
+            Text("Open the session that started it").font(DS.Typography.l4).foregroundStyle(DSColor.accentText)
+            DSGlyph(.navArrowRight, size: 13).foregroundStyle(DSColor.tertiaryLabel).accessibilityHidden(true)
+          }
+        }
+        .buttonStyle(.plain).padding(.top, Layout.bodyToFooter)
+        .accessibilityHint(String(localized: "Opens that session"))
+        .accessibilityIdentifier("task-notice-open-peer")
       }
     }
     .padding(Layout.padding).dsLeading().dsContentSurface(DS.Radius.card)
@@ -2244,5 +2432,308 @@ private extension SessionForkRefusal {
       format: NSLocalizedString(template, comment: ""),
       arguments: arguments.map { NSLocalizedString($0, comment: "") as CVarArg }
     )
+  }
+}
+
+private struct ComposerReferenceOverlay: View {
+  @Environment(AppModel.self) private var model
+  let sessionID: String
+  let workspaceRoot: String?
+  let box: ComposerDraft
+  let cap: CGFloat
+  let reduceMotion: Bool
+
+  var body: some View {
+    let token = FileMentionGrammar.activeToken(in: box.text, cursorUTF16: box.cursorUTF16)
+    Group {
+      if let token, model.store.fileReferencesAvailable {
+        panel(token: token)
+          .frame(height: cap, alignment: .bottom)
+          .offset(y: -cap - DS.Space.xxs)
+          .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: DS.Space.s)))
+          .task(id: taskKey(token: token)) {
+            _ = await model.store.loadFileReferences(query: token.query, sessionID: sessionID)
+          }
+      }
+    }
+    .animation(DS.Motion.enter(reduceMotion: reduceMotion), value: token != nil)
+  }
+
+  private func taskKey(token: ActiveMentionToken) -> String {
+    sessionID + "|" + (token.quoted ? "q" : "u") + "|" + token.query
+  }
+
+  @ViewBuilder private func panel(token: ActiveMentionToken) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: DS.Space.s) {
+        Text(headerTitle(token: token)).font(DS.Typography.l4.monospaced())
+          .foregroundStyle(DSColor.tertiaryLabel).lineLimit(1)
+        if model.store.fileReferencesLoading { ProgressView().controlSize(.mini).accessibilityHidden(true) }
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.s)
+      if let error = model.store.fileReferencesError, !model.store.fileReferencesLoading {
+        Text(error).font(DS.Typography.l4).foregroundStyle(DSColor.secondaryLabel).lineLimit(2)
+          .padding(.horizontal, DS.Space.m).padding(.bottom, DS.Space.xs)
+      } else if model.store.fileReferenceCandidates.isEmpty && !model.store.fileReferencesLoading {
+        Text("No matching files in this workspace").font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+          .padding(.horizontal, DS.Space.m).padding(.bottom, DS.Space.s)
+      }
+      ScrollView {
+        LazyVStack(spacing: 0) {
+          ForEach(Array(model.store.fileReferenceCandidates.enumerated()), id: \.offset) { entry in
+            candidateRow(candidate: entry.element, index: entry.offset, token: token)
+          }
+        }
+      }
+      .scrollIndicators(.visible)
+    }
+    .frame(maxHeight: cap, alignment: .top)
+    .dsContentSurface(DS.Radius.panel)
+    .accessibilityElement(children: .contain).accessibilityIdentifier("reference-panel")
+  }
+
+  private func headerTitle(token: ActiveMentionToken) -> String {
+    token.quoted ? "@\"" + token.query : "@" + token.query
+  }
+
+  private func candidateRow(candidate: FileReferenceCandidate, index: Int, token: ActiveMentionToken) -> some View {
+    HStack(spacing: DS.Space.xs) {
+      Button { choose(candidate) } label: {
+        HStack(spacing: DS.Space.s) {
+          DSGlyph(candidate.kind == .directory ? .folder : .page, size: 15)
+            .foregroundStyle(DSColor.supporting).frame(width: DS.Metric.iconGlyph)
+          VStack(alignment: .leading, spacing: DS.Space.xxs) {
+            Text(candidate.kind == .directory ? candidate.name + "/" : candidate.name)
+              .font(DS.Typography.l2).foregroundStyle(DSColor.onSurface).lineLimit(1).truncationMode(.middle)
+            if !candidate.parentPath.isEmpty {
+              Text(candidate.parentPath).font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).lineLimit(1).truncationMode(.middle)
+            }
+          }
+          Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      if candidate.kind == .directory {
+        Button { settle(candidate) } label: {
+          Text("Insert").font(DS.Typography.l4.weight(.semibold)).foregroundStyle(DSColor.accentText)
+            .frame(minWidth: DS.Metric.tapTarget, minHeight: DS.Metric.tapTarget)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(String(localized: "Insert folder path into the draft"))
+        .accessibilityIdentifier("reference-folder-insert-" + String(index))
+      }
+    }
+    .padding(.horizontal, DS.Space.m).frame(minHeight: DS.Metric.tapTarget)
+    .accessibilityIdentifier("reference-item-" + String(index))
+  }
+
+  private func choose(_ candidate: FileReferenceCandidate) {
+    if candidate.kind == .directory {
+      guard let result = FileMentionGrammar.drill(candidate: candidate, in: box.text, cursorUTF16: box.cursorUTF16) else { return }
+      box.cursorUTF16 = result.cursorUTF16
+      box.text = result.text
+    } else {
+      settle(candidate)
+    }
+  }
+
+  private func settle(_ candidate: FileReferenceCandidate) {
+    guard let result = FileMentionGrammar.insertAbsoluteMention(
+      candidate: candidate, workspaceRoot: workspaceRoot, in: box.text, cursorUTF16: box.cursorUTF16
+    ) else {
+      model.store.reportComposerFailure(String(localized: "That path cannot be written as a mention."))
+      return
+    }
+    box.cursorUTF16 = result.cursorUTF16
+    box.text = result.text
+  }
+}
+
+private struct SessionQueueSheet: View {
+  @Environment(AppModel.self) private var model
+  let sessionID: String
+  @State private var editingItemID: String?
+  @State private var editingText = ""
+  @State private var actingItemID: String?
+
+  private var items: [SessionQueueItem] {
+    model.store.sessionQueue?.sessionID == sessionID ? model.store.sessionQueue?.items ?? [] : []
+  }
+
+  var body: some View {
+    DSSheetScaffold(title: "Message queue") {
+      List {
+        if let snapshot = model.store.sessionQueue, snapshot.sessionID == sessionID {
+          Section {
+            HStack {
+              Text(snapshot.running ? "Session is running" : "Session is idle").foregroundStyle(DSColor.secondaryLabel)
+              Spacer()
+              if model.store.queueEditAvailable {
+                Button("Resume queue") {
+                  Task { _ = await model.store.resumeSessionQueue(sessionID: sessionID) }
+                }
+                .accessibilityIdentifier("queue-resume")
+              }
+            }
+          }
+        }
+        if let error = model.store.queueError {
+          Section { Text(error).font(DS.Typography.l3).foregroundStyle(DSColor.secondaryLabel) }
+        }
+        Section {
+          if model.store.queueLoading && items.isEmpty {
+            ProgressView().accessibilityIdentifier("queue-loading")
+          } else if items.isEmpty {
+            Text("No queued messages for this session.").foregroundStyle(DSColor.tertiaryLabel)
+          } else {
+            ForEach(Array(items.enumerated()), id: \.offset) { entry in
+              queueRow(entry.element)
+            }
+          }
+        }
+      }
+      .task { _ = await model.store.refreshSessionQueue(sessionID: sessionID) }
+    }
+    .accessibilityIdentifier("session-queue-sheet")
+  }
+
+  @ViewBuilder private func queueRow(_ item: SessionQueueItem) -> some View {
+    VStack(alignment: .leading, spacing: DS.Space.xs) {
+      if editingItemID == item.itemID {
+        TextField("Message text", text: $editingText, axis: .vertical).lineLimit(2...8)
+        HStack(spacing: DS.Space.m) {
+          Button("Save") {
+            let newText = editingText
+            Task {
+              let ok = await model.store.updateQueueItem(sessionID: sessionID, itemID: item.itemID, action: .edit(text: newText))
+              if ok { editingItemID = nil; editingText = "" }
+            }
+          }
+          .disabled(editingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || actingItemID != nil)
+          .accessibilityIdentifier("queue-edit-save")
+          Button("Cancel", role: .cancel) { editingItemID = nil; editingText = "" }
+        }
+      } else {
+        Text(item.text).font(DS.Typography.l1).foregroundStyle(DSColor.onSurface).dsMultiline()
+        HStack(spacing: DS.Space.m) {
+          Text(item.placement).font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+          Spacer(minLength: DS.Space.s)
+          if model.store.queueEditAvailable {
+            Button("Edit") { editingItemID = item.itemID; editingText = item.text }
+              .font(DS.Typography.l3)
+              .disabled(actingItemID != nil)
+              .accessibilityIdentifier("queue-edit")
+            Button("Remove", role: .destructive) {
+              actingItemID = item.itemID
+              Task {
+                _ = await model.store.updateQueueItem(sessionID: sessionID, itemID: item.itemID, action: .remove)
+                actingItemID = nil
+              }
+            }
+            .font(DS.Typography.l3).disabled(actingItemID != nil)
+            .accessibilityIdentifier("queue-remove")
+          }
+        }
+      }
+    }
+    .padding(.vertical, DS.Space.xxs)
+  }
+}
+
+private struct GlobalSearchSheet: View {
+  @Environment(AppModel.self) private var model
+  let onOpen: (String) -> Void
+  @State private var query = ""
+  @State private var archived: GlobalSearchArchived = .exclude
+  @State private var page: GlobalSearchPage?
+  @State private var loading = false
+  @State private var searchError: String?
+  @State private var generation = 0
+  @State private var searchTask: Task<Void, Never>?
+
+  var body: some View {
+    DSSheetScaffold(title: "Search all sessions") {
+      VStack(spacing: 0) {
+        HStack(spacing: DS.Space.s) {
+          TextField("Search sessions", text: $query)
+            .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+            .accessibilityIdentifier("global-search-input")
+          Picker("Archived", selection: $archived) {
+            Text("Active").tag(GlobalSearchArchived.exclude)
+            Text("All").tag(GlobalSearchArchived.include)
+            Text("Archived only").tag(GlobalSearchArchived.only)
+          }
+          .pickerStyle(.menu).accessibilityIdentifier("global-search-archived")
+        }
+        .padding(.horizontal, DS.Space.l).padding(.bottom, DS.Space.s)
+        if let searchError {
+          Text(searchError).font(DS.Typography.l4).foregroundStyle(DSStatusRole.danger.textColor)
+            .dsLeading().padding(.horizontal, DS.Space.l).padding(.bottom, DS.Space.xs)
+        }
+        if let page, !page.available {
+          Text("Search index is not enabled on this host.").font(DS.Typography.l4)
+            .foregroundStyle(DSColor.secondaryLabel).dsLeading().padding(.horizontal, DS.Space.l)
+        }
+        List {
+          if let results = page?.items, !results.isEmpty {
+            ForEach(Array(results.enumerated()), id: \.offset) { entry in
+              Button { onOpen(entry.element.sessionID) } label: {
+                VStack(alignment: .leading, spacing: DS.Space.xxs) {
+                  Text(entry.element.title ?? model.store.titles[entry.element.sessionID] ?? String(localized: "Untitled session"))
+                    .font(DS.Typography.l2).foregroundStyle(DSColor.onSurface).lineLimit(1)
+                  Text(entry.element.snippet).font(DS.Typography.l3).foregroundStyle(DSColor.secondaryLabel).lineLimit(3).dsMultiline()
+                }
+              }
+              .accessibilityIdentifier("global-search-result-" + String(entry.offset))
+            }
+          }
+          if let page, page.hasMore, page.nextCursor != nil {
+            Button(loading ? "Searching…" : "Load more") { runSearch(reset: false) }
+              .disabled(loading).accessibilityIdentifier("global-search-more")
+          } else if loading {
+            ProgressView()
+          }
+        }
+        .listStyle(.plain)
+      }
+      .onChange(of: query) { _, _ in runSearch(reset: true, debounce: true) }
+      .onChange(of: archived) { _, _ in runSearch(reset: true) }
+      .onDisappear { searchTask?.cancel() }
+    }
+  }
+
+  private func runSearch(reset: Bool, debounce: Bool = false) {
+    searchTask?.cancel()
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { page = nil; searchError = nil; loading = false; generation &+= 1; return }
+    let cursor = reset ? nil : page?.nextCursor
+    if reset { page = nil }
+    loading = true
+    searchError = nil
+    searchTask = Task { @MainActor in
+      if debounce { try? await Task.sleep(for: .milliseconds(300)) }
+      guard !Task.isCancelled else { return }
+      generation &+= 1
+      let token = generation
+      do {
+        let result = try await model.store.globalSearch(
+          query: trimmed, archived: archived == .exclude ? nil : archived, limit: GlobalSearchRequest.defaultLimit, cursor: cursor)
+        guard !Task.isCancelled, token == generation else { return }
+        if reset || page == nil {
+          page = result
+        } else if let existing = page {
+          page = GlobalSearchPage(
+            items: existing.items + result.items, hasMore: result.hasMore, available: result.available,
+            complete: result.complete, nextCursor: result.nextCursor)
+        }
+        loading = false
+      } catch {
+        guard !Task.isCancelled, token == generation else { return }
+        searchError = error.localizedDescription
+        loading = false
+      }
+    }
   }
 }

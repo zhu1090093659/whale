@@ -194,8 +194,11 @@ object TranscriptStream {
         fromPerson: Boolean = true,
         sourceKind: String? = "user",
         turn: Int? = null,
+        messageId: String? = null,
+        requestId: String? = null,
+        files: List<MessageAttachment> = emptyList(),
     ): List<TranscriptItem> {
-        if (text.isEmpty() && attachments.isEmpty()) return rows
+        if (text.isEmpty() && attachments.isEmpty() && files.isEmpty()) return rows
         val next = settleStreamingRows(rows).toMutableList()
         next.add(
             TranscriptItem(
@@ -206,6 +209,9 @@ object TranscriptStream {
                 turn = turn,
                 sourceKind = sourceKind,
                 jobNotice = JobNotice.matching(sourceKind, text),
+                messageId = messageId,
+                requestId = requestId,
+                fileAttachments = files,
             ),
         )
         return next
@@ -428,21 +434,28 @@ object SnapshotRenderer {
                         val task = TaskMessage.inbound(actor, data.obj("source")?.string("form"), text)
                         if (task != null) {
                             TranscriptStream.appendTaskMessageInPlace(items, task, text, time, turnNum, entrySeq)
-                        } else if (text.isNotEmpty()) {
-                            val sourceKind = actor?.sourceKind ?: data.obj("source")?.string("kind")
-                            items.add(
-                                TranscriptItem(
-                                    kind = TranscriptItem.Kind.USER,
-                                    text = text,
-                                    time = time,
-                                    fromPerson = actor?.kind == MessageActor.Kind.HUMAN,
-                                    turn = turnNum,
-                                    sourceKind = sourceKind,
-                                    seq = entrySeq,
-                                    jobNotice = JobNotice.matching(sourceKind, text),
-                                    attachments = messageAttachments(data).ifEmpty { null },
-                                ),
-                            )
+                        } else {
+                            val images = messageAttachments(data)
+                            val files = messageFileAttachments(data)
+                            if (text.isNotEmpty() || images.isNotEmpty() || files.isNotEmpty()) {
+                                val sourceKind = actor?.sourceKind ?: data.obj("source")?.string("kind")
+                                items.add(
+                                    TranscriptItem(
+                                        kind = TranscriptItem.Kind.USER,
+                                        text = text,
+                                        time = time,
+                                        fromPerson = actor?.kind == MessageActor.Kind.HUMAN,
+                                        turn = turnNum,
+                                        sourceKind = sourceKind,
+                                        seq = entrySeq,
+                                        jobNotice = JobNotice.matching(sourceKind, text),
+                                        attachments = images.ifEmpty { null },
+                                        fileAttachments = files,
+                                        messageId = data.string("id")?.takeIf { it.isNotEmpty() },
+                                        requestId = data.obj("source")?.string("rpcId")?.takeIf { it.isNotEmpty() },
+                                    ),
+                                )
+                            }
                         }
                     }
                     "subagent/catalog" -> {
@@ -627,7 +640,29 @@ object SnapshotRenderer {
             MessageAttachment(id, ref.string("mediaType") ?: "", ref.string("name"))
         }
         if (fromBlocks.isNotEmpty()) return fromBlocks
-        return message.array("attachments").orEmpty().mapNotNull { (it as? JsonObject)?.let(MessageAttachment::fromJson) }
+        return message.array("attachments").orEmpty().mapNotNull { row ->
+            val obj = row as? JsonObject ?: return@mapNotNull null
+            if (obj.string("type") == "file") return@mapNotNull null
+            MessageAttachment.fromJson(obj)
+        }
+    }
+
+    fun messageFileAttachments(data: JsonObject): List<MessageAttachment> {
+        val message = data.obj("message") ?: data
+        val out = LinkedHashMap<String, MessageAttachment>()
+        for (row in message.array("content").orEmpty()) {
+            val block = row as? JsonObject ?: continue
+            if (block.string("type") != "file") continue
+            val ref = block.obj("attachment") ?: block
+            val id = ref.string("attachmentId")?.takeIf { it.isNotEmpty() } ?: continue
+            out[id] = MessageAttachment(id, ref.string("mediaType") ?: "application/octet-stream", ref.string("name"), ref["bytes"].longOrNull)
+        }
+        for (row in data.array("files").orEmpty()) {
+            val obj = row as? JsonObject ?: continue
+            val id = obj.string("attachmentId")?.takeIf { it.isNotEmpty() } ?: continue
+            out[id] = MessageAttachment(id, obj.string("mediaType") ?: "application/octet-stream", obj.string("name"), obj["bytes"].longOrNull)
+        }
+        return out.values.toList()
     }
 
     fun messageText(data: JsonObject): String {
@@ -703,6 +738,41 @@ object SnapshotMerge {
 
     fun carriedCalls(rows: List<TranscriptItem>): Set<String> =
         rows.mapNotNull { if (it.kind == TranscriptItem.Kind.TOOL_CALL && it.callId.isNotEmpty()) it.callId else null }.toSet()
+
+    /** Merge duplicate user/host rows by durable journal entry.seq or host message.id without losing optimistic ids. */
+    fun dedupeBySeqAndMessage(rows: List<TranscriptItem>): List<TranscriptItem> {
+        val result = ArrayList<TranscriptItem>()
+        val indexByKey = HashMap<String, Int>()
+        for (row in rows) {
+            // One assistant/message entry seq can expand into reasoning + text rows; identity dedupe
+            // is for user-message echoes (optimistic / live delta vs durable snapshot overlap).
+            val keys = if (row.kind != TranscriptItem.Kind.USER) emptyList() else buildList {
+                row.seq?.let { add("seq:$it") }
+                row.messageId?.takeIf { it.isNotEmpty() }?.let { add("mid:$it") }
+            }
+            val hit = keys.firstNotNullOfOrNull { indexByKey[it] }
+            if (hit == null) {
+                val idx = result.size
+                result.add(row)
+                keys.forEach { indexByKey[it] = idx }
+            } else {
+                val existing = result[hit]
+                val merged = row.copy(
+                    id = existing.id,
+                    attachments = if (!row.attachments.isNullOrEmpty()) row.attachments else existing.attachments,
+                    fileAttachments = row.fileAttachments.ifEmpty { existing.fileAttachments },
+                    messageId = row.messageId ?: existing.messageId,
+                    requestId = existing.requestId ?: row.requestId,
+                    delivery = if (row.delivery == null) null else existing.delivery,
+                    deliveryFailure = if (row.delivery == null) null else existing.deliveryFailure,
+                    outboxEntryId = if (row.delivery == null) null else existing.outboxEntryId,
+                )
+                result[hit] = merged
+                keys.forEach { indexByKey[it] = hit }
+            }
+        }
+        return result
+    }
 }
 
 object SessionHistory {

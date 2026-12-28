@@ -32,8 +32,8 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [FEATURES.md](FEATURES.md) | 功能行为细节：会话流、工具卡片、看板、小队、微前端、系统集成、多宿主与订阅 |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | 三个平面的拓扑、RemoteKit 协议内核、安全模型、Go 服务端与渲染沙箱 |
+| [FEATURES.md](FEATURES.md) | 功能行为细节：会话流、工具卡片、看板、小队、微前端、系统集成、多宿主、移动 Agent 运维台（minor 23）与订阅 |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 三个平面的拓扑、RemoteKit 协议内核、安全模型、Go 服务端、渲染沙箱与多宿主/双向终端桥接架构 |
 | [android-architecture.md](android-architecture.md) | Android 各域职责、连接恢复、安全、推送与验收边界 |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | 工具链、构建通道、真机验证、门禁与提交规则 |
 | [release-process.md](release-process.md) | 统一双端发版流程：分支回合、版本递增、快照与 CI、TestFlight 可装判据、授权边界 |
@@ -44,7 +44,7 @@
 
 | 文档 | 状态 | 内容 |
 | --- | --- | --- |
-| [protocol-v1.md](protocol-v1.md) | 已冻结，只追加扩展 | 协议 v1 的唯一规格：信封、方法、主题、错误、配对、能力协商与各项扩展 |
+| [protocol-v1.md](protocol-v1.md) | 已冻结，只追加扩展 | 协议 v1 的唯一规格：信封、方法、主题、错误、配对、能力协商与各项扩展（最新追加 §42–§44：minor 23 运维台/终端/推送偏好、子代理寻址与重连对账、看板模型与失败语义） |
 | [contract-dsh-api.md](contract-dsh-api.md) | 勘察快照（DSH 0.2.0-rc.2） | DSH 宿主自身的 HTTP 与 WebSocket 接口 |
 | [account-and-subscription.md](account-and-subscription.md) | 生效中 | 账号 API、数据库表、订阅与权益、配对保险库、推送中继、Google Play |
 | [ui-liquid-glass.md](ui-liquid-glass.md) | 生效中 | iOS 的视觉与控件规范 |

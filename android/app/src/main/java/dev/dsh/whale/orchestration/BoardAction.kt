@@ -80,6 +80,7 @@ data class BoardNewTaskInput(
     val permission: String? = null,
     val model: String? = null,
     val reasoningEffort: String? = null,
+    val applyCardDefaults: Boolean? = null,
     val reuseSession: Boolean? = null,
     val teamRun: Boolean? = null,
     val goalRun: Boolean? = null,
@@ -97,6 +98,7 @@ data class BoardNewTaskInput(
         permission?.let { put("permission", it) }
         model?.let { put("model", it) }
         reasoningEffort?.let { put("reasoningEffort", it) }
+        applyCardDefaults?.let { put("applyCardDefaults", it) }
         reuseSession?.let { put("reuseSession", it) }
         teamRun?.let { put("teamRun", it) }
         goalRun?.let { put("goalRun", it) }

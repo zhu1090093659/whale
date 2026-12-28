@@ -14,7 +14,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -73,6 +78,16 @@ internal fun SettingsHome(
     onToggleAutoUpdate: (Boolean) -> Unit = {},
 ) {
     val colors = WhaleTheme.colors
+    var opsDestination by rememberSaveable { mutableStateOf<SettingsOpsDestination?>(null) }
+    if (opsDestination != null) {
+        BackHandler(enabled = true) { opsDestination = null }
+        SettingsOpsDestinationContent(
+            destination = opsDestination!!,
+            onBack = { opsDestination = null },
+            modifier = modifier,
+        )
+        return
+    }
     Column(modifier.fillMaxSize().background(colors.canvas)) {
         PageHeader(title = stringResource(R.string.settings_title))
         Column(
@@ -127,6 +142,30 @@ internal fun SettingsHome(
                             icon = WhaleIcons.QrCode, iconHue = colors.accent, chevron = true, onClick = { onOpen(SettingsPage.CONNECTION) },
                         )
                     }
+                }
+
+                ListGroup(
+                    title = "Multi-host & push",
+                    footer = "Aggregate approvals/questions across paired hosts; per-host push registration and preferences.",
+                ) {
+                    ListRow("Multi-host inbox", subtitle = "Cross-host approvals, questions and failures with host-aware deep links", icon = WhaleIcons.Tasks, chevron = true, onClick = { opsDestination = SettingsOpsDestination.OVERVIEW })
+                    RowDivider(49.dp)
+                    ListRow("Push & notification preferences", subtitle = "Per-host push registration status, tier, quiet hours and muted sessions", icon = WhaleIcons.Info, chevron = true, onClick = { opsDestination = SettingsOpsDestination.PUSH })
+                }
+
+                ListGroup(
+                    title = "Agent operations",
+                    footer = "Jobs output/stop, read-only files, interactive terminals and schedules are also in a session's menu.",
+                ) {
+                    ListRow("Scheduled tasks", subtitle = "Host schedule CRUD, run, history and conflict checks", icon = WhaleIcons.Schedule, chevron = true, onClick = { opsDestination = SettingsOpsDestination.SCHEDULES })
+                    RowDivider(49.dp)
+                    ListRow("Jobs & output", subtitle = "Cursor-follow job output and stop jobs", icon = WhaleIcons.Jobs, chevron = true, onClick = { opsDestination = SettingsOpsDestination.JOBS })
+                    RowDivider(49.dp)
+                    ListRow("Workspace files", subtitle = "Read-only directory, search and preview", icon = WhaleIcons.Folder, chevron = true, onClick = { opsDestination = SettingsOpsDestination.FILES })
+                    RowDivider(49.dp)
+                    ListRow("Terminals", subtitle = "Interactive full-duplex shell attachments", icon = WhaleIcons.Command, chevron = true, onClick = { opsDestination = SettingsOpsDestination.TERMINALS })
+                    RowDivider(49.dp)
+                    ListRow("Diagnostics, devices & plugins", subtitle = "Link/readiness, revoke paired devices, plugin inventory", icon = WhaleIcons.Server, chevron = true, onClick = { opsDestination = SettingsOpsDestination.DIAGNOSTICS })
                 }
 
                 ListGroup(title = stringResource(R.string.settings_group_account)) {

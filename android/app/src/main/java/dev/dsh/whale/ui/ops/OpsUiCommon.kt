@@ -1,0 +1,221 @@
+package dev.dsh.whale.ui.ops
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.dsh.whale.WhaleApplication
+import dev.dsh.whale.core.LinkState
+import dev.dsh.whale.core.ProtocolV1
+import dev.dsh.whale.ops.BridgeClientOpsTransport
+import dev.dsh.whale.ops.OpsAvailability
+import dev.dsh.whale.ops.OpsTransport
+import dev.dsh.whale.ops.SessionScopeOption
+import dev.dsh.whale.ops.parseSessionScopeOptions
+import dev.dsh.whale.ui.components.EmptyState
+import dev.dsh.whale.ui.components.FilterPill
+import dev.dsh.whale.ui.components.IconAction
+import dev.dsh.whale.ui.components.NoticeBanner
+import dev.dsh.whale.ui.components.NoticeTone
+import dev.dsh.whale.ui.components.PrimaryButton
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSheet
+import dev.dsh.whale.ui.components.WhaleTopBar
+import dev.dsh.whale.ui.theme.WhaleTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+
+@Composable
+fun rememberBridgeOpsTransport(): OpsTransport? {
+    val app = LocalContext.current.applicationContext as? WhaleApplication
+    return remember(app) { app?.let { BridgeClientOpsTransport(it.core.bridge) } }
+}
+
+@Composable
+internal fun OpsPageFrame(
+    title: String,
+    onBack: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier.fillMaxSize().background(WhaleTheme.colors.canvas)) {
+        WhaleTopBar(title = title, onBack = onBack, backDescription = "Back", actions = actions)
+        content()
+    }
+}
+
+@Composable
+internal fun OpsSheetFrame(
+    title: String,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    WhaleSheet(onDismissRequest = onClose, modifier = modifier) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.86f).padding(bottom = 20.dp)) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                actions()
+                IconAction(WhaleIcons.Close, "Close", onClose, size = 36.dp, iconSize = 18.dp, tint = WhaleTheme.colors.textMuted)
+            }
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), content = content)
+        }
+    }
+}
+
+@Composable
+internal fun OpsUnavailableCard(title: String, code: String, onRetry: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth()) {
+        EmptyState(
+            title = "$title unavailable on this host",
+            detail = "The host did not offer this capability ($code). Older hosts or unmounted host domains answer this way; nothing was changed.",
+        )
+        if (onRetry != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                PrimaryButton(onClick = onRetry, compact = true) { Text("Try again") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OpsErrorBanner(message: String?, onDismiss: (() -> Unit)? = null, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
+    if (message.isNullOrBlank()) return
+    NoticeBanner(
+        text = message,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        tone = NoticeTone.Error,
+        actionLabel = actionLabel, onAction = onAction,
+        dismissDescription = "Dismiss", onDismiss = onDismiss,
+    )
+}
+
+@Composable
+internal fun OpsNoticeBanner(message: String?, onDismiss: (() -> Unit)? = null) {
+    if (message.isNullOrBlank()) return
+    NoticeBanner(
+        text = message,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        tone = NoticeTone.Neutral,
+        dismissDescription = "Dismiss", onDismiss = onDismiss,
+    )
+}
+
+@Composable
+internal fun OpsLinkBanner(link: LinkState) {
+    if (link is LinkState.Live && link.paired) return
+    NoticeBanner(
+        text = "Not connected to a paired host right now. Retrying or reconnecting will refresh this page.",
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        tone = NoticeTone.Neutral,
+    )
+}
+
+@Composable
+internal fun OpsLoadingRow(label: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = WhaleTheme.colors.textMuted)
+    }
+}
+
+@Composable
+fun SessionScopePicker(
+    transport: OpsTransport,
+    selectedSessionId: String?,
+    onSelect: (SessionScopeOption) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var options by remember { mutableStateOf<List<SessionScopeOption>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(transport) {
+        loading = true
+        try {
+            val body = transport.requestElement(ProtocolV1.Method.SESSION_LIST, buildJsonObject {})
+            options = parseSessionScopeOptions(body)
+            failed = null
+        } catch (_: Throwable) {
+            failed = "Could not load session list."
+        } finally {
+            loading = false
+        }
+    }
+    val selected = options.firstOrNull { it.id == selectedSessionId }
+    Column(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Session scope (workspaceFileScopeId)", style = MaterialTheme.typography.labelMedium, color = WhaleTheme.colors.textMuted)
+        if (selected != null) {
+            Text("${selected.title} · ${selected.cwd ?: selected.id}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        } else {
+            Text("Choose a session to scope this view to its workspace.", style = MaterialTheme.typography.bodySmall, color = WhaleTheme.colors.textFaint)
+        }
+        when {
+            loading -> Text("Loading sessions…", style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.textFaint)
+            failed != null -> Text(failed.orEmpty(), style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.danger)
+            options.isEmpty() -> Text("No sessions listed on this host.", style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.textFaint)
+            else -> Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (opt in options.take(80)) {
+                    FilterPill(selected = opt.id == selectedSessionId, onClick = { onSelect(opt) }, label = {
+                        Text(opt.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+                    })
+                }
+            }
+        }
+    }
+}
+
+internal fun formatOpsTime(epochMillis: Long): String {
+    if (epochMillis <= 0L) return "—"
+    return runCatching { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(epochMillis)) }.getOrDefault("—")
+}
+
+internal fun formatOpsBytes(bytes: Long?): String {
+    if (bytes == null) return ""
+    if (bytes < 1024) return "$bytes B"
+    if (bytes < 1024 * 1024) return "${"%.1f".format(bytes / 1024.0)} KB"
+    return "${"%.1f".format(bytes / (1024.0 * 1024.0))} MB"
+}

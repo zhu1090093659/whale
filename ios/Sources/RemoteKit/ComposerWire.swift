@@ -288,21 +288,54 @@ public struct MessageAttachment: Sendable, Equatable, Codable, Identifiable {
   public var isFetchable: Bool { !attachmentID.isEmpty }
 }
 
+public struct MessageFileAttachment: Sendable, Equatable, Codable {
+  public let attachmentID: String
+  public let name: String?
+  public let bytes: Int?
+  public init(attachmentID: String, name: String? = nil, bytes: Int? = nil) {
+    self.attachmentID = attachmentID; self.name = name; self.bytes = bytes
+  }
+}
+
 public struct UserMessageDelta: Sendable, Equatable {
   public let messageID: String?
   public let text: String
   public let attachments: [MessageAttachment]
   public let actor: MessageActor?
-  public init(messageID: String? = nil, text: String, attachments: [MessageAttachment] = [], actor: MessageActor? = nil) {
+  public let optimisticID: String?
+  public let files: [MessageFileAttachment]
+  public init(
+    messageID: String? = nil, text: String, attachments: [MessageAttachment] = [], actor: MessageActor? = nil,
+    optimisticID: String? = nil, files: [MessageFileAttachment] = []
+  ) {
     self.messageID = messageID; self.text = text; self.attachments = attachments; self.actor = actor
+    self.optimisticID = optimisticID; self.files = files
   }
-  public var isEmpty: Bool { text.isEmpty && attachments.isEmpty }
+  public var isEmpty: Bool { text.isEmpty && attachments.isEmpty && files.isEmpty }
+  public var allAttachments: [MessageAttachment] {
+    guard !files.isEmpty else { return attachments }
+    var merged = attachments
+    var seen = Set(attachments.map(\.attachmentID))
+    for file in files {
+      guard !file.attachmentID.isEmpty, seen.insert(file.attachmentID).inserted else { continue }
+      merged.append(MessageAttachment(
+        attachmentID: file.attachmentID, mediaType: "application/octet-stream", name: file.name))
+    }
+    return merged
+  }
   public static func parse(_ p: JSONValue) -> UserMessageDelta {
     let attachments = p.array("attachments").compactMap { row -> MessageAttachment? in
       guard let id = row.nonEmpty("attachmentId") else { return nil }
       return MessageAttachment(attachmentID: id, mediaType: row.string("mediaType") ?? "", name: row.string("name"))
     }
-    return UserMessageDelta(messageID: p.nonEmpty("messageId"), text: p.string("text") ?? "", attachments: attachments, actor: MessageActor.from(entry: p, data: p))
+    let files = p.array("files").compactMap { row -> MessageFileAttachment? in
+      guard let id = row.nonEmpty("attachmentId") else { return nil }
+      return MessageFileAttachment(attachmentID: id, name: row.string("name"), bytes: row.int("bytes"))
+    }
+    return UserMessageDelta(
+      messageID: p.nonEmpty("messageId"), text: p.string("text") ?? "",
+      attachments: attachments, actor: MessageActor.from(entry: p, data: p),
+      optimisticID: p.nonEmpty("optimisticId"), files: files)
   }
 }
 
@@ -310,17 +343,32 @@ public struct UserMessageLedger: Sendable {
   public enum Verdict: Sendable, Equatable { case append, echo, duplicate }
   private var seen: Set<String> = []
   private var pendingEchoes: [String] = []
+  private var pendingRequestTexts: [String: String] = [:]
   public init() {}
   public mutating func expectEcho(of text: String) { pendingEchoes.append(text) }
-  public mutating func decide(messageID: String?, text: String) -> Verdict {
+  public mutating func expectEcho(of text: String, requestID: String?) {
+    if let requestID, !requestID.isEmpty { pendingRequestTexts[requestID] = text }
+    pendingEchoes.append(text)
+  }
+  public mutating func decide(messageID: String?, text: String, optimisticId: String? = nil) -> Verdict {
     if let messageID, !messageID.isEmpty, !seen.insert(messageID).inserted { return .duplicate }
+    if let optimisticId, !optimisticId.isEmpty, let queuedText = pendingRequestTexts.removeValue(forKey: optimisticId) {
+      if let index = pendingEchoes.firstIndex(of: queuedText) { pendingEchoes.remove(at: index) }
+      return .echo
+    }
     if let index = pendingEchoes.firstIndex(of: text) { pendingEchoes.remove(at: index); return .echo }
     return .append
   }
+  public func hasSeen(messageID: String) -> Bool { seen.contains(messageID) }
   public mutating func cancelEcho(of text: String) {
     if let index = pendingEchoes.firstIndex(of: text) { pendingEchoes.remove(at: index) }
+    pendingRequestTexts = pendingRequestTexts.filter { $0.value != text }
   }
-  public mutating func reset() { seen.removeAll(); pendingEchoes.removeAll() }
+  public mutating func cancelEcho(requestID: String) {
+    guard let queuedText = pendingRequestTexts.removeValue(forKey: requestID) else { return }
+    if let index = pendingEchoes.firstIndex(of: queuedText) { pendingEchoes.remove(at: index) }
+  }
+  public mutating func reset() { seen.removeAll(); pendingEchoes.removeAll(); pendingRequestTexts.removeAll() }
 }
 
 // MARK: - session.delta dispatch
@@ -437,9 +485,13 @@ public struct AttachmentRejection: Error, Sendable, Equatable, LocalizedError {
 }
 
 public enum SessionPromptRequest {
-  public static func payload(sessionID: String, text: String, requestID: String, attachments: [DraftAttachment] = []) -> JSONValue {
+  public static func payload(
+    sessionID: String, text: String, requestID: String,
+    attachments: [DraftAttachment] = [], files: [String] = []
+  ) -> JSONValue {
     var obj: [String: JSONValue] = ["sessionId": .string(sessionID), "text": .string(text), "requestId": .string(requestID)]
     if !attachments.isEmpty { obj["attachments"] = .array(attachments.map(\.wireValue)) }
+    if !files.isEmpty { obj["files"] = .array(files.map { .string($0) }) }
     return .object(obj)
   }
 }

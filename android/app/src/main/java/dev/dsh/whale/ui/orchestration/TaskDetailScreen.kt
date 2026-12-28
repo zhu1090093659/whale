@@ -415,7 +415,9 @@ internal fun TaskDetailContent(
                                 }
                             },
                             onPick = { option ->
-                                perform(BoardAction.Update(task.id, BoardTaskPatch(model = option?.id.orEmpty(), reasoningEffort = "")))
+                                val patch = if (option == null) BoardTaskPatch(model = "")
+                                    else BoardRules.modelPatch(option.provider, option.model)
+                                perform(BoardAction.Update(task.id, patch))
                             },
                         )
                         RowDivider(49.dp)

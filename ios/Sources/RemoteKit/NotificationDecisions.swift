@@ -154,3 +154,187 @@ public enum NotificationCategories {
     return String(trimmed.prefix(titleLimit)) + "…"
   }
 }
+
+extension NotificationCategories {
+  public static let questionCategoryPrefix = "dev.dsh.Whale.category.question."
+  public static func isQuestionCategory(_ identifier: String) -> Bool {
+    identifier.hasPrefix(questionCategoryPrefix)
+  }
+}
+
+// MARK: - Notification action resolution (strict approval id reconciliation)
+public enum ResolvedNotificationAction: Equatable, Sendable {
+  case approval(sessionID: String, approvalID: String, decision: String, hostID: String?, hostTag: String?)
+  case answer(key: String, questionID: String, option: String, hostID: String?, hostTag: String?)
+  case openSession(url: URL, hostID: String?, hostTag: String?)
+  case ignore(reason: String)
+}
+
+public enum NotificationActionResolver {
+  public static let defaultActionIdentifier = "com.apple.UNNotificationDefaultActionIdentifier"
+  public static let dismissActionIdentifier = "com.apple.UNNotificationDismissActionIdentifier"
+
+  public static func resolve(
+    actionIdentifier: String,
+    categoryIdentifier: String = "",
+    userInfo: [AnyHashable: Any]
+  ) -> ResolvedNotificationAction {
+    let hostID = firstString(userInfo, ["hostId", "hostID"])
+    let hostTag = firstString(userInfo, ["hostTag"])
+    if actionIdentifier == dismissActionIdentifier {
+      return .ignore(reason: "notification dismissed")
+    }
+    if let exact = ApprovalNotificationAction.parse(actionIdentifier) {
+      guard let session = firstString(userInfo, ["s"]) else {
+        return .ignore(reason: "approval action carried no session id")
+      }
+      if let fromBody = DeepLink.approvalTarget(userInfo: userInfo),
+         let bodyAid = fromBody.approvalID, bodyAid != exact.approvalID {
+        return .ignore(reason: "approval action id did not match push approvalId")
+      }
+      return .approval(
+        sessionID: session, approvalID: exact.approvalID, decision: exact.decision,
+        hostID: hostID, hostTag: hostTag)
+    }
+    if let parsed = NotificationDecision.parse(actionIdentifier) {
+      switch parsed {
+      case .approval(let value):
+        guard NotificationDecision.isKnownApprovalDecision(value) else {
+          return .ignore(reason: "unknown approval decision")
+        }
+        guard let target = DeepLink.approvalTarget(userInfo: userInfo),
+              let aid = target.approvalID, !aid.isEmpty else {
+          return .ignore(reason: "approval button carried no approvalId; never falling back to latest")
+        }
+        return .approval(
+          sessionID: target.sessionID, approvalID: aid, decision: value,
+          hostID: hostID, hostTag: hostTag)
+      case .answer(let key, let questionID, let option):
+        guard !key.isEmpty, !questionID.isEmpty, !option.isEmpty else {
+          return .ignore(reason: "question button carried incomplete identifiers")
+        }
+        return .answer(
+          key: key, questionID: questionID, option: option, hostID: hostID, hostTag: hostTag)
+      }
+    }
+    if actionIdentifier == defaultActionIdentifier || actionIdentifier.isEmpty {
+      return openTarget(userInfo: userInfo, hostID: hostID, hostTag: hostTag)
+    }
+    // Stale or unregistered question categories can only navigate to the session, never send an answer.
+    if isQuestionCategory(categoryIdentifier) {
+      return openTarget(userInfo: userInfo, hostID: hostID, hostTag: hostTag)
+    }
+    return .ignore(reason: "unrecognized notification action")
+  }
+
+  private static func openTarget(
+    userInfo: [AnyHashable: Any], hostID: String?, hostTag: String?
+  ) -> ResolvedNotificationAction {
+    guard let url = HostDeepLink.pushOpenURL(userInfo: userInfo) else {
+      return .ignore(reason: "notification carried no session deep link")
+    }
+    return .openSession(url: url, hostID: hostID, hostTag: hostTag)
+  }
+
+  private static func firstString(_ userInfo: [AnyHashable: Any], _ keys: [String]) -> String? {
+    for key in keys {
+      if let raw = userInfo[key] as? String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !value.isEmpty { return value }
+      }
+    }
+    return nil
+  }
+}
+
+// MARK: - Re-read host truth before sending one exact decision
+public enum NotificationApprovalSettleOutcome: Equatable, Sendable {
+  case resolved, notOpen, notSent(String), uncertain(String)
+}
+
+public enum NotificationApprovalSettler {
+  public static func settle(
+    transport: any OpsTransport,
+    sessionID: String,
+    approvalID: String,
+    decision: String,
+    linkIsLive: Bool = true
+  ) async -> NotificationApprovalSettleOutcome {
+    guard linkIsLive else { return .notSent("host link is not live") }
+    guard !sessionID.isEmpty, !approvalID.isEmpty,
+          NotificationDecision.isKnownApprovalDecision(decision) else {
+      return .notSent("approval settlement arguments are invalid")
+    }
+    let listBody: JSONValue
+    do {
+      listBody = try await transport.opsRequest(ProtocolV1.Method.approvalList, payload: .object([:]))
+    } catch {
+      let info = OpsErrorInfo.from(error)
+      return .notSent(info.message)
+    }
+    guard let page = SessionStore.ApprovalListPage.parse(listBody) else {
+      return .notSent("approval.list returned an unreadable body")
+    }
+    guard page.prompts.contains(where: { !$0.isSettled && $0.id == approvalID && $0.sessionID == sessionID }) else {
+      return .notOpen
+    }
+    do {
+      _ = try await transport.opsRequest(ProtocolV1.Method.approvalResolve, payload: .object([
+        "id": .string(approvalID), "decision": .string(decision),
+      ]))
+      return .resolved
+    } catch {
+      let info = OpsErrorInfo.from(error)
+      if info.code == ProtocolV1.Code.approvalUnknown { return .notOpen }
+      if info.code == "timeout" || info.code == "disconnected" { return .uncertain(info.message) }
+      return .notSent(info.message)
+    }
+  }
+}
+
+public enum NotificationQuestionSettleOutcome: Equatable, Sendable {
+  case resolved, notOpen, notSent(String), uncertain(String)
+}
+
+public enum NotificationQuestionSettler {
+  public static func settle(
+    transport: any OpsTransport,
+    sessionID: String?,
+    key: String,
+    questionID: String,
+    option: String,
+    linkIsLive: Bool = true
+  ) async -> NotificationQuestionSettleOutcome {
+    guard linkIsLive else { return .notSent("host link is not live") }
+    let parts = key.split(separator: "/", omittingEmptySubsequences: false)
+    guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+      return .notSent("question key is malformed")
+    }
+    let expectedSession = sessionID ?? String(parts[0])
+    guard expectedSession == String(parts[0]) else { return .notSent("question session did not match") }
+    let listBody: JSONValue
+    do {
+      listBody = try await transport.opsRequest(ProtocolV1.Method.questionList, payload: Questions.listRequest)
+    } catch {
+      return .notSent(OpsErrorInfo.from(error).message)
+    }
+    guard let list = Questions.parseList(listBody),
+          let request = list.rows.map(\.request).first(where: { $0.key == key && $0.sessionID == expectedSession }),
+          let question = request.questions.first(where: { $0.id == questionID }),
+          !question.multiSelect,
+          question.options.contains(where: { $0.label == option }) else {
+      return .notOpen
+    }
+    do {
+      _ = try await transport.opsRequest(ProtocolV1.Method.questionAnswer, payload: Questions.answerRequest(
+        sessionID: request.sessionID, callID: request.callID,
+        answers: [QuestionAnswer(id: question.id, selected: [option])]))
+      return .resolved
+    } catch {
+      let info = OpsErrorInfo.from(error)
+      if info.code == ProtocolV1.Code.questionUnknown || Questions.isNoLongerAnswerable(error) { return .notOpen }
+      if info.code == "timeout" || info.code == "disconnected" { return .uncertain(info.message) }
+      return .notSent(info.message)
+    }
+  }
+}

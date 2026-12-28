@@ -144,6 +144,9 @@ data class ApprovalPrompt(
     val summary: String,
     val toolName: String,
     val state: String = OPEN_STATE,
+    val callId: String? = null,
+    val reason: String? = null,
+    val createdAt: Long? = null,
 ) {
     val isSettled: Boolean get() = state == SETTLED_STATE
 
@@ -161,7 +164,26 @@ data class ApprovalPrompt(
             summary = payload.string("summary") ?: SessionStrings.APPROVAL_FALLBACK_SUMMARY,
             toolName = payload.string("toolName") ?: "",
             state = payload.string("state") ?: OPEN_STATE,
+            callId = payload.string("callId")?.takeIf { it.isNotEmpty() },
+            reason = payload.string("reason")?.takeIf { it.isNotEmpty() },
+            createdAt = payload["createdAt"].doubleOrNull?.toLong(),
         )
+    }
+}
+
+object ApprovalListAnswer {
+    data class Pending(val rows: List<ApprovalPrompt>, val complete: Boolean) {
+        val isUsableForReconciliation: Boolean get() = complete
+        val ids: Set<String> get() = rows.mapTo(HashSet()) { it.id }
+    }
+
+    fun request(): JsonObject = buildJsonObject {}
+
+    fun parse(payload: JsonObject): Pending? {
+        val array = payload.array("approvals") ?: return null
+        val rows = array.mapNotNull { (it as? JsonObject)?.let(ApprovalPrompt::parse) }
+            .filter { it.id.isNotEmpty() && it.sessionID.isNotEmpty() && !it.isSettled }
+        return Pending(rows, complete = payload.bool("complete") == true)
     }
 }
 

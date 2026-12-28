@@ -45,6 +45,20 @@ object ProtocolV1 {
         const val USAGE_STATS = "usage.stats.v1"
         const val UI = "ui.v1"
         const val UI_LIST = "ui.list.v1"
+        const val APPROVALS_QUERY = "approvals.query.v1"
+        const val PUSH_PREFS = "push.prefs.v1"
+        const val HOST_OPS = "host.ops.v1"
+        const val JOBS_OUTPUT = "jobs.output.v1"
+        const val JOBS_KILL = "jobs.kill.v1"
+        const val SCHEDULE = "schedule.v1"
+        const val QUEUE = "queue.v1"
+        const val QUEUE_EDIT = "queue.edit.v1"
+        const val SEARCH = "search.v1"
+        const val SESSION_FILE_REFERENCES = "session.file-references.v1"
+        const val PROMPT_FILE = "prompt.file.v1"
+        const val FILES_READ = "files.read.v1"
+        const val DIAGNOSTICS = "diagnostics.v1"
+        const val TERMINAL = "terminal.v1"
     }
 
     val clientCapabilities: List<String> = listOf(
@@ -56,6 +70,11 @@ object ProtocolV1 {
         Capability.WORKSPACE, Capability.SESSION_ADMIN, Capability.SQUADS,
         Capability.PUSH, Capability.USAGE, Capability.USAGE_STATS,
         Capability.UI, Capability.UI_LIST, Capability.PUSH_FCM, Capability.TRANSPORT_P2P,
+        Capability.APPROVALS_QUERY, Capability.QUEUE, Capability.QUEUE_EDIT,
+        Capability.SEARCH, Capability.SESSION_FILE_REFERENCES, Capability.PROMPT_FILE,
+        Capability.HOST_OPS, Capability.JOBS_OUTPUT, Capability.JOBS_KILL,
+        Capability.SCHEDULE, Capability.FILES_READ, Capability.DIAGNOSTICS,
+        Capability.TERMINAL,
     )
 
     val helloPayload: JsonObject = buildHelloPayload(clientCapabilities)
@@ -123,6 +142,23 @@ object ProtocolV1 {
         const val USAGE_STATS = "usage.stats"
         const val UI_EVENT = "ui.event"
         const val UI_LIST = "ui.list"
+        const val APPROVAL_LIST = "approval.list"
+        const val SESSION_QUEUE = "session.queue"
+        const val SESSION_QUEUE_UPDATE = "session.queue.update"
+        const val SESSION_QUEUE_RESUME = "session.queue.resume"
+        const val SEARCH_GLOBAL = "search.global"
+        const val SESSION_FILE_REFERENCES = "session.fileReferences"
+        const val SESSION_FILE_STAGE = "session.fileStage"
+        const val FILES_LIST = "files.list"
+        const val FILES_READ = "files.read"
+        const val FILES_STAT = "files.stat"
+        const val FILES_READ_BYTES = "files.readBytes"
+        const val FILES_SEARCH = "files.search"
+        const val JOBS_OUTPUT = "jobs.output"
+        const val HOST_READINESS = "host.readiness"
+        const val DEVICES_LIST = "devices.list"
+        const val DIAGNOSTICS_LINK = "diagnostics.link"
+        const val PLUGINS_LIST = "plugins.list"
     }
 
     object Topic {
@@ -156,6 +192,12 @@ object ProtocolV1 {
         const val UI_UNKNOWN = "ui-unknown"
         const val UI_SETTLED = "ui-settled"
         const val UI_LIST_UNAVAILABLE = "ui-list-unavailable"
+        const val APPROVAL_LIST_UNAVAILABLE = "approval-list-unavailable"
+        const val QUEUE_UNAVAILABLE = "queue-unavailable"
+        const val SEARCH_UNAVAILABLE = "search-unavailable"
+        const val FILE_REFERENCES_UNAVAILABLE = "file-references-unavailable"
+        const val FILE_STAGE_UNAVAILABLE = "file-stage-unavailable"
+        const val FILES_UNAVAILABLE = "files-unavailable"
         const val INTERNAL = "internal"
         const val FRAME_TOO_LARGE = "frame-too-large"
         const val MALFORMED = "malformed"

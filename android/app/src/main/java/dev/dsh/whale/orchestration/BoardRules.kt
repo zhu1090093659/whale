@@ -102,8 +102,8 @@ object BoardRules {
         catalog?.efforts(provider, model).orEmpty().map { EffortOption(it.id, it.name) }
 
     /**
-     * Model ids for board execution come only from board.options.verification.catalog.
-     * There is intentionally no free-text model input constructor in this domain.
+     * Model ids for board execution come from board.options top-level catalog (with legacy
+     * verification.catalog fallback). There is intentionally no free-text model input constructor.
      */
     fun isCatalogModel(catalog: BoardModelCatalog?, provider: String, model: String): Boolean =
         catalog?.model(provider, model) != null
@@ -134,9 +134,16 @@ object BoardRules {
         reasoningEffort: String?,
     ): Boolean {
         if (qualifiedModel.isNullOrEmpty()) return reasoningEffort.isNullOrEmpty()
+        // A null or empty catalog means the host could not publish models right now, not an
+        // empty whitelist; the host remains authoritative for model/effort acceptance.
+        if (catalog == null || catalog.groups.isEmpty()) return true
         val pair = resolveCatalogPair(catalog, qualifiedModel) ?: return false
         return isCatalogEffort(catalog, pair.first, pair.second, reasoningEffort)
     }
+
+    /** Model-only patch: omitting reasoningEffort preserves the card's stored effort on the host. */
+    fun modelPatch(provider: String, model: String): BoardTaskPatch =
+        BoardTaskPatch(model = "$provider/$model")
 
     fun resolveCatalogPair(catalog: BoardModelCatalog?, qualifiedModel: String): Pair<String, String>? {
         if (catalog == null) return null

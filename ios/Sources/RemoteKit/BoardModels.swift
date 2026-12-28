@@ -74,6 +74,44 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
     self.reuseSession = reuseSession; self.teamRun = teamRun; self.goalRun = goalRun
     self.skipVerification = skipVerification; self.archivedAt = archivedAt; self.hidden = hidden; self.team = team
   }
+  func applying(_ patch: BoardTaskPatch, now: Int) -> BoardTask {
+    func target(_ value: String?) -> String? {
+      guard let value else { return nil }
+      let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? nil : trimmed
+    }
+    let nextTags: [BoardTag]
+    switch patch.tags {
+    case .unchanged: nextTags = tags
+    case .clear: nextTags = []
+    case .set(let list): nextTags = list
+    }
+    return BoardTask(
+      id: id,
+      title: patch.title.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? title,
+      description: patch.description.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? description,
+      prompt: patch.prompt.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? prompt,
+      status: status,
+      createdAt: createdAt,
+      updatedAt: now,
+      parentID: parentID,
+      tags: nextTags,
+      schedule: schedule,
+      executions: executions,
+      workspaceID: patch.workspaceID != nil ? target(patch.workspaceID) : workspaceID,
+      mode: patch.mode != nil ? target(patch.mode) : mode,
+      permission: patch.permission != nil ? target(patch.permission) : permission,
+      model: patch.model != nil ? target(patch.model) : model,
+      reasoningEffort: patch.reasoningEffort != nil ? target(patch.reasoningEffort) : reasoningEffort,
+      reuseSession: patch.reuseSession ?? reuseSession,
+      teamRun: patch.teamRun ?? teamRun,
+      goalRun: patch.goalRun ?? goalRun,
+      skipVerification: patch.skipVerification ?? skipVerification,
+      archivedAt: archivedAt,
+      hidden: hidden,
+      team: team
+    )
+  }
   public var column: BoardColumn? { BoardColumn(rawValue: status) }
   public var isArchived: Bool { archivedAt != nil }
   public var isOnBoard: Bool { !isArchived && !hidden }
@@ -403,7 +441,10 @@ public struct BoardSnapshot: Sendable, Equatable {
     case .delete(let taskID):
       guard tasks.contains(where: { $0.id == taskID }) else { return nil }
       var next = self; next.tasks.removeAll { $0.id == taskID }; return next
-    case .create, .update, .settle, .resetVerification, .recordExternalOutcome, .run, .rerun, .setSchedule: return nil
+    case .update(let taskID, let patch):
+      guard let i = tasks.firstIndex(where: { $0.id == taskID }) else { return nil }
+      var next = self; next.tasks[i] = tasks[i].applying(patch, now: BoardClock.now()); return next
+    case .create, .settle, .resetVerification, .recordExternalOutcome, .run, .rerun, .setSchedule: return nil
     }
   }
 }
@@ -441,30 +482,38 @@ public struct BoardQuery: Sendable, Equatable {
 
 public struct BoardOptions: Sendable, Equatable {
   public let acceptance: BoardAcceptanceOptions?
+  public let catalog: BoardModelCatalog?
   public let sessionDefaultPermission: String?
   public let cardDefaults: BoardCardDefaults?
   public let maxSubtaskDepth: Int?
   public let teamRunAvailable, goalRunEnabled: Bool?
   public init(
-    acceptance: BoardAcceptanceOptions? = nil, sessionDefaultPermission: String? = nil,
-    cardDefaults: BoardCardDefaults? = nil, maxSubtaskDepth: Int? = nil,
+    acceptance: BoardAcceptanceOptions? = nil, catalog: BoardModelCatalog? = nil,
+    sessionDefaultPermission: String? = nil, cardDefaults: BoardCardDefaults? = nil, maxSubtaskDepth: Int? = nil,
     teamRunAvailable: Bool? = nil, goalRunEnabled: Bool? = nil
   ) {
-    self.acceptance = acceptance; self.sessionDefaultPermission = sessionDefaultPermission
+    self.acceptance = acceptance; self.catalog = catalog ?? acceptance?.catalog
+    self.sessionDefaultPermission = sessionDefaultPermission
     self.cardDefaults = cardDefaults; self.maxSubtaskDepth = maxSubtaskDepth
     self.teamRunAvailable = teamRunAvailable; self.goalRunEnabled = goalRunEnabled
   }
-  public var catalog: BoardModelCatalog? { acceptance?.catalog }
   public static func parse(_ v: JSONValue) -> BoardOptions? {
     guard v.objectValue != nil else { return nil }
     let meta = v["meta"]
+    let acceptance = v["verification"].flatMap(BoardAcceptanceOptions.parse)
+    var directCatalog: BoardModelCatalog?
+    if let raw = v["catalog"], raw.objectValue != nil {
+      let parsed = BoardModelCatalog.parse(raw)
+      if parsed.defaultRoute != nil || !parsed.groups.isEmpty { directCatalog = parsed }
+    }
     return BoardOptions(
-      acceptance: v["verification"].flatMap(BoardAcceptanceOptions.parse),
-      sessionDefaultPermission: meta?.string("sessionDefaultPermission"),
-      cardDefaults: meta?["cardDefaults"].flatMap(BoardCardDefaults.parse),
-      maxSubtaskDepth: meta?.int("maxSubtaskDepth"),
-      teamRunAvailable: meta?.bool("teamRunAvailable"),
-      goalRunEnabled: meta?.bool("goalRunEnabled"))
+      acceptance: acceptance,
+      catalog: directCatalog ?? acceptance?.catalog,
+      sessionDefaultPermission: meta?.string("sessionDefaultPermission") ?? v.string("sessionDefaultPermission"),
+      cardDefaults: meta?["cardDefaults"].flatMap(BoardCardDefaults.parse) ?? v["cardDefaults"].flatMap(BoardCardDefaults.parse),
+      maxSubtaskDepth: meta?.int("maxSubtaskDepth") ?? v.int("maxSubtaskDepth"),
+      teamRunAvailable: meta?.bool("teamRunAvailable") ?? v.bool("teamRunAvailable"),
+      goalRunEnabled: meta?.bool("goalRunEnabled") ?? v.bool("goalRunEnabled"))
   }
 }
 

@@ -478,6 +478,14 @@ Whale 具备在单台 iOS 设备上管理、切换多台 DSH 宿主工作站的�
 - **独立 WebSocket 握手 (AppModel.pairHost)**：配对握手跑在专用的独立长连接与内存变量 `PairingHandshakeVault` 上，握手成功前不落盘、不污染当前活跃会话与 Keychain；配额在握手前后双重把关；全树仅 `HostLedger.add` 一处最终落盘写入凭据。
 - **跨机主机采纳 (VaultAdoption.missing)**：换机或登录后，调用 `restoreAll()` 拉取云端全部主机，通过 `VaultAdoption.missing` 仅补齐本地尚未持有的主机；本地已有的主机绝不被云端覆盖，保持本地最新凭据权威。
 
+### 7.7 跨机前台聚合、aid 推送闭环与设备吊销（minor 23 追加）
+
+- **活跃主连接 + 非活跃副连接池**：当前活跃宿主只由主 `SessionStore` 连接；其余已配对宿主由池各维持至多一条副连接，读取 `session.list`/`approval.list`/`question.list`/`jobs.list`/`host.readiness` 并归并跨设备审批、提问、运行与失败待办，不建第二套主 Store。
+- **iOS 切机零目标断开**：iOS 先拨通旧活跃宿主池连接（≤6 s 预算）再停旧主连接，并把目标宿主的 live 池 socket 直接移交新主 `SessionStore` 复用。Android 为保持同宿主单 socket 则先退役目标副连接再建新主连接，存在短暂 `pairedClients=0` 审批撤回窗口（未在真机验证，详见 §9.4 与协议 §42.7）。
+- **`hostId` 深链与精确审批**：内部深链与本地横幅落地 URL 为 `whale://session/<id>?aid=<aid>&hostId=<localId>`（或 `hostTag`），桥原始 `url` 不变。`HostLedger` 持久化唯一 `hostTag ↔ hostId` 映射，歧义 tag 拒绝盲选。
+- **推送按钮严格对账**：审批按钮必须有确切 `approvalId`/`aid`，在目标宿主的持久连接上先 `approval.list` 对账 `(id, sessionId)` 再单次 `approval.resolve`；缺 aid、矛盾或超时绝不回退最新审批或盲重发。提问按钮先 `question.list` 核对选项；未知 question 分类只导航。
+- **按宿主推送偏好与设备管理**：支持向每台已配对宿主同步 `push.register` 与 `push.prefs`（350 ms 防抖）；长跑前 `host.readiness` 预检（旧桥降级提示）；「Forget on this phone only」纯本地清理与「Revoke on host」远端单次吊销彻底分开。
+
 ---
 
 ## 8. 功能特性矩阵与系统能力对照表
@@ -520,5 +528,45 @@ Whale 具备在单台 iOS 设备上管理、切换多台 DSH 宿主工作站的�
 | 账号安全 | 零知识云配对 | `PairingVault`, AES-GCM-256 | 主密钥存储在 iCloud Keychain，服务端零知识存储密文 |
 | 多主机 | 本地主机账本与凭据隔离 | `HostLedger`, `HostCredentialVault` | 9 字段 PairedHost，Keychain device-token.<id> 隔离，无状态直读直写 |
 | 多主机 | 多主机 Vault 同步与容错 | `PairingVault`, `/v1/pairing/vaults` | (user_id, host_id) 联合主键，16 条上限，逐条 keyId 与容错恢复，旧槽位兼容 |
+| 会话运维 | Job 输出游标跟随与单次停止 | `jobs.output`, `jobs.kill`, `OpsTransport` | 字节偏移拼接去重、UTF-8 切口保护；kill 单次不盲重试 |
+| 会话运维 | 定时任务 CRUD 与 CAS | `schedule.*`, `schedule.changed` | `expectedUpdatedAt` 冲突对照与显式重应用；默认 web profile 未装 schedule 时降级 |
+| 会话运维 | 只读工作区文件浏览器 | `files.list/read/stat/readBytes/search` | 文本版本/行号连续校验，二进制回退 hex；版本变化拒绝混拼 |
+| 会话运维 | 双向交互终端 | `terminal.v1`, `terminal.frame`, ANSI ScreenBuffer | 宿主 `gateway.stream` 全双工；detach 保进程、close 杀进程；重连新快照零重放 |
+| 会话运维 | 队列/全局搜索/`@` 引用/文件回执 | `queue.v1`, `queue.edit.v1`, `search.v1`, `prompt.file.v1` | 能力门控降级；文件 ≤6 MiB base64、≤16 回执；子代理拒文件回执 |
+| 多宿主 | 跨机待办与精确 aid 通知 | `approval.list`, `push.prefs.v1`, `devices.revoke` | 缺 aid 失败关闭；本地 Forget 与远端 Revoke 分离；Android 切机撤回窗口待真机验证 |
 | 商业订阅 | StoreKit 2 计费 | `BillingStore`, `StoreKitGateway` | Free / Plus / Pro 阶梯权益，无外部支付 SDK |
 | 商业订阅 | 权威异步对账 | `appstore_events`, App Store Server API | 服务端异步通知核销，/v1/me 主动静默自愈 |
+
+---
+
+## 9. 移动 Agent 运维台与会话核心增强（minor 23）
+
+本节对应协议 v1 [§42–§44](protocol-v1.md)。全部功能经 `hello.cap` 与 `hello.r.capabilities` 双向能力名门控：桥未公告对应能力时客户端零 RPC 或收起入口；运行期收到 `unknown-method` 或对应 `*-unavailable` 后只把该域标为不可用并停止重试。`PROTO=1`、路径 `/ios/v1` 与旧方法行为不变。
+
+### 9.1 会话内运维工具（iOS 与 Android）
+
+- **Job 输出与停止**：`jobs.output` 按字节偏移 `from`/`next` 拉取，客户端拼接 `chunks` 时跳过重叠区间，跨多字节 UTF-8 切口跳到完整字符边界并维护单调游标与 `lossy`/缺口提示；`jobs.kill` 必须携带 `sessionId` 且确认后只发一次。宿主 `jobs.list`/`jobs.output`/`jobs.kill` 不可用时只降级 Job 控制，不影响其它面板。
+- **定时任务（Schedule）**：覆盖 `deliveryLimits`/`catalog`/`list`/`view`/`history`/`create`/`edit`/`run`/`deleteInactive` 九个宿主方法；输入使用宿主 snake_case timing、回放 camelCase 记录。更新/删除/暂停恢复带 `expectedUpdatedAt` CAS；同时识别 RPC 错误码与成功正文里的 `schedule_conflict`，冲突后先 `schedule.view` 拉取宿主最新版供对照，用户点击「Reapply mine / 基于最新版本重新应用」才用新 `updatedAt` 提交一次。`schedule.changed` 100 ms 桥合并、客户端防抖静默刷新；`schedule.deliveryLimits` 与 `schedule.deleteInactive` 严格发空载荷 `{}`。
+- **只读工作区文件**：只调 `files.list/stat/read/readBytes/search` 只读方法。文本预览按 1-based 行窗口拼接并核对 `version` 与连续行号，版本变化或跳号即停止拼接提示重载；`workspace-file/not-text` 回退 `files.readBytes` 生成有界十六进制预览；搜索/目录截断给出提示。文件正文只驻留内存，不写 Room 或本地文件缓存。
+- **交互终端**：客户端用纯自研 ANSI 屏幕缓冲（支持跨帧拆开的 CSI/OSC、resize、光标与擦除）把宿主 `snapshot.screen` 与后续 `output.data` 画到同一字符网格，按 `sequence <= lastSequence` 去重。`terminal.attach` await **之前**先登记附件槽位与代次号，避免先到的 `snapshot` 帧丢失。客户端可选单调递增 `sequence` 供桥去重并以 `ack.clientSequence` 回显；`detach`/断链只清附件与未确认输入、不重发字节，`close`（需二次确认）才杀进程，`handBack` 把输入控制权交还代理并提示非 shell 前台程序的敏感输出风险。
+- **宿主级 Settings 入口**：iOS「Settings → Agent & host operations / Diagnostics & readiness / Paired devices」与 Android「Settings → Agent operations」提供跨会话 Job、定时任务、文件、终端选择器，以及链路诊断（`diagnostics.link`）、宿主各域就绪度（`host.readiness`）、只读插件清单（`plugins.list`）与设备吊销。
+
+### 9.2 输入框、队列、搜索与多会话草稿
+
+- **`@` 文件路径引用**：`session.fileReferences` 按光标 token（支持引号路径、`@` 后的普通/邮箱排除规则与 UTF-16 偏移）拉取宿主候选，下钻目录后把绝对路径格式化为 mention 插入草稿；路径无法编码为 mention 时给出提示。
+- **文件附件与回执**：非图像文件先经 `session.fileStage` 暂存为 `receiptId`，`session.prompt` 用 `files`/`{type:"file", receiptId}` 发送（≤16 个、base64 ≤6 MiB），纯文件提示可不带文本；子代理会话禁发文件回执并在上传前本地拦截。图像仍走原有图像附件通道。`user-message` 增量的 `files` 与原始快照 entry 文件块都会恢复成可见附件行。
+- **宿主消息队列面板**：`queue.v1` 读取当前会话收件箱队列，`queue.edit.v1` 支持编辑（非空白且 UTF-8 ≤64 KiB）、移除、`steer` 与 `resumeQueue`；接口回 `unknown-method` 或 `queue-unavailable` 时收起面板入口且不再反复请求。
+- **全局会话搜索**：`search.global` 支持过滤是否包含/仅已归档（`exclude`/`include`/`only`）、分页游标与索引未启用提示（`available:false` 不是报错）；结果点击打开对应会话。
+- **草稿隔离与新线程开关**：草稿按 `(hostId, sessionId)` 隔离持久化并做最旧淘汰；支持「在新线程发送」切换，切到新线程的首条消息不带附件。子代理收尾消息默认折叠成一行（`Collapses/Expands` 无障碍提示已补中文化），点击可展开完整收尾内容。
+
+### 9.3 任务看板模型、并发写与失败可见性
+
+- 模型目录优先读顶层非空 `catalog`、回退 `verification.catalog`，目录缺席视为暂不可得而非空白名单；新建卡片也可选模型与推理强度（不选模型不能单独钉 effort）。
+- 只改模型时 patch 只带 `model: "<provider>/<model>"` 省略 `reasoningEffort`，不再误清已存档位；显式清除档位传 `""`/`null`。
+- 显式钉住的模型被 `selectModel` 拒绝时，宿主在执行前终止 launch、零 Prompt 入队，并把 execution 结算为 `failed` 且写入 `errorCode: "model-selection-failed"` 与可读 `error`；手机端通过 `board.changed`/`board.snapshot` 看到失败卡片与原因，不再静默拿默认模型跑任务。未钉模型的卡片仍允许走宿主默认回退。
+- iOS `BoardStore` 用 FIFO 队列串行执行写操作不再吞掉连点；Android 回滚按快照实例同一性保护并发宿主读，并保留 apply 应答未携带的 `adoptedToken` 避免增量退化。
+
+### 9.4 当前验证与未验证边界
+
+- 已在本机（Windows）验证：dsh-web 桥与两个看板包的类型检查及 Vitest 全量通过；Whale Android JVM 单测与 `assembleDebug` 通过；iOS `Localizable.strings` 静态语法、键唯一性、UTF-8 排序与占位符一致性脚本校验通过。
+- **未验证**：iOS Swift/Xcode 编译与全部 `RemoteKitTests`（含新增测试文件）在当前 Windows 环境未运行；物理 iPhone 17 与 Android 真机未验收；真实宿主上的 PTY 双向终端、真实 APNs/FCM 密钥投递、真实 schedule 触发、默认 web profile 的 schedule 域（未挂载属预期降级）均未实测。Android 切机 `pairedClients=0` 审批撤回窗口未做真机实测；桥与 `Server/go` 的推送元数据白名单透传代码已交付，但公网账号服务部署版本与经中继的真实 APNs/FCM 端到端投递未实测。

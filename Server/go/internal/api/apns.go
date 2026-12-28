@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,6 +24,7 @@ const (
 	pushBodyQuestion            = "有待回答的问题"
 	pushBodyApproval            = "有待确认的审批"
 	pushApprovalCategory        = "dev.dsh.Whale.category.approval"
+	pushQuestionCategoryPrefix  = "dev.dsh.Whale.category.question."
 	appleReferenceOffsetSeconds = 978307200
 	liveActivityStaleSeconds    = 90
 	providerTokenTTL            = 45 * 60
@@ -42,11 +44,23 @@ type alertAPS struct {
 	Category string    `json:"category,omitempty"`
 }
 type alertPayload struct {
-	APS       alertAPS `json:"aps"`
-	Workspace *string  `json:"w,omitempty"`
-	SessionID string   `json:"s"`
-	Event     string   `json:"st"`
-	URL       string   `json:"url"`
+	APS         alertAPS `json:"aps"`
+	Workspace   *string  `json:"w,omitempty"`
+	SessionID   string   `json:"s"`
+	Event       string   `json:"st"`
+	URL         string   `json:"url"`
+	HostTag     string   `json:"hostTag,omitempty"`
+	ApprovalID  string   `json:"approvalId,omitempty"`
+	QuestionKey string   `json:"questionKey,omitempty"`
+}
+
+// pushMetadata is the explicit whitelist of optional push routing metadata.
+// Empty fields are omitted from both APNs top-level keys and FCM data.
+type pushMetadata struct {
+	HostTag     string
+	ApprovalID  string
+	QuestionKey string
+	Category    string
 }
 type liveActivityAPS struct {
 	Timestamp      int64          `json:"timestamp"`
@@ -60,7 +74,36 @@ type liveActivityPayload struct {
 	APS liveActivityAPS `json:"aps"`
 }
 
-func buildAlertPayload(event, sessionID string, title, workspace *string) alertPayload {
+// validQuestionCategory accepts dev.dsh.Whale.category.question.<fnv1a64 lowercase hex>.
+// Bridge and iOS use unpadded lowercase hex (String(hash, radix: 16)), so 1..16 digits is exact.
+func validQuestionCategory(category string) bool {
+	if !strings.HasPrefix(category, pushQuestionCategoryPrefix) {
+		return false
+	}
+	digest := category[len(pushQuestionCategoryPrefix):]
+	if len(digest) < 1 || len(digest) > 16 {
+		return false
+	}
+	for i := 0; i < len(digest); i++ {
+		ch := digest[i]
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// questionCategoryForKey matches bridge questionPushCategory and iOS NotificationCategories.digest.
+func questionCategoryForKey(questionKey string) string {
+	h := uint64(0xcbf29ce484222325)
+	for i := 0; i < len(questionKey); i++ {
+		h ^= uint64(questionKey[i])
+		h *= 0x100000001b3
+	}
+	return pushQuestionCategoryPrefix + strconv.FormatUint(h, 16)
+}
+
+func buildAlertPayload(event, sessionID string, title, workspace *string, meta pushMetadata) alertPayload {
 	body := pushBodyTurnEnd
 	switch event {
 	case "turn-error":
@@ -77,10 +120,22 @@ func buildAlertPayload(event, sessionID string, title, workspace *string) alertP
 		}
 	}
 	aps := alertAPS{Alert: apnsAlert{Title: headline, Body: body}, Sound: "default"}
-	if event == "approval" {
+	switch event {
+	case "approval":
 		aps.Category = pushApprovalCategory
+	case "question":
+		if validQuestionCategory(meta.Category) {
+			aps.Category = meta.Category
+		} else if qk := cleanPushMetadataString(meta.QuestionKey, pushMaxQuestionKeyLen); qk != "" {
+			aps.Category = questionCategoryForKey(qk)
+		}
 	}
-	p := alertPayload{APS: aps, SessionID: sessionID, Event: event, URL: "whale://session/" + sessionID}
+	p := alertPayload{
+		APS: aps, SessionID: sessionID, Event: event, URL: "whale://session/" + sessionID,
+		HostTag:     cleanPushMetadataString(meta.HostTag, pushMaxHostTagLen),
+		ApprovalID:  cleanPushMetadataString(meta.ApprovalID, pushMaxApprovalIDLen),
+		QuestionKey: cleanPushMetadataString(meta.QuestionKey, pushMaxQuestionKeyLen),
+	}
 	if workspace != nil && *workspace != "" {
 		v := *workspace
 		p.Workspace = &v

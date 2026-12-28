@@ -31,6 +31,7 @@ public enum SessionAdminOutcome: Sendable, Equatable {
 }
 
 public protocol PendingCardAnswerTransport: Sendable { func request(_ method: String, payload: JSONValue) async throws -> JSONValue }
+public protocol SessionOpsTransport: Sendable { func request(_ method: String, payload: JSONValue) async throws -> JSONValue }
 public protocol ComposerTransport: Sendable {
   func sessionModels(_ sessionID: String) async throws -> JSONValue
   func setModel(sessionID: String, provider: String, model: String, effort: String?) async throws -> JSONValue
@@ -60,7 +61,7 @@ public protocol SessionAdminTransport: Sendable {
 }
 public protocol SessionWorkspacesTransport: Sendable { func listWorkspaces() async throws -> JSONValue }
 
-extension BridgeClient: PendingCardAnswerTransport, SessionForkTransport, SessionPresetsTransport, SessionCommandTransport, SessionCreateTransport {}
+extension BridgeClient: PendingCardAnswerTransport, SessionOpsTransport, SessionForkTransport, SessionPresetsTransport, SessionCommandTransport, SessionCreateTransport {}
 extension BridgeClient: ComposerTransport {
   public func setEffort(sessionID: String, provider: String, model: String, effort: String) async throws -> JSONValue {
     try await request(ModelCatalog.setEffortMethod, payload: ModelCatalog.setEffortRequest(sessionID: sessionID, provider: provider, model: model, effort: effort))
@@ -206,6 +207,49 @@ public final class SessionStore {
     let moment = now()
     return pendingApprovals.filter { !isExpired($0, at: moment) }.map(\.prompt)
   }
+  public func pendingApprovals(for sessionID: String) -> [ApprovalPrompt] {
+    pendingApprovalPrompts.filter { $0.sessionID == sessionID }
+  }
+  public var approvalListAvailable: Bool {
+    hostCapabilities.contains(ProtocolV1.approvalsQueryCapability) && !unsupportedOpsCapabilities.contains(ProtocolV1.approvalsQueryCapability)
+  }
+  public var queueAvailable: Bool {
+    hostCapabilities.contains(ProtocolV1.queueCapability) && !unsupportedOpsCapabilities.contains(ProtocolV1.queueCapability)
+  }
+  public var queueEditAvailable: Bool {
+    queueAvailable && hostCapabilities.contains(ProtocolV1.queueEditCapability)
+  }
+  public var globalSearchAvailable: Bool {
+    hostCapabilities.contains(ProtocolV1.searchCapability) && !unsupportedOpsCapabilities.contains(ProtocolV1.searchCapability)
+  }
+  public var fileReferencesAvailable: Bool {
+    hostCapabilities.contains(ProtocolV1.fileReferencesCapability) && !unsupportedOpsCapabilities.contains(ProtocolV1.fileReferencesCapability)
+  }
+  public var promptFilesAvailable: Bool {
+    hostCapabilities.contains(ProtocolV1.promptFileCapability) && !unsupportedOpsCapabilities.contains(ProtocolV1.promptFileCapability)
+  }
+  public private(set) var sessionQueue: SessionQueueSnapshot?
+  public private(set) var queueLoading = false
+  public private(set) var queueError: String?
+  public private(set) var fileReferenceCandidates: [FileReferenceCandidate] = []
+  public private(set) var fileReferencesLoading = false
+  public private(set) var fileReferencesError: String?
+  public private(set) var pendingFiles: [PendingFileAttachment] = []
+  public private(set) var stagingFiles = false
+  @ObservationIgnored private var unsupportedOpsCapabilities: Set<String> = []
+  @ObservationIgnored private var approvalArrivalGen: [String: UInt64] = [:]
+  @ObservationIgnored private var askedApprovalList = false
+  @ObservationIgnored private var fileReferenceQueryGen = 0
+  @ObservationIgnored private var stagedFileReceipts: [UUID: String] = [:]
+  @ObservationIgnored private var stagedFileMeta: [UUID: FileStageReceipt] = [:]
+  private struct OptimisticPromptRecord {
+    let sessionID: String
+    let rowID: UUID
+    let text: String
+  }
+  @ObservationIgnored private var optimisticPrompts: [String: OptimisticPromptRecord] = [:]
+  @ObservationIgnored private var optimisticRequestByRowID: [UUID: String] = [:]
+  @ObservationIgnored private var liveUserRowIDByMessageID: [String: UUID] = [:]
   private var pendingApprovals: [PendingApproval] = []
   public private(set) var questions: [QuestionRequest] = []
   public private(set) var hiddenQuestionKeys: Set<String> = []
@@ -233,6 +277,8 @@ public final class SessionStore {
   public private(set) var usageDetailLoading = false
   public private(set) var pendingAttachments: [DraftAttachment] = []
   public private(set) var composerError: String?
+  @ObservationIgnored private let opsTransport: any SessionOpsTransport
+  @ObservationIgnored private let draftStore: DraftStore
   public private(set) var commands: SlashCommandCatalog?
   public private(set) var commandFailure: String?
   public var commandsAvailable: Bool { hostCapabilities.contains(ProtocolV1.commandsCapability) }
@@ -244,7 +290,7 @@ public final class SessionStore {
   @ObservationIgnored private var jobs: JobsStore?
   public func reportComposerFailure(_ text: String) {
     composerError = text
-    log.write("ERROR", text)
+    log.write("ERROR", "composer failure reported (\(text.utf8.count) bytes)")
   }
   public enum HistoryStatus: Sendable, Equatable {
     case loading, ready, unavailable, failed
@@ -270,6 +316,9 @@ public final class SessionStore {
     public let summary: String
     public let toolName: String
     public let state: String
+    public let callID: String?
+    public let reason: String?
+    public let createdAt: Double?
     public static let openState = "open"
     public static let settledState = "settled"
     public init(
@@ -277,16 +326,47 @@ public final class SessionStore {
       sessionID: String,
       summary: String,
       toolName: String,
-      state: String = ApprovalPrompt.openState
-    ) { self.id = id; self.sessionID = sessionID; self.summary = summary; self.toolName = toolName; self.state = state }
+      state: String = ApprovalPrompt.openState,
+      callID: String? = nil,
+      reason: String? = nil,
+      createdAt: Double? = nil
+    ) {
+      self.id = id; self.sessionID = sessionID; self.summary = summary; self.toolName = toolName
+      self.state = state; self.callID = callID; self.reason = reason; self.createdAt = createdAt
+    }
     public var isSettled: Bool { state == Self.settledState }
     static func parse(_ payload: JSONValue) -> ApprovalPrompt {
       ApprovalPrompt(
         id: payload["id"]?.stringValue ?? "", sessionID: payload["sessionId"]?.stringValue ?? "",
         summary: payload["summary"]?.stringValue ?? "a tool is asking for permission",
         toolName: payload["toolName"]?.stringValue ?? "",
-        state: payload["state"]?.stringValue ?? ApprovalPrompt.openState
+        state: payload["state"]?.stringValue ?? ApprovalPrompt.openState,
+        callID: payload.nonEmpty("callId"), reason: payload.string("reason"),
+        createdAt: payload.double("createdAt")
       )
+    }
+  }
+  public struct ApprovalListPage: Sendable, Equatable {
+    public let prompts: [ApprovalPrompt]
+    public let complete: Bool
+    public let unreadable: Int
+    public init(prompts: [ApprovalPrompt], complete: Bool, unreadable: Int) {
+      self.prompts = prompts; self.complete = complete; self.unreadable = unreadable
+    }
+    public var isUsableForReconciliation: Bool { complete && unreadable == 0 }
+    public var ids: Set<String> { Set(prompts.map(\.id)) }
+    public static func parse(_ answer: JSONValue) -> ApprovalListPage? {
+      guard let array = answer["approvals"]?.arrayValue else { return nil }
+      var prompts: [ApprovalPrompt] = []
+      var unreadable = 0
+      var seen = Set<String>()
+      for raw in array {
+        let prompt = ApprovalPrompt.parse(raw)
+        guard !prompt.id.isEmpty, !prompt.sessionID.isEmpty, prompt.state != ApprovalPrompt.settledState,
+              seen.insert(prompt.id).inserted else { unreadable += 1; continue }
+        prompts.append(prompt)
+      }
+      return ApprovalListPage(prompts: prompts, complete: answer.bool("complete") ?? false, unreadable: unreadable)
     }
   }
   private struct PendingApproval {
@@ -429,7 +509,8 @@ public final class SessionStore {
     topicThreadDefaults: UserDefaults = .standard,
     now: @escaping () -> Date = { Date() },
     streamTicker: (any StreamTickScheduling)? = nil,
-    turnWatchTicker: (any StreamTickScheduling)? = nil
+    turnWatchTicker: (any StreamTickScheduling)? = nil,
+    opsTransport: (any SessionOpsTransport)? = nil
   ) {
     self.client = client; self.composerWire = composerTransport ?? client
     self.log = log; self.secrets = secrets
@@ -446,6 +527,8 @@ public final class SessionStore {
     self.topicThreadDefaults = topicThreadDefaults; self.now = now
     self.streamTicker = streamTicker ?? LiveStreamTicker(); self.turnWatchTicker = turnWatchTicker ?? LiveStreamTicker()
     self.topicThreads = TopicThreadLedger.load(from: topicThreadDefaults)
+    self.opsTransport = opsTransport ?? client
+    self.draftStore = DraftStore(defaults: topicThreadDefaults)
   }
   public var usageServiced: Bool {
     #if DEBUG
@@ -566,6 +649,8 @@ public final class SessionStore {
       }
       hostCapabilities = []; toolImages.hostRefusedMethod = false; pushRegistration = nil; askedQuestionList = false
       askedUIList = false; agentPresets = nil; agentPresetFailure = nil
+      askedApprovalList = false; sessionQueue = nil; queueError = nil; queueLoading = false
+      fileReferenceCandidates = []; unsupportedOpsCapabilities = []; fileReferencesError = nil
     } else if let fixture = hostCapabilitiesFixture {
       hostCapabilities = fixture
     } else { hostCapabilities = await client.hostCapabilities() }
@@ -577,6 +662,10 @@ public final class SessionStore {
       askedUIList = true
       Task { await self.refreshUISurfaces(reason: "new socket") }
     }
+    if state.isLive, approvalListAvailable, !askedApprovalList {
+      askedApprovalList = true
+      Task { await self.refreshPendingApprovals(reason: "new socket") }
+    }
     if case .live(let isPaired) = state {
       paired = isPaired
       if !wasLive, errorMessage != nil {
@@ -586,6 +675,8 @@ public final class SessionStore {
       if hasBeenLive, !wasLive {
         log.write("SYNC", "reconnected; re-aligning on the open session")
         await realign(reason: "reconnect")
+        if approvalListAvailable { await refreshPendingApprovals(reason: "reconnect") }
+        if queueAvailable, let sessionID = selectedSessionID { _ = await refreshSessionQueue(sessionID: sessionID) }
       }
       hasBeenLive = true
       if isPaired {
@@ -866,6 +957,10 @@ public final class SessionStore {
     }
   }
   private func applyApprovalRequest(_ prompt: ApprovalPrompt) {
+    guard !prompt.id.isEmpty, !prompt.sessionID.isEmpty else {
+      log.write("WARN", "approval.request without id/sessionId; ignored")
+      return
+    }
     if prompt.isSettled {
       let wasHeld = pendingApprovals.contains { $0.prompt.id == prompt.id }
       retireApproval(prompt.id)
@@ -874,7 +969,7 @@ public final class SessionStore {
     }
     pruneExpiredApprovals()
     let held = pendingApprovals.first { $0.prompt.id == prompt.id }
-    let arrivedAt = held?.arrivedAt ?? now()
+    let arrivedAt = now()
     foldApproval(prompt, arrivedAt: arrivedAt)
     writeApprovalCard(prompt, arrivedAt: arrivedAt)
     if held != nil {
@@ -885,8 +980,10 @@ public final class SessionStore {
     }
   }
   private func foldApproval(_ prompt: ApprovalPrompt, arrivedAt: Date) {
+    cardArrivalGen &+= 1
+    approvalArrivalGen[prompt.id] = cardArrivalGen
     if let index = pendingApprovals.firstIndex(where: { $0.prompt.id == prompt.id }) {
-      pendingApprovals[index].prompt = prompt
+      pendingApprovals[index] = PendingApproval(prompt: prompt, arrivedAt: arrivedAt)
       return
     }
     pendingApprovals.append(PendingApproval(prompt: prompt, arrivedAt: arrivedAt))
@@ -896,11 +993,61 @@ public final class SessionStore {
   }
   private func retireApproval(_ id: String) {
     dropApproval(id)
+    approvalArrivalGen.removeValue(forKey: id)
     deleteApprovalCard(id: id)
   }
   private func pruneExpiredApprovals() {
     let moment = now()
-    pendingApprovals.removeAll { isExpired($0, at: moment) }
+    let expired = pendingApprovals.filter { isExpired($0, at: moment) }
+    guard !expired.isEmpty else { return }
+    let ids = Set(expired.map { $0.prompt.id })
+    pendingApprovals.removeAll { ids.contains($0.prompt.id) }
+    for entry in expired {
+      approvalArrivalGen.removeValue(forKey: entry.prompt.id)
+      deleteApprovalCard(id: entry.prompt.id)
+    }
+  }
+
+  @discardableResult
+  public func refreshPendingApprovals(reason: String) async -> [String] {
+    guard let (answer, startedGen) = await fetchCardList(
+      method: "approval.list", capability: ProtocolV1.approvalsQueryCapability, reason: reason,
+      fetch: { try await self.opsTransport.request(ProtocolV1.Method.approvalList, payload: .object([:])) }
+    ) else { return [] }
+    guard let list = ApprovalListPage.parse(answer) else {
+      log.write("WARN", "approval.list answered no list (\(reason)); every card left where it was")
+      return []
+    }
+    return applyPendingApprovals(list, reason: reason, startedGen: startedGen)
+  }
+
+  private func applyPendingApprovals(
+    _ list: ApprovalListPage,
+    reason: String,
+    startedGen: UInt64
+  ) -> [String] {
+    var adopted = 0
+    for prompt in list.prompts {
+      let existed = pendingApprovals.contains { $0.prompt.id == prompt.id }
+      let arrivedAt = now()
+      foldApproval(prompt, arrivedAt: arrivedAt)
+      writeApprovalCard(prompt, arrivedAt: arrivedAt)
+      if !existed { adopted += 1 }
+    }
+    var retired: [String] = []
+    if list.isUsableForReconciliation {
+      let listed = list.ids
+      for id in pendingApprovals.map({ $0.prompt.id }) where !listed.contains(id) {
+        // CE-13: never retire an approval announced after approval.list was initiated.
+        if (approvalArrivalGen[id] ?? 0) > startedGen { continue }
+        retireApproval(id)
+        retired.append(id)
+      }
+      log.write("CACHE", "approval.list (\(reason)): host holds \(list.prompts.count) approval(s), \(adopted) adopted, \(retired.count) retired")
+    } else {
+      log.write("WARN", "approval.list (\(reason)) was partial or carried \(list.unreadable) unreadable row(s); \(adopted) adopted, nothing retired")
+    }
+    return retired
   }
   private func isExpired(_ entry: PendingApproval, at moment: Date) -> Bool {
     moment.timeIntervalSince(entry.arrivedAt) >= Self.approvalTimeout
@@ -1007,45 +1154,77 @@ public final class SessionStore {
       return
     }
     guard !message.isEmpty else { return }
-    let verdict = userMessages.decide(messageID: message.messageID, text: message.text)
+    let verdict = userMessages.decide(messageID: message.messageID, text: message.text, optimisticId: message.optimisticID)
+    let echoedAttachments = message.allAttachments
+    if verdict != .duplicate, let optimisticID = message.optimisticID,
+       let record = optimisticPrompts[optimisticID], record.sessionID == rowsOwnerSessionID {
+      forgetOptimisticPrompt(requestID: optimisticID, cancelLedgerEcho: false)
+      if let index = queuedBehindTurn.firstIndex(where: { $0.id == record.rowID }) {
+        var row = queuedBehindTurn.remove(at: index)
+        if !echoedAttachments.isEmpty { row.attachments = echoedAttachments }
+        row.turn = turnCursor.liveUserMessage()
+        row.delivery = nil; row.deliveryFailure = nil; row.isError = false; row._outboxEntryID = nil
+        streamIndex.settleStreamingRows(in: &transcript)
+        transcript.append(row)
+        rememberLiveUserRow(messageID: message.messageID, rowID: row.id)
+        log.write("EVENT", "user-message \(message.messageID ?? "-") claimed queued row by optimisticId")
+        return
+      }
+      if let index = transcript.firstIndex(where: { $0.id == record.rowID }) {
+        if !echoedAttachments.isEmpty { transcript[index].attachments = echoedAttachments }
+        transcript[index].delivery = nil; transcript[index].deliveryFailure = nil
+        transcript[index].isError = false; transcript[index]._outboxEntryID = nil
+        rememberLiveUserRow(messageID: message.messageID, rowID: transcript[index].id)
+        log.write("EVENT", "user-message \(message.messageID ?? "-") claimed optimistic row by optimisticId")
+        return
+      }
+    }
     if verdict != .duplicate,
        let index = queuedBehindTurn.lastIndex(where: { $0.kind == .user && $0.text == message.text }) {
       var row = queuedBehindTurn.remove(at: index)
-      if !message.attachments.isEmpty { row.attachments = message.attachments }
+      forgetOptimisticPrompt(forRowID: row.id)
+      if !echoedAttachments.isEmpty { row.attachments = echoedAttachments }
       row.turn = turnCursor.liveUserMessage()
       row.delivery = nil; row.deliveryFailure = nil; row.isError = false; row._outboxEntryID = nil
       streamIndex.settleStreamingRows(in: &transcript)
       transcript.append(row)
-      log.write("EVENT", "user-message \(message.messageID ?? "-") " + "landed at its recorded place in the running turn")
+      rememberLiveUserRow(messageID: message.messageID, rowID: row.id)
+      log.write("EVENT", "user-message \(message.messageID ?? "-") landed at its recorded place in the running turn")
       return
     }
     if verdict != .duplicate, let index = transcript.firstIndex(where: { isQueuedRow($0, text: message.text) }) {
-      transcript[index].attachments = message.attachments.isEmpty ? nil : message.attachments
+      if !echoedAttachments.isEmpty { transcript[index].attachments = echoedAttachments }
       transcript[index].delivery = nil; transcript[index].deliveryFailure = nil; transcript[index].isError = false
-      log.write("EVENT", "user-message \(message.messageID ?? "-") " + "carried the row waiting in the queue")
+      transcript[index]._outboxEntryID = nil
+      forgetOptimisticPrompt(forRowID: transcript[index].id)
+      rememberLiveUserRow(messageID: message.messageID, rowID: transcript[index].id)
+      log.write("EVENT", "user-message \(message.messageID ?? "-") carried the row waiting in the queue")
       return
     }
     switch verdict {
     case .duplicate: log.write("EVENT", "user-message \(message.messageID ?? "-") already placed; skipped")
     case .echo:
       if let index = transcript.lastIndex(where: { $0.kind == .user && $0.text == message.text }) {
-        transcript[index].attachments = message.attachments.isEmpty ? nil : message.attachments
+        if !echoedAttachments.isEmpty { transcript[index].attachments = echoedAttachments }
+        rememberLiveUserRow(messageID: message.messageID, rowID: transcript[index].id)
       } else {
         transcript.appendUserMessage(
-          text: message.text, attachments: message.attachments,
+          text: message.text, attachments: echoedAttachments,
           fromPerson: message.actor == nil || message.actor?.kind == .human,
           sourceKind: message.actor?.sourceKind ?? "user", turn: turnCursor.liveUserMessage()
         )
+        rememberLiveUserRow(messageID: message.messageID, rowID: transcript.last?.id)
       }
       log.write("EVENT", "user-message \(message.messageID ?? "-") folded into the row this phone sent")
     case .append:
       let turn = turnCursor.liveUserMessage()
       transcript.appendUserMessage(
-        text: message.text, attachments: message.attachments,
+        text: message.text, attachments: echoedAttachments,
         fromPerson: message.actor == nil || message.actor?.kind == .human,
         sourceKind: message.actor?.sourceKind ?? "user", turn: turn
       )
-      log.write("EVENT", "user-message \(message.messageID ?? "-") " + "\(message.attachments.count) attachment(s)")
+      rememberLiveUserRow(messageID: message.messageID, rowID: transcript.last?.id)
+      log.write("EVENT", "user-message \(message.messageID ?? "-") \(message.allAttachments.count) attachment(s)")
     }
   }
   private func applyToolCall(
@@ -1431,8 +1610,11 @@ public final class SessionStore {
     permissions = nil; permissionSupport = .unknown; models = nil; modelSupport = .unknown; effortSaveSupport = .unknown
     usage.reset()
     usageContext = nil; usageBalance = nil; usageStats = nil; usageDetailSession = nil; pendingBalanceSession = nil
-    pendingAttachments = []; composerError = nil; commands = nil; commandFailure = nil; remoteAttachments = [:]
+    pendingAttachments = []; pendingFiles = []; stagedFileReceipts = [:]; stagedFileMeta = [:]; stagingFiles = false
+    composerError = nil; commands = nil; commandFailure = nil; remoteAttachments = [:]
     attachmentFailures = []; attachmentFetches = []
+    sessionQueue = nil; queueError = nil; queueLoading = false
+    fileReferenceCandidates = []; fileReferencesError = nil; fileReferenceQueryGen &+= 1
     toolImages.reset()
     userMessages.reset()
   }
@@ -1450,39 +1632,88 @@ public final class SessionStore {
   public func send(_ text: String) async -> Bool {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     let attachments = pendingAttachments
-    guard !trimmed.isEmpty || !attachments.isEmpty, let sessionID = selectedSessionID else { return false }
-    let behindTurn = turnRunning
-    guard link.isLive else { return enqueueOutbox(text: trimmed, attachments: attachments, sessionID: sessionID) }
-    if commandsAvailable, SlashCommandLine.isCandidate(trimmed) {
+    let files = pendingFiles
+    guard !trimmed.isEmpty || !attachments.isEmpty || !files.isEmpty, let sessionID = selectedSessionID else { return false }
+    if !files.isEmpty {
+      guard promptFilesAvailable else {
+        composerError = FileAttachmentError.capabilityMissing.localizedDescription
+        return false
+      }
+      guard sessions.first(where: { $0.id == sessionID })?.isSubagent != true else {
+        composerError = FileAttachmentError.unsupportedOnSubagent.localizedDescription
+        return false
+      }
+      if files.count > FileAttachmentLimits.maxCount {
+        composerError = FileAttachmentError.tooManyFiles.localizedDescription
+        return false
+      }
+      for file in files {
+        if let failure = FileAttachmentLimits.validate(name: file.name, data: file.data) {
+          composerError = failure.localizedDescription
+          return false
+        }
+      }
+    }
+    guard link.isLive else {
+      if !files.isEmpty {
+        composerError = FileAttachmentError.offlineNeedsConnection.localizedDescription
+        log.write("WARN", "offline send with file attachments refused; files kept in draft")
+        return false
+      }
+      return enqueueOutbox(text: trimmed, attachments: attachments, sessionID: sessionID)
+    }
+    if files.isEmpty, commandsAvailable, SlashCommandLine.isCandidate(trimmed) {
       switch await runCommandLine(SlashCommandLine.wireLine(trimmed), sessionID: sessionID) {
       case .ran: return true
       case .notACommand: break
       case .refused(let report):
         composerError = report
-        log.write("ERROR", "session.prompt not sent: \(report)")
+        log.write("ERROR", "session.prompt not sent: command line refused")
         return false
       }
     }
     do { try AttachmentLimits.validate(attachments, text: trimmed) } catch {
       composerError = error.localizedDescription
-      log.write("ERROR", "session.prompt not sent: \(error.localizedDescription)")
+      log.write("ERROR", "session.prompt image attachment validation failed")
       return false
     }
-    let requestID = UUID().uuidString
+    var receiptIDs: [String] = []
+    var fileEcho: [MessageAttachment] = []
+    if !files.isEmpty {
+      stagingFiles = true
+      do {
+        let staged = try await stageFilesForPrompt(files, sessionID: sessionID)
+        stagingFiles = false
+        receiptIDs = staged.receiptIDs
+        fileEcho = staged.echo
+      } catch {
+        stagingFiles = false
+        noteOpsRefusal(error, method: ProtocolV1.Method.sessionFileStage)
+        composerError = queueFailureText(error)
+        log.write("ERROR", "session.fileStage failed (\(opsErrorCode(error)))")
+        return false
+      }
+    }
+    guard selectedSessionID == sessionID else { return false }
+    let behindTurn = turnRunning
     landStreamBuffer(reason: "prompt")
+    let imagePlaceholders = attachments.map {
+      MessageAttachment(attachmentID: "", mediaType: $0.mediaType, name: $0.name)
+    }
+    let combinedAttachments = imagePlaceholders + fileEcho
     let row = TranscriptItem(
       kind: .user,
       text: trimmed,
-      attachments: attachments.isEmpty ? nil : attachments.map {
-        MessageAttachment(attachmentID: "", mediaType: $0.mediaType, name: $0.name)
-      },
+      attachments: combinedAttachments.isEmpty ? nil : combinedAttachments,
       fromPerson: true,
       turn: behindTurn ? nil : turnCursor.openedTurn()
     )
+    let requestID = UUID().uuidString
     if behindTurn {
       queuedBehindTurn.append(row)
     } else { transcript.append(row) }
-    userMessages.expectEcho(of: trimmed)
+    rememberOptimisticPrompt(requestID: requestID, rowID: row.id, sessionID: sessionID, text: trimmed)
+    userMessages.expectEcho(of: trimmed, requestID: requestID)
     busy = true
     if !behindTurn {
       turnRunning = true
@@ -1493,19 +1724,19 @@ public final class SessionStore {
     do {
       let started = Date()
       let reply = try await promptWire.sendPrompt(
-        SessionPromptRequest.payload( sessionID: sessionID, text: trimmed, requestID: requestID,
-        attachments: attachments
+        SessionPromptRequest.payload(
+          sessionID: sessionID, text: trimmed, requestID: requestID,
+          attachments: attachments, files: receiptIDs)
       )
-      )
-      log.write("ACTION", String(format: "session.prompt accepted=%@ in %.0fms requestId=%@ attachments=%d",
+      log.write("ACTION", String(format: "session.prompt accepted=%@ in %.0fms requestId=%@ attachments=%d files=%d",
         String(describing: reply["accepted"]?.boolValue ?? false),
-        Date().timeIntervalSince(started) * 1000,
-        requestID,
-        attachments.count))
+        Date().timeIntervalSince(started) * 1000, requestID, attachments.count, receiptIDs.count))
       if behindTurn {
         log.write("ACTION", "queued behind the running turn: \(queuedBehindTurn.count) prompt(s) waiting")
       }
-      pendingAttachments = []; composerError = nil; errorMessage = nil
+      pendingAttachments = []
+      if !files.isEmpty { pendingFiles = []; clearStagedReceipts(for: files) }
+      composerError = nil; errorMessage = nil
       return true
     } catch {
       if !behindTurn {
@@ -1513,10 +1744,10 @@ public final class SessionStore {
       }
       if behindTurn {
         queuedBehindTurn.removeAll { $0.id == row.id }
-      } else if let index = transcript.lastIndex(where: { $0.kind == .user && $0.text == trimmed }) {
+      } else if let index = transcript.firstIndex(where: { $0.id == row.id }) {
         transcript.remove(at: index)
       }
-      userMessages.cancelEcho(of: trimmed)
+      forgetOptimisticPrompt(requestID: requestID, cancelLedgerEcho: true)
       if !behindTurn { rebaseTurnCursor() }
       composerError = "session.prompt: \((error as? BridgeRequestFailure)?.bridgeFailure.map { "\($0.code) — \($0.message)" } ?? error.localizedDescription)"
       report(error, action: "session.prompt")
@@ -1543,7 +1774,7 @@ public final class SessionStore {
   ) -> Bool {
     guard !SlashCommandLine.isCandidate(text) else {
       composerError = "Slash commands need a connection. Run it again once the phone reconnects."
-      log.write("ERROR", "offline queue refused a slash line: \(text)")
+      log.write("ERROR", "offline queue refused a slash line")
       return false
     }
     do { try AttachmentLimits.validate(attachments, text: text) } catch {
@@ -1601,24 +1832,29 @@ public final class SessionStore {
   private func deliverQueued(_ entry: OutboxEntry) async -> Bool {
     guard case .live(true) = link else { return false }
     let behindTurn = turnRunning
+    let trackedRowID: UUID
     if behindTurn {
       transcript.removeAll { isQueuedRow($0, entry: entry) }
       var waitingRow = TranscriptItem(
         kind: .user, text: entry.text, attachments: entry.rowAttachments, fromPerson: true
       )
+      trackedRowID = waitingRow.id
       waitingRow._outboxEntryID = entry.id
       queuedBehindTurn.append(waitingRow)
     } else if let index = transcript.firstIndex(where: { isQueuedRow($0, entry: entry) }) {
+      trackedRowID = transcript[index].id
       transcript[index].turn = turnCursor.openedTurn()
     } else {
       var openedRow = TranscriptItem(
         kind: .user, text: entry.text, attachments: entry.rowAttachments, fromPerson: true,
         turn: turnCursor.openedTurn()
       )
+      trackedRowID = openedRow.id
       openedRow._outboxEntryID = entry.id
       transcript.append(openedRow)
     }
-    userMessages.expectEcho(of: entry.text)
+    rememberOptimisticPrompt(requestID: entry.requestID, rowID: trackedRowID, sessionID: entry.sessionID, text: entry.text)
+    userMessages.expectEcho(of: entry.text, requestID: entry.requestID)
     busy = true; turnRunning = true
     turnActivity.openTurn(at: now())
     syncTurnWatch()
@@ -1634,18 +1870,20 @@ public final class SessionStore {
         entry.attachments.count))
       let sameSession = (entry.sessionID == selectedSessionID)
       if sameSession {
+        acceptOutboxEntry(entry)
         if behindTurn {
           log.write("ACTION", "queued behind the running turn: \(queuedBehindTurn.count) prompt(s) waiting")
-        } else { promoteOutboxRow(entry: entry) }
+        }
         composerError = nil; errorMessage = nil
+      } else {
+        dropOutboxEntry(id: entry.id)
       }
-      dropOutboxEntry(id: entry.id)
       return true
     } catch {
       let sameSession = (entry.sessionID == selectedSessionID)
       if Self.isUnsentOutboxFailure(error) {
         if sameSession {
-          userMessages.cancelEcho(of: entry.text)
+          forgetOptimisticPrompt(requestID: entry.requestID, cancelLedgerEcho: true)
           if !behindTurn {
             busy = false; turnRunning = false
             if let index = transcript.firstIndex(where: { isQueuedRow($0, entry: entry) }) {
@@ -1690,10 +1928,35 @@ public final class SessionStore {
   private func isQueuedRow(_ row: TranscriptItem, text: String) -> Bool {
     row.kind == .user && row.text == text && row.delivery != nil
   }
-  private func promoteOutboxRow(entry: OutboxEntry) {
-    guard let index = transcript.firstIndex(where: { isQueuedRow($0, entry: entry) }) else { return }
-    transcript[index].delivery = nil; transcript[index].deliveryFailure = nil; transcript[index].isError = false
-    transcript[index]._outboxEntryID = nil
+  // Moves an accepted prompt out of Outbox persistence and leaves the bubble waiting for user-message.
+  private func acceptOutboxEntry(_ entry: OutboxEntry, createRowIfMissing: Bool = true) {
+    let trackedRowID = optimisticPrompts[entry.requestID]?.rowID
+    let taggedWaiting = queuedBehindTurn.firstIndex { $0._outboxEntryID == entry.id }
+    let trackedWaiting = trackedRowID.flatMap { id in queuedBehindTurn.firstIndex { $0.id == id } }
+    var resolvedRowID: UUID?
+    if let index = taggedWaiting ?? trackedWaiting {
+      queuedBehindTurn[index].delivery = nil; queuedBehindTurn[index].deliveryFailure = nil
+      queuedBehindTurn[index].isError = false; queuedBehindTurn[index]._outboxEntryID = nil
+      resolvedRowID = queuedBehindTurn[index].id
+    } else {
+      let taggedRow = transcript.firstIndex { $0._outboxEntryID == entry.id }
+      let trackedRow = trackedRowID.flatMap { id in transcript.firstIndex { $0.id == id } }
+      if let index = taggedRow ?? trackedRow {
+        transcript[index].delivery = nil; transcript[index].deliveryFailure = nil
+        transcript[index].isError = false; transcript[index]._outboxEntryID = nil
+        resolvedRowID = transcript[index].id
+      } else if createRowIfMissing {
+        let row = TranscriptItem(
+          kind: .user, text: entry.text, attachments: entry.rowAttachments, fromPerson: true)
+        resolvedRowID = row.id
+        if turnRunning { queuedBehindTurn.append(row) } else { transcript.append(row) }
+      }
+    }
+    if optimisticPrompts[entry.requestID] == nil, let rowID = resolvedRowID {
+      rememberOptimisticPrompt(requestID: entry.requestID, rowID: rowID, sessionID: entry.sessionID, text: entry.text)
+      userMessages.expectEcho(of: entry.text, requestID: entry.requestID)
+    }
+    dropOutboxEntry(id: entry.id)
   }
   private func failOutboxEntry(_ entry: OutboxEntry, reason: String, updateTranscript: Bool = true) {
     guard let index = outbox.firstIndex(where: { $0.id == entry.id }) else { return }
@@ -1745,15 +2008,33 @@ public final class SessionStore {
   }
   private func repaintOutboxRows() {
     guard let sessionID = selectedSessionID else { return }
-    transcript.removeAll { $0.delivery != nil }
-    for entry in outbox where entry.sessionID == sessionID {
-      var row = TranscriptItem(
-        kind: .user, text: entry.text, isError: entry.failure != nil, attachments: entry.rowAttachments,
-        fromPerson: true, delivery: entry.failure == nil ? .queued : .failed, deliveryFailure: entry.failure
-      )
-      row._outboxEntryID = entry.id
-      transcript.append(row)
+    let entries = outbox.filter { $0.sessionID == sessionID }
+    let entryIDs = Set(entries.map(\.id))
+    transcript.removeAll { row in
+      guard let tag = row._outboxEntryID else { return false }
+      return !entryIDs.contains(tag)
     }
+    for entry in entries {
+      if let index = transcript.firstIndex(where: { $0._outboxEntryID == entry.id }) {
+        applyOutboxFields(&transcript[index], entry: entry)
+      } else if let untagged = transcript.firstIndex(where: { $0.delivery != nil && $0._outboxEntryID == nil && $0.kind == .user && $0.text == entry.text }) {
+        transcript[untagged]._outboxEntryID = entry.id
+        applyOutboxFields(&transcript[untagged], entry: entry)
+      } else {
+        var row = TranscriptItem(
+          kind: .user, text: entry.text, isError: entry.failure != nil, attachments: entry.rowAttachments,
+          fromPerson: true, delivery: entry.failure == nil ? .queued : .failed, deliveryFailure: entry.failure
+        )
+        row._outboxEntryID = entry.id
+        transcript.append(row)
+      }
+    }
+  }
+  private func applyOutboxFields(_ row: inout TranscriptItem, entry: OutboxEntry) {
+    row.delivery = entry.failure == nil ? .queued : .failed
+    row.deliveryFailure = entry.failure
+    row.isError = entry.failure != nil
+    if row.attachments == nil || row.attachments?.isEmpty == true { row.attachments = entry.rowAttachments }
   }
 
   // MARK: - The slash catalog (commands.v1)
@@ -1779,10 +2060,10 @@ public final class SessionStore {
       let reply = try await commandTransport.runSessionCommand(sessionID: sessionID, line: line)
       let matched = reply["matched"]?.boolValue == true
       log.write("ACTION", String(
-        format: "session.command matched=%@ in %.0fms line=%@",
+        format: "session.command matched=%@ in %.0fms bytes=%d",
         String(describing: matched),
         Date().timeIntervalSince(started) * 1000,
-        line))
+        line.utf8.count))
       return matched ? .ran : .notACommand
     } catch {
       let report = (error as? BridgeRequestFailure)?.bridgeFailure
@@ -2506,23 +2787,51 @@ public final class SessionStore {
     guard let sessionID = selectedSessionID else { return [] }
     return TopicThreadAnchors.place(topicThreads.threads(parent: sessionID), in: transcript)
   }
-  public func resolveApproval(_ decision: String) async {
-    guard let prompt = approval else { return }
+  @discardableResult
+  public func resolveApproval(_ decision: String) async -> Bool {
+    await resolveApproval(decision, id: approval?.id)
+  }
+  @discardableResult
+  public func resolveApproval(_ decision: String, id: String?) async -> Bool {
+    guard let id, !id.isEmpty else { return false }
+    guard let prompt = pendingApprovals.first(where: { $0.prompt.id == id })?.prompt else { return false }
     dropApproval(prompt.id)
     do {
       _ = try await answerWire.request(ProtocolV1.Method.approvalResolve, payload: .object([
         "id": .string(prompt.id), "decision": .string(decision),
       ]))
       deleteApprovalCard(id: prompt.id)
+      errorMessage = nil
       log.write("ACTION", "approval.resolve id=\(prompt.id) decision=\(decision)")
+      return true
     } catch {
       if Self.isRetiredApproval(error) {
         deleteApprovalCard(id: prompt.id)
         log.write("EVENT", "approval.resolve id=\(prompt.id) refused with "
           + "\(ProtocolV1.Code.approvalUnknown): the host is not waiting on it; card removed")
+      } else if !pendingApprovals.contains(where: { $0.prompt.id == prompt.id }) {
+        pendingApprovals.append(PendingApproval(prompt: prompt, arrivedAt: now()))
       }
       report(error, action: "approval.resolve")
+      return false
     }
+  }
+
+  // Banner taps navigate only after re-reading approval.list; action taps carry an exact aid and never fall back to 'latest'.
+  public func approvalStillOpen(sessionID: String, approvalID: String) async -> Bool {
+    guard !sessionID.isEmpty, !approvalID.isEmpty else { return false }
+    if link.isLive, approvalListAvailable { _ = await refreshPendingApprovals(reason: "approval target") }
+    return pendingApprovalPrompts.contains { $0.id == approvalID && $0.sessionID == sessionID }
+  }
+
+  @discardableResult
+  public func resolveNotificationApproval(sessionID: String, approvalID: String, decision: String) async -> Bool {
+    guard !sessionID.isEmpty, !approvalID.isEmpty, NotificationDecision.isKnownApprovalDecision(decision) else { return false }
+    if link.isLive, approvalListAvailable {
+      _ = await refreshPendingApprovals(reason: "notification approval action")
+      guard pendingApprovalPrompts.contains(where: { $0.id == approvalID && $0.sessionID == sessionID }) else { return false }
+    }
+    return await resolveApproval(decision, id: approvalID)
   }
   private static func isRetiredApproval(_ error: any Error) -> Bool {
     guard let failure = error as? BridgeRequestFailure,
@@ -2575,6 +2884,12 @@ public final class SessionStore {
     turnActivity.restartClock(at: now())
     dropTurnStall("the app came back")
     syncTurnWatch()
+    if link.isLive {
+      Task { @MainActor in
+        if self.approvalListAvailable { await self.refreshPendingApprovals(reason: "foreground") }
+        if self.queueAvailable, let sessionID = self.selectedSessionID { _ = await self.refreshSessionQueue(sessionID: sessionID) }
+      }
+    }
     if away < Self.suspensionThreshold {
       log.write("LIFE", String(format: "scene active after %.1fs away; keeping the socket", away))
       Task { await client.probeOnForeground() }
@@ -2588,6 +2903,286 @@ public final class SessionStore {
     log.write("LIFE", "scene went to the background; the socket will be reclaimed")
     disarmTurnWatch()
     log.writeTrafficSummary()
+  }
+
+  // MARK: - Session queue, global search, file references, drafts and file staging
+  private func noteOpsRefusal(_ error: any Error, method: String) {
+    let code = (error as? BridgeRequestFailure)?.bridgeFailure?.code ?? ""
+    if code == ProtocolV1.Code.approvalListUnavailable { unsupportedOpsCapabilities.insert(ProtocolV1.approvalsQueryCapability); return }
+    guard code == ProtocolV1.Code.unknownMethod else {
+      switch code {
+      case ProtocolV1.Code.queueUnavailable:
+        unsupportedOpsCapabilities.insert(method == ProtocolV1.Method.sessionQueue ? ProtocolV1.queueCapability : ProtocolV1.queueEditCapability)
+      case ProtocolV1.Code.searchUnavailable: unsupportedOpsCapabilities.insert(ProtocolV1.searchCapability)
+      case ProtocolV1.Code.fileReferencesUnavailable: unsupportedOpsCapabilities.insert(ProtocolV1.fileReferencesCapability)
+      case ProtocolV1.Code.fileStageUnavailable: unsupportedOpsCapabilities.insert(ProtocolV1.promptFileCapability)
+      default: break
+      }
+      return
+    }
+    switch method {
+    case ProtocolV1.Method.sessionQueue: unsupportedOpsCapabilities.insert(ProtocolV1.queueCapability)
+    case ProtocolV1.Method.sessionQueueUpdate, ProtocolV1.Method.sessionQueueResume: unsupportedOpsCapabilities.insert(ProtocolV1.queueEditCapability)
+    case ProtocolV1.Method.searchGlobal: unsupportedOpsCapabilities.insert(ProtocolV1.searchCapability)
+    case ProtocolV1.Method.sessionFileReferences: unsupportedOpsCapabilities.insert(ProtocolV1.fileReferencesCapability)
+    case ProtocolV1.Method.sessionFileStage: unsupportedOpsCapabilities.insert(ProtocolV1.promptFileCapability)
+    case ProtocolV1.Method.approvalList: unsupportedOpsCapabilities.insert(ProtocolV1.approvalsQueryCapability)
+    default: break
+    }
+  }
+
+  @discardableResult
+  public func refreshSessionQueue(sessionID: String? = nil) async -> SessionQueueSnapshot? {
+    let target = sessionID ?? selectedSessionID
+    guard let target, !target.isEmpty, queueAvailable, link.isLive else { return sessionQueue }
+    queueLoading = true
+    defer { queueLoading = false }
+    do {
+      let reply = try await opsTransport.request(ProtocolV1.Method.sessionQueue, payload: SessionQueueSnapshot.request(sessionID: target))
+      guard let parsed = SessionQueueSnapshot.parse(reply) else {
+        queueError = String(localized: "The host returned an unreadable message queue.")
+        return nil
+      }
+      if target == selectedSessionID {
+        sessionQueue = parsed
+        reconcileOutboxWithHostQueue(parsed, sessionID: target)
+      }
+      queueError = nil
+      log.write("SYNC", "session.queue: \(parsed.items.count) item(s), running=\(parsed.running)")
+      return parsed
+    } catch {
+      noteOpsRefusal(error, method: ProtocolV1.Method.sessionQueue)
+      queueError = queueFailureText(error)
+      log.write("WARN", "session.queue failed (\(opsErrorCode(error)))")
+      return nil
+    }
+  }
+
+  private func reconcileOutboxWithHostQueue(_ snapshot: SessionQueueSnapshot, sessionID: String) {
+    guard sessionID == selectedSessionID else { return }
+    let acceptedRequestIDs = Set(snapshot.items.compactMap(\.rpcId).filter { !$0.isEmpty })
+    guard !acceptedRequestIDs.isEmpty else { return }
+    let matched = outbox.filter { $0.sessionID == sessionID && acceptedRequestIDs.contains($0.requestID) }
+    guard !matched.isEmpty else { return }
+    for entry in matched {
+      acceptOutboxEntry(entry)
+      log.write("OUTBOX", "outbox \(entry.id.prefix(8)) matched host queue rpcId; awaiting user-message")
+    }
+    recomputeTranscriptUsage()
+  }
+
+  @discardableResult
+  public func updateQueueItem(sessionID: String? = nil, itemID: String, action: QueueUpdateAction) async -> Bool {
+    guard let target = sessionID ?? selectedSessionID, queueEditAvailable,
+          let payload = action.payload(sessionID: target, itemID: itemID) else { return false }
+    do {
+      _ = try await opsTransport.request(ProtocolV1.Method.sessionQueueUpdate, payload: payload)
+      queueError = nil
+      log.write("ACTION", "session.queue.update action=\(action.wireAction) ok")
+      _ = await refreshSessionQueue(sessionID: target)
+      return true
+    } catch {
+      noteOpsRefusal(error, method: ProtocolV1.Method.sessionQueueUpdate)
+      queueError = queueFailureText(error)
+      log.write("WARN", "session.queue.update failed (\(opsErrorCode(error)))")
+      _ = await refreshSessionQueue(sessionID: target)
+      return false
+    }
+  }
+
+  @discardableResult
+  public func resumeSessionQueue(sessionID: String? = nil) async -> Bool {
+    guard let target = sessionID ?? selectedSessionID, queueEditAvailable else { return false }
+    do {
+      _ = try await opsTransport.request(ProtocolV1.Method.sessionQueueResume, payload: .object(["sessionId": .string(target)]))
+      queueError = nil
+      log.write("ACTION", "session.queue.resume ok")
+      _ = await refreshSessionQueue(sessionID: target)
+      return true
+    } catch {
+      noteOpsRefusal(error, method: ProtocolV1.Method.sessionQueueResume)
+      queueError = queueFailureText(error)
+      log.write("WARN", "session.queue.resume failed (\(opsErrorCode(error)))")
+      return false
+    }
+  }
+
+  public func globalSearch(
+    query: String, archived: GlobalSearchArchived? = nil, expanded: Bool? = nil,
+    limit: Int = GlobalSearchRequest.defaultLimit, cursor: String? = nil
+  ) async throws -> GlobalSearchPage {
+    guard globalSearchAvailable, link.isLive else {
+      throw BridgeFailure(code: ProtocolV1.Code.unknownMethod, message: String(localized: "Global search is not available on this host right now."))
+    }
+    guard let payload = GlobalSearchRequest.payload(query: query, archived: archived, expanded: expanded, limit: limit, cursor: cursor) else {
+      throw BridgeFailure(code: ProtocolV1.Code.invalidArgs, message: String(localized: "Enter a non-empty search query of at most 512 characters."))
+    }
+    do {
+      let reply = try await opsTransport.request(ProtocolV1.Method.searchGlobal, payload: payload)
+      guard let page = GlobalSearchPage.parse(reply) else {
+        throw BridgeFailure(code: ProtocolV1.Code.internalError, message: String(localized: "The host returned an unreadable search page."))
+      }
+      log.write("ACTION", "search.global: \(page.items.count) result(s), hasMore=\(page.hasMore), available=\(page.available)")
+      return page
+    } catch {
+      noteOpsRefusal(error, method: ProtocolV1.Method.searchGlobal)
+      log.write("WARN", "search.global failed (\(opsErrorCode(error)))")
+      throw error
+    }
+  }
+
+  @discardableResult
+  public func loadFileReferences(query: String, sessionID: String? = nil) async -> [FileReferenceCandidate] {
+    let target = sessionID ?? selectedSessionID
+    guard let target, !target.isEmpty, fileReferencesAvailable, link.isLive,
+          query.count <= FileMentionGrammar.maxQueryCharacters else { return fileReferenceCandidates }
+    fileReferenceQueryGen &+= 1
+    let generation = fileReferenceQueryGen
+    fileReferencesLoading = true
+    do {
+      let reply = try await opsTransport.request(ProtocolV1.Method.sessionFileReferences, payload: .object([
+        "agentId": .string(target), "query": .string(query),
+      ]))
+      guard generation == fileReferenceQueryGen else { return fileReferenceCandidates }
+      fileReferencesLoading = false
+      let items = FileReferenceCandidate.parseList(reply)
+      if target == selectedSessionID { fileReferenceCandidates = items }
+      fileReferencesError = nil
+      log.write("SYNC", "session.fileReferences: \(items.count) candidate(s)")
+      return items
+    } catch {
+      guard generation == fileReferenceQueryGen else { return fileReferenceCandidates }
+      fileReferencesLoading = false
+      noteOpsRefusal(error, method: ProtocolV1.Method.sessionFileReferences)
+      fileReferencesError = queueFailureText(error)
+      fileReferenceCandidates = []
+      log.write("WARN", "session.fileReferences failed (\(opsErrorCode(error)))")
+      return []
+    }
+  }
+
+  private func queueFailureText(_ error: any Error) -> String {
+    (error as? BridgeRequestFailure)?.bridgeFailure.map { "\($0.code): \($0.message)" } ?? error.localizedDescription
+  }
+  private func opsErrorCode(_ error: any Error) -> String {
+    (error as? BridgeRequestFailure)?.bridgeFailure?.code ?? "transport"
+  }
+
+  public func canAttachFiles(to sessionID: String) -> Bool {
+    promptFilesAvailable && sessions.first(where: { $0.id == sessionID })?.isSubagent != true
+  }
+
+  @discardableResult
+  public func addFile(data: Data, name: String, mediaType: String = "application/octet-stream") -> Bool {
+    guard promptFilesAvailable else { composerError = FileAttachmentError.capabilityMissing.localizedDescription; return false }
+    if let sessionID = selectedSessionID, sessions.first(where: { $0.id == sessionID })?.isSubagent == true {
+      composerError = FileAttachmentError.unsupportedOnSubagent.localizedDescription
+      return false
+    }
+    let clean = FileAttachmentLimits.cleanName(name)
+    if pendingFiles.count >= FileAttachmentLimits.maxCount { composerError = FileAttachmentError.tooManyFiles.localizedDescription; return false }
+    if let failure = FileAttachmentLimits.validate(name: clean, data: data) {
+      composerError = failure.localizedDescription
+      log.write("WARN", "file attachment refused (\(failure))")
+      return false
+    }
+    pendingFiles.append(PendingFileAttachment(name: clean, mediaType: mediaType, data: data))
+    composerError = nil
+    return true
+  }
+
+  public func removeFile(id: UUID) {
+    pendingFiles.removeAll { $0.id == id }
+    stagedFileReceipts.removeValue(forKey: id)
+    stagedFileMeta.removeValue(forKey: id)
+  }
+
+  private func stageFilesForPrompt(_ files: [PendingFileAttachment], sessionID: String) async throws -> (receiptIDs: [String], echo: [MessageAttachment]) {
+    var ids: [String] = []
+    var echo: [MessageAttachment] = []
+    for file in files {
+      let receipt: FileStageReceipt
+      if let cached = stagedFileReceipts[file.id] {
+        receipt = stagedFileMeta[file.id] ?? FileStageReceipt(receiptID: cached, name: file.name)
+      } else {
+        let reply = try await opsTransport.request(ProtocolV1.Method.sessionFileStage, payload: .object([
+          "sessionId": .string(sessionID), "name": .string(file.name), "data": .string(file.base64Text),
+        ]))
+        guard let parsed = FileStageReceipt.parse(reply) else {
+          throw BridgeFailure(code: ProtocolV1.Code.internalError, message: "session.fileStage returned no receiptId")
+        }
+        stagedFileReceipts[file.id] = parsed.receiptID
+        stagedFileMeta[file.id] = parsed
+        receipt = parsed
+      }
+      ids.append(receipt.receiptID)
+      echo.append(MessageAttachment(
+        attachmentID: receipt.attachmentID ?? "", mediaType: "application/octet-stream",
+        name: receipt.name ?? file.name))
+    }
+    return (ids, echo)
+  }
+
+  private func clearStagedReceipts(for files: [PendingFileAttachment]) {
+    for file in files {
+      stagedFileReceipts.removeValue(forKey: file.id)
+      stagedFileMeta.removeValue(forKey: file.id)
+    }
+  }
+
+  public func draftScopeHostID() async -> String { await client.draftHostKey() }
+  public func loadDraft(sessionID: String, hostID: String) -> String {
+    draftStore.load(hostID: hostID, sessionID: sessionID)
+  }
+  public func saveDraft(sessionID: String, hostID: String, text: String) {
+    draftStore.save(text, hostID: hostID, sessionID: sessionID)
+  }
+  public func clearDraft(sessionID: String, hostID: String) {
+    draftStore.clear(hostID: hostID, sessionID: sessionID)
+  }
+
+  private func rememberOptimisticPrompt(requestID: String, rowID: UUID, sessionID: String, text: String) {
+    optimisticPrompts[requestID] = OptimisticPromptRecord(sessionID: sessionID, rowID: rowID, text: text)
+    optimisticRequestByRowID[rowID] = requestID
+  }
+
+  private func forgetOptimisticPrompt(requestID: String, cancelLedgerEcho: Bool) {
+    if let record = optimisticPrompts.removeValue(forKey: requestID) {
+      optimisticRequestByRowID.removeValue(forKey: record.rowID)
+    }
+    if cancelLedgerEcho { userMessages.cancelEcho(requestID: requestID) }
+  }
+
+  private func forgetOptimisticPrompt(forRowID rowID: UUID) {
+    guard let requestID = optimisticRequestByRowID.removeValue(forKey: rowID) else { return }
+    optimisticPrompts.removeValue(forKey: requestID)
+  }
+
+  private func rememberLiveUserRow(messageID: String?, rowID: UUID?) {
+    guard let messageID, !messageID.isEmpty, let rowID else { return }
+    liveUserRowIDByMessageID[messageID] = rowID
+    if liveUserRowIDByMessageID.count > 500 {
+      for key in Array(liveUserRowIDByMessageID.keys.prefix(100)) { liveUserRowIDByMessageID.removeValue(forKey: key) }
+    }
+  }
+
+  private func preservedLocalUserRowIDs(sessionID: String, snapshotPayload: JSONValue, baseline: [TranscriptItem]) -> Set<UUID> {
+    let snapshotRequests = SnapshotUserMessageReconcile.requestIDs(in: snapshotPayload)
+    let snapshotMessages = SnapshotUserMessageReconcile.messageIDs(in: snapshotPayload)
+    var preserved = Set<UUID>()
+    // Accepted prompts already represented in the snapshot no longer need local preservation or text-echo bookkeeping.
+    for (requestID, record) in Array(optimisticPrompts) where record.sessionID == sessionID {
+      if snapshotRequests.contains(requestID) {
+        forgetOptimisticPrompt(requestID: requestID, cancelLedgerEcho: true)
+      } else {
+        preserved.insert(record.rowID)
+      }
+    }
+    for (messageID, rowID) in liveUserRowIDByMessageID where !snapshotMessages.contains(messageID) {
+      preserved.insert(rowID)
+    }
+    liveUserRowIDByMessageID = liveUserRowIDByMessageID.filter { !snapshotMessages.contains($0.key) }
+    return preserved
   }
 
   // MARK: - Push registration (§28)
@@ -2688,6 +3283,7 @@ public final class SessionStore {
     try? credentialVault.forgetDeviceCredentials()
     await client.setToken(nil)
     paired = false; credential = .absent; deviceID = nil; pendingApprovals = []; questions = []; hiddenQuestionKeys = []
+    approvalArrivalGen = [:]; pendingFiles = []; stagedFileReceipts = [:]; stagedFileMeta = [:]; sessionQueue = nil
     outbox = []
     forgetAllCards()
     await flushCardWrites()
@@ -2881,6 +3477,7 @@ public final class SessionStore {
   }
   private func loadSnapshot(sessionID: String, reason: String) async {
     guard link.isLive else { return }
+    let startFollowGeneration = followGeneration
     // CE-03 (RK-08): reference-counted inFlightLoadCount prevents overlapping loads
     let wasAligning = inFlightLoadCount > 0
     inFlightLoadCount += 1
@@ -2944,14 +3541,15 @@ public final class SessionStore {
         } else { durablePrefix = [] }
       }
       let renderStarted = Date()
-      let rendered = await Self.renderOffMainActor(
+      var rendered = await Self.renderOffMainActor(
         payload, carriedCalls: durablePrefix.map(SnapshotMerge.carriedCalls) ?? []
       )
       let renderMilliseconds = Date().timeIntervalSince(renderStarted) * 1000
-      guard sessionID == selectedSessionID else {
-        log.write("SYNC", String(format: "snapshot(%@) finished for a session that is no longer open; dropped", reason))
+      guard sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive else {
+        log.write("SYNC", String(format: "snapshot(%@) finished for a stale session/generation; dropped", reason))
         return
       }
+      rendered.items = SnapshotUserMessageReconcile.augmentWithFiles(rendered.items, snapshot: payload)
       let turnCount = payload["turns"]?.arrayValue?.count ?? 0
       if increment {
         guard !markerLost, let prefix = durablePrefix, let sinceSeq else {
@@ -2964,7 +3562,7 @@ public final class SessionStore {
           log.write("SYNC", String(format: "snapshot(%@) since %d answered after the rows moved past it; dropped", reason, sinceSeq))
           return
         }
-        let merged = SnapshotMerge.merged(prefix: prefix, appending: rendered)
+        let mergedRaw = SnapshotMerge.merged(prefix: prefix, appending: rendered)
         if rendered.items.isEmpty && rendered.foldedResults.isEmpty {
           threadLoader.cancelAll()
           threads.merge(rendered.threads.threads)
@@ -2981,6 +3579,9 @@ public final class SessionStore {
           return
         }
         landStreamBuffer(reason: "snapshot-merge")
+        let preserved = preservedLocalUserRowIDs(sessionID: sessionID, snapshotPayload: payload, baseline: mergedRaw)
+        let merged = SnapshotUserMessageReconcile.mergingBaseline(
+          baseline: mergedRaw, localRows: transcript, preservedLocalIDs: preserved)
         transcript = merged
         recomputeTranscriptUsage()
         rebaseTurnCursor()
@@ -3016,7 +3617,10 @@ public final class SessionStore {
       if landing.keptOverEmptyBaseline {
         log.write("CACHE", "kept \(landing.rows.count) rows over empty baseline seq=\(rendered.lastSeq): local seq=\(localSeq)")
       }
-      paintedPrefix = []; transcript = landing.rows
+      let preserved = preservedLocalUserRowIDs(sessionID: sessionID, snapshotPayload: payload, baseline: landing.rows)
+      let finalRows = SnapshotUserMessageReconcile.mergingBaseline(
+        baseline: landing.rows, localRows: transcript, preservedLocalIDs: preserved)
+      paintedPrefix = []; transcript = finalRows
       recomputeTranscriptUsage()
       rebaseTurnCursor()
       repaintOutboxRows()
@@ -3324,7 +3928,7 @@ public final class SessionStore {
   }
   private func report(_ text: String, action: String) {
     errorMessage = "\(action): \(text)"
-    log.write("ERROR", "\(action): \(text)")
+    log.write("ERROR", "\(action) failed (\(text.utf8.count) bytes)")
   }
   public var trafficSummary: String { log.trafficSummary }
 }

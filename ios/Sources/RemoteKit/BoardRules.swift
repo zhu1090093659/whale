@@ -77,6 +77,19 @@ public enum BoardRules {
     provider: String,
     model: String
   ) -> [EffortOption] { efforts(catalog?.efforts(provider: provider, model: model) ?? []) }
+  public static func supportsEffort(
+    _ effort: String?,
+    provider: String,
+    model: String,
+    catalog: BoardModelCatalog?
+  ) -> Bool {
+    guard let effort, !effort.isEmpty else { return false }
+    return effortOptions(catalog, provider: provider, model: model).contains { $0.id == effort }
+  }
+  // Model selection only sends model; omitting reasoningEffort preserves the effort pin on the host.
+  public static func modelPatch(provider: String, model: String) -> BoardTaskPatch {
+    BoardTaskPatch(model: "\(provider)/\(model)")
+  }
   private static func efforts(_ list: [ReasoningEffort]) -> [EffortOption] {
     list.map { EffortOption(id: $0.id, name: $0.name) }
   }

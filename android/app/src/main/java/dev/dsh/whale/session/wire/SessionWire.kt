@@ -43,6 +43,8 @@ interface SessionBridge {
     val link: StateFlow<LinkState>
     val hostCapabilities: StateFlow<Set<String>>
     val signals: Flow<BridgeSignal>
+    /** Stable per-host key for scoping local drafts/caches; null on legacy fakes. */
+    val hostKey: String? get() = null
 
     suspend fun request(method: String, payload: JsonObject = emptyPayload()): JsonObject
     suspend fun requestElement(method: String, payload: JsonObject = emptyPayload()): JsonElement
@@ -56,6 +58,7 @@ class BridgeClientSessionBridge(private val client: BridgeClient) : SessionBridg
     override val link: StateFlow<LinkState> get() = client.link
     override val hostCapabilities: StateFlow<Set<String>> get() = client.hostCapabilities
     override val signals: Flow<BridgeSignal> get() = client.signals
+    override val hostKey: String? get() = client.activeHostIdentity.value ?: client.route.value?.origin
 
     override suspend fun request(method: String, payload: JsonObject): JsonObject = client.request(method, payload)
     override suspend fun requestElement(method: String, payload: JsonObject): JsonElement = client.requestElement(method, payload)
@@ -182,8 +185,14 @@ class SessionWireApi(private val bridge: SessionBridge) {
 
     suspend fun promptPayload(payload: JsonObject): JsonObject = bridge.request(methods.SESSION_PROMPT, payload)
 
-    suspend fun prompt(sessionId: String, text: String, requestId: String, attachments: List<DraftAttachment> = emptyList()): JsonObject =
-        promptPayload(dev.dsh.whale.session.model.SessionPromptRequest.payload(sessionId, text, requestId, attachments))
+    suspend fun prompt(
+        sessionId: String,
+        text: String,
+        requestId: String,
+        attachments: List<DraftAttachment> = emptyList(),
+        fileReceipts: List<String> = emptyList(),
+    ): JsonObject =
+        promptPayload(dev.dsh.whale.session.model.SessionPromptRequest.payload(sessionId, text, requestId, attachments, fileReceipts))
 
     suspend fun interrupt(sessionId: String): JsonObject =
         bridge.request(methods.SESSION_INTERRUPT, buildJsonObject { put("sessionId", sessionId) })
@@ -235,6 +244,43 @@ class SessionWireApi(private val bridge: SessionBridge) {
 
     suspend fun approvalResolve(id: String, decision: String): JsonObject =
         bridge.request(methods.APPROVAL_RESOLVE, buildJsonObject { put("id", id); put("decision", decision) })
+
+    suspend fun approvalList(): JsonObject = bridge.request(methods.APPROVAL_LIST, emptyPayload())
+
+    suspend fun sessionQueue(sessionId: String): JsonObject =
+        bridge.request(methods.SESSION_QUEUE, buildJsonObject { put("sessionId", sessionId) })
+
+    suspend fun sessionQueueUpdate(sessionId: String, itemId: String, action: String, text: String? = null): JsonObject =
+        bridge.request(methods.SESSION_QUEUE_UPDATE, buildJsonObject {
+            put("sessionId", sessionId)
+            put("itemId", itemId)
+            put("action", action)
+            if (text != null) put("text", text)
+        })
+
+    suspend fun sessionQueueResume(sessionId: String): JsonObject =
+        bridge.request(methods.SESSION_QUEUE_RESUME, buildJsonObject { put("sessionId", sessionId) })
+
+    suspend fun searchGlobal(query: String, cursor: String? = null, limit: Int = 50, includeArchived: Boolean = false): JsonObject =
+        bridge.request(methods.SEARCH_GLOBAL, buildJsonObject {
+            put("query", query)
+            if (!cursor.isNullOrEmpty()) put("cursor", cursor)
+            put("limit", limit.coerceIn(1, 200))
+            if (includeArchived) put("archived", "include")
+        })
+
+    suspend fun fileReferences(agentId: String, query: String): JsonObject =
+        bridge.request(methods.SESSION_FILE_REFERENCES, buildJsonObject {
+            put("agentId", agentId)
+            put("query", query)
+        })
+
+    suspend fun fileStage(sessionId: String, dataBase64: String, name: String): JsonObject =
+        bridge.request(methods.SESSION_FILE_STAGE, buildJsonObject {
+            put("sessionId", sessionId)
+            put("data", dataBase64)
+            put("name", name)
+        })
 
     suspend fun questionAnswer(sessionId: String, callId: String, answers: List<QuestionAnswer>): JsonObject =
         bridge.request(methods.QUESTION_ANSWER, Questions.answerRequest(sessionId, callId, answers))

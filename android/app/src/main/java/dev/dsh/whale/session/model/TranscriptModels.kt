@@ -43,6 +43,7 @@ data class MessageAttachment(
     val attachmentId: String,
     val mediaType: String,
     val name: String? = null,
+    val byteSize: Long? = null,
 ) {
     val id: String get() = attachmentId
     val isFetchable: Boolean get() = attachmentId.isNotEmpty()
@@ -51,12 +52,13 @@ data class MessageAttachment(
         put("attachmentId", attachmentId)
         put("mediaType", mediaType)
         if (name != null) put("name", name)
+        byteSize?.let { put("bytes", it) }
     }
 
     companion object {
         fun fromJson(obj: JsonObject): MessageAttachment? {
             val id = obj.string("attachmentId") ?: return null
-            return MessageAttachment(id, obj.string("mediaType") ?: "", obj.string("name"))
+            return MessageAttachment(id, obj.string("mediaType") ?: "", obj.string("name"), obj["bytes"].longOrNull)
         }
     }
 }
@@ -469,6 +471,9 @@ data class TranscriptItem(
     val jobNotice: JobNotice? = null,
     val deliveryFailure: String? = null,
     val outboxEntryId: String? = null,
+    val messageId: String? = null,
+    val requestId: String? = null,
+    val fileAttachments: List<MessageAttachment> = emptyList(),
 ) {
     enum class Kind(val wire: String) {
         USER("user"), ASSISTANT("assistant"), REASONING("reasoning"),
@@ -542,6 +547,10 @@ data class TranscriptItem(
         task?.let { put("task", it.toJson()) }
         jobNotice?.let { put("jobNotice", it.toJson()) }
         deliveryFailure?.let { put("deliveryFailure", it) }
+        outboxEntryId?.let { put("outboxEntryId", it) }
+        messageId?.let { put("messageId", it) }
+        requestId?.let { put("requestId", it) }
+        if (fileAttachments.isNotEmpty()) put("fileAttachments", JsonArray(fileAttachments.map { it.toJson() }))
     }
 
     companion object {
@@ -575,6 +584,10 @@ data class TranscriptItem(
                 task = obj.obj("task")?.let { TaskMessage.fromJson(it) },
                 jobNotice = obj.obj("jobNotice")?.let { JobNotice.fromJson(it) },
                 deliveryFailure = obj.string("deliveryFailure"),
+                outboxEntryId = obj.string("outboxEntryId"),
+                messageId = obj.string("messageId"),
+                requestId = obj.string("requestId"),
+                fileAttachments = obj.array("fileAttachments")?.mapNotNull { (it as? JsonObject)?.let(MessageAttachment::fromJson) }.orEmpty(),
             )
         }
     }

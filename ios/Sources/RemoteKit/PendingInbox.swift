@@ -55,21 +55,17 @@ public struct PendingInbox: Sendable, Equatable {
         headline: headline(of: request), detail: count > 1 ? "Question 1 of \(count)" : nil
       )
     }
-    var newest: [String: SessionStore.ApprovalPrompt] = [:]
-    var approvalOrder: [String] = []
+    var seenApprovalIDs = Set<String>()
+    var approvalItems: [Item] = []
     for approval in approvals {
       waiting.insert(approval.sessionID)
-      if newest[approval.sessionID] == nil { approvalOrder.append(approval.sessionID) }
-      newest[approval.sessionID] = approval
-    }
-    let approvalItems = approvalOrder.compactMap { sessionID -> Item? in
-      guard let approval = newest[sessionID] else { return nil }
+      guard !approval.id.isEmpty, seenApprovalIDs.insert(approval.id).inserted else { continue }
       let tool = approval.toolName.trimmingCharacters(in: .whitespacesAndNewlines)
-      return Item(
+      approvalItems.append(Item(
         kind: .approval, key: approval.id, sessionID: approval.sessionID, sessionLabel: label(approval.sessionID),
         headline: approval.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         ? "A tool is asking for permission" : approval.summary, detail: tool.isEmpty ? nil : tool
-      )
+      ))
     }
     let running = sessions.reduce(0) { total, session in
       guard session.archived != true, run.isRunning(session.id) else { return total }

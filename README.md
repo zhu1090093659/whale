@@ -70,7 +70,7 @@ Open any session on the host and read it as it streams. The roster groups sessio
 
 - **Readable streams**: replies render as Markdown with highlighted code and tables, reasoning folds with its duration, and each tool call becomes a compact card with its arguments, diff or search results.
 - **Decisions on the phone**: tool approvals and multiple-choice or free-text questions arrive as cards. Each settles once, and requests still open are delivered again after a reconnect.
-- **Control mid-run**: switch model and reasoning effort, change the permission mode, interrupt a turn, queue a follow-up, fork from a message, or page back through history.
+- **Control mid-run**: switch model and reasoning effort, change the permission mode, interrupt a turn, fork from a message, or page back through history. On bridges with minor 23 capabilities you can also read and edit the host message queue, search across sessions, mention workspace files with `@`, attach non-image files as staged receipts, and keep per-session drafts isolated. Outbox entries keep one `requestId`, claim `user-message` echoes by `optimisticId`, and reconcile against `session.queue` only by exact non-empty `rpcId == requestId` (never by text).
 
 ### Task Board and Agent Squads
 
@@ -80,7 +80,7 @@ The board reads and writes the same ledger as the DSH desktop, so a change on ei
 | --- | --- | --- |
 | ![Whale for Android task detail with prompt, run settings and a pinned action bar](docs/screenshots/android/en/task.png) | ![Whale for Android agent runs with running, settled and failed states](docs/screenshots/android/en/agents.png) | ![Whale for Android settings with account, paired hosts and services](docs/screenshots/android/en/settings.png) |
 
-- **Five-column board**: create, edit, run, rerun, archive and force-settle cards, with labels, subtasks, one-shot or cron schedules, and a model and permission per card.
+- **Five-column board**: create, edit, run, rerun, archive and force-settle cards, with labels, subtasks, one-shot or cron schedules, and a model and effort pin per card. Picking only a model keeps the card's stored effort; if the host rejects an explicitly pinned model, the execution fails before any prompt is queued and shows `model-selection-failed` in the card's execution record.
 - **Agent squads**: browse squads, members and presets, start one member or a whole squad, and open the session behind any run.
 - **Subagent threads**: a spawned agent keeps its own thread under the parent session, so its work can be followed without losing the main conversation.
 
@@ -92,6 +92,14 @@ Team Hub is an optional cloud service for shared issues. Its inbox collects assi
 
 An agent can present a self-contained page as its question. Whale renders it in a sandboxed web view with restricted network and navigation, returns the first action as the tool result, and keeps a read-only receipt afterwards.
 
+### Agent Operations Console (minor 23)
+
+On bridges that advertise minor 23 capabilities, Whale adds host operations over the same paired socket (`PROTO=1`, `/ios/v1` unchanged). Every domain is capability-gated and degrades on its own when the host does not serve it:
+
+- **Session tools**: byte-offset job output follow and single-attempt stop, scheduled task CRUD/run/history with `expectedUpdatedAt` compare-and-swap, read-only workspace file browsing/search with version-checked text and hex fallback previews, and interactive terminals.
+- **Terminals stay on the host**: the bridge never spawns a shell itself (`node-pty` is never used). `detach` or a disconnect keeps the shell alive and drops unread input without replaying it; only `close` kills the process. Reconnects redraw from a fresh host `snapshot`.
+- **Host settings pages**: link diagnostics, endpoint readiness, token-free device list with remote revoke, and read-only plugin inventory. Remote revoke succeeds only on `revoked:true`.
+- **Cross-end consistency rules**: subagent model/effort changes go through the bridge to `subagents/selectModelByUser`, and cold subagent interrupts fall back to `subagents/interruptByUser` only after lineage confirmation. Push metadata (`hostTag`, `approvalId`, `questionKey`, `category`) is sent on both direct APNs/FCM and `/v1/push/relay` and filtered by the Server whitelist (see `docs/protocol-v1.md` §42.6).
 ### Platform Integrations
 
 - **iOS**: Live Activities and Dynamic Island, WidgetKit widgets, Control Center controls, Siri and App Shortcuts, a share extension, and APNs.
@@ -101,7 +109,7 @@ An agent can present a self-contained page as its question. Whale renders it in 
 
 - **One-time pairing**: the host issues a token that lasts 30 seconds and works once. The phone signs a P-256 challenge and receives its own revocable device token.
 - **Keys stay on the device**: signing keys live in the Secure Enclave or Android Keystore when available, and device tokens in the Keychain or Keystore-wrapped storage.
-- **Several hosts**: each host keeps its own credentials and cache. An optional encrypted vault syncs pairings between phones; the server stores ciphertext only.
+- **Several hosts**: each host keeps its own credentials and cache. An optional encrypted vault syncs pairings between phones; the server stores ciphertext only. A foreground pool aggregates pending approvals, questions and failed jobs across non-active hosts. Push preferences (`push.prefs`) sync per host; local **Forget** and remote **Revoke** are separate actions, and a `host.readiness` preflight runs before supported long runs.
 
 ## Quick Start
 
@@ -130,7 +138,7 @@ The endpoint answers only loopback requests, so it cannot be reached through a t
 | Item | Supported |
 | --- | --- |
 | Host | DSH `>=0.3.0-rc.4` with `dsh-remote-bridge` |
-| Protocol | v1 on `/ios/v1`; optional features are negotiated as capabilities during the handshake |
+| Protocol | v1 on `/ios/v1`; optional features (including minor 23 operations and `terminal.v1`) are negotiated by `hello.cap` / `hello.r.capabilities`, never by `minor` alone |
 | iOS / iPadOS | 26.0 or newer |
 | Android | 12 (API 31) or newer |
 | Origins | `wss://` anywhere; Android accepts `ws://` only for loopback, private LAN and `.local` hosts |
@@ -182,6 +190,9 @@ discord/              Community bot run by the maintainers; not part of the app
 - The published APK carries no Firebase configuration, so FCM remote push is off; notifications while connected still work. FCM also needs a host that announces `push.fcm.v1`.
 - A few errors that come straight from the host or the protocol layer appear in English.
 - Foldable and narrow-screen iOS layouts have not been verified on hardware; acceptance runs on one iPhone 17.
+- The minor 23 operations console, interactive terminals, multi-host pool, notification-button reconciliation and board model fixes have unit/Vitest coverage and Android JVM test coverage, but **have not been accepted on a physical phone or against a live interactive host in this round**. In the Windows environment used for this pass, iOS Swift sources, `RemoteKitTests` and `Localizable.strings` were not compiled by Xcode or run on iOS.
+- On Android, switching the active host retires the target pool socket before building the new main socket so each host never has two sockets. That creates a real `pairedClients=0` window on the bridge, which can withdraw open approval claims until the new socket pairs (risk verified by code reading, not on a device).
+- Scheduled tasks require the host `schedule` domain, which default web profiles often leave unmounted (`schedule-unavailable`). Bridge and `Server/go` code for relay forwarding of whitelisted push metadata is delivered, but the deployed account-relay version and real end-to-end APNs/FCM delivery through it are not verified in this round. If a delivered notification lacks an exact `approvalId`, approval buttons still fail closed and banner taps only open the session.
 - App Store distribution of the official app excludes the EU. This does not affect the license of the source code.
 
 ## Documentation

@@ -16,7 +16,8 @@ struct TaskDetailView: View {
   @State private var labelCandidates: [String] = []
   @State private var showingNewSubtask = false
   @State private var confirming: Confirmation?
-  @State private var writing = false
+  @State private var writingCount = 0
+  private var writing: Bool { writingCount > 0 }
   @State private var pendingSessionOpen: String?
   private enum Confirmation: Identifiable {
     case archive
@@ -110,7 +111,7 @@ struct TaskDetailView: View {
               DSGlyph(BoardFacts.role(column).symbol, size: 15)
             }
           }
-          .disabled(task.column == column || board.applying)
+          .disabled(task.column == column)
         }
       } label: {
         HStack(spacing: DS.Space.s) {
@@ -120,7 +121,7 @@ struct TaskDetailView: View {
         }
         .frame(minHeight: DS.Metric.tapTarget).contentShape(Rectangle())
       }
-      .disabled(board.applying).accessibilityIdentifier("board-status-menu")
+      .accessibilityIdentifier("board-status-menu")
       VStack(alignment: .leading, spacing: DS.Space.xs) {
         Text(task.title.isEmpty ? "Untitled card" : task.title).font(DS.Typography.l1Title).foregroundStyle(DSColor.onSurface)
           .dsMultiline().accessibilityIdentifier("board-detail-title")
@@ -141,7 +142,7 @@ struct TaskDetailView: View {
       TextField("Description (optional)", text: $descriptionDraft, axis: .vertical)
         .lineLimit(2...8).font(DS.Typography.l1).foregroundStyle(DSColor.onSurface).accessibilityIdentifier("board-description")
       DSActionButton(title: "Save", role: .primary, icon: .download, isLoading: writing) { saveText(task) }
-      .disabled(!hasTextChanges(task) || board.applying).listRowSeparator(.hidden).accessibilityIdentifier("board-save")
+      .disabled(!hasTextChanges(task)).listRowSeparator(.hidden).accessibilityIdentifier("board-save")
     } header: {
       Text("Prompt and description")
     } footer: {
@@ -213,7 +214,7 @@ struct TaskDetailView: View {
         OptionTargetList(
           title: String(localized: "Model"),
           singleSection: false,
-          footer: { $0.modelOptions.isEmpty ? nil : String(localized: "A route set here clears the effort pin: the ladder belongs to the model.") },
+          footer: { $0.modelOptions.isEmpty ? nil : String(localized: "Picking a model keeps the current reasoning effort pin; change or reset effort separately under Reasoning effort.") },
           emptyMessage: { _ in String(localized: "The host has not answered with its model catalog yet.") },
           emptyReloadTitle: "Read the catalog",
           groups: { board in
@@ -240,7 +241,7 @@ struct TaskDetailView: View {
         ) { picked in
           write(.update(
             taskID: task.id,
-            patch: BoardTaskPatch(model: "\(picked.0)/\(picked.1)", reasoningEffort: "")))
+            patch: BoardRules.modelPatch(provider: picked.0, model: picked.1)))
         }
       } label: { settingRow("Model", value: modelLabel(task.model)) }
       NavigationLink {
@@ -261,13 +262,20 @@ struct TaskDetailView: View {
             guard let route else { return [] }
             let options = board.effortOptions(provider: route.provider, model: route.model)
             guard !options.isEmpty else { return [] }
-            return [OptionTargetGroup(id: "effort", header: nil, rows: options.map { option in
+            let defaultRow = OptionTargetRow(
+              id: "model-default", title: String(localized: "Model default"),
+              detail: board.catalog?.defaultEffort(provider: route.provider, model: route.model).map { String(localized: "default: ") + $0 },
+              selected: task.reasoningEffort?.isEmpty != false, isEnabled: true,
+              accessibilityID: "board-effort-default",
+              value: "")
+            let effortRows = options.map { option in
               OptionTargetRow(
                 id: option.id, title: option.name, detail: option.id,
                 selected: option.id == task.reasoningEffort, isEnabled: true,
                 accessibilityID: "board-effort-\(option.id)",
                 value: option.id)
-            })]
+            }
+            return [OptionTargetGroup(id: "effort", header: nil, rows: [defaultRow] + effortRows)]
           }
         ) { effort in
           write(.update(taskID: task.id, patch: BoardTaskPatch(reasoningEffort: effort)))
@@ -276,18 +284,18 @@ struct TaskDetailView: View {
       Toggle("Reuse the previous session", isOn: binding(task.reuseSession) { on in
         write(.update(taskID: task.id, patch: BoardTaskPatch(reuseSession: on)))
       })
-      .disabled(board.applying).accessibilityIdentifier("board-reuse-session")
+      .accessibilityIdentifier("board-reuse-session")
       Toggle("Run as an agent team", isOn: binding(task.teamRun) { on in
         write(.update(taskID: task.id, patch: BoardTaskPatch(teamRun: on)))
       })
-      .disabled(board.applying || board.teamRunAvailable != true).accessibilityIdentifier("board-team-run")
+      .disabled(board.teamRunAvailable != true).accessibilityIdentifier("board-team-run")
       if board.teamRunAvailable != true {
         reasonText(String(localized: "This deployment serves no Agent Teams, so a card cannot be run as one."))
       }
       Toggle("Goal run", isOn: binding(task.goalRun) { on in
         write(.update(taskID: task.id, patch: BoardTaskPatch(goalRun: on)))
       })
-      .disabled(board.applying || board.goalRunEnabled == false).accessibilityIdentifier("board-goal-run")
+      .disabled(board.goalRunEnabled == false).accessibilityIdentifier("board-goal-run")
       if board.goalRunEnabled == false {
         reasonText(String(localized: "The host's native goal mode is switched off on this deployment."))
       }
@@ -338,7 +346,7 @@ struct TaskDetailView: View {
         Toggle("Scheduled runs", isOn: binding(schedule.enabled) { on in
           write(.setSchedule(taskID: task.id, patch: .enabled(on)))
         })
-        .disabled(board.applying).accessibilityIdentifier("board-schedule-enabled")
+        .accessibilityIdentifier("board-schedule-enabled")
       } else { Text("No schedule on this card.").font(DS.Typography.l2).foregroundStyle(DSColor.tertiaryLabel) }
       presetLinks(task)
     } header: {
@@ -384,7 +392,7 @@ struct TaskDetailView: View {
       }
       .frame(minHeight: DS.Metric.tapTarget)
       DSActionButton(title: "Save labels", role: .primary, icon: .label, isLoading: writing) { saveLabels(task) }
-      .disabled(board.applying || !labelsChanged(task)).listRowSeparator(.hidden).accessibilityIdentifier("board-save-labels")
+      .disabled(!labelsChanged(task)).listRowSeparator(.hidden).accessibilityIdentifier("board-save-labels")
     } header: {
       Text("Labels")
     } footer: {
@@ -433,7 +441,7 @@ struct TaskDetailView: View {
         reasonText(reason)
       } else {
         SheetActionRow(title: "New subtask", icon: .plus, isDestructive: false, isLoading: false) { showingNewSubtask = true }
-        .disabled(board.applying).accessibilityIdentifier("board-new-subtask")
+        .accessibilityIdentifier("board-new-subtask")
       }
     } header: { Text("Subtasks") }
   }
@@ -616,7 +624,8 @@ struct TaskDetailView: View {
   private func syncDrafts(force: Bool = false) {
     guard let task = board.task(id: taskID) else { return }
     let untouched = promptDraft == seededText.prompt && descriptionDraft == seededText.description
-    guard force || seededTaskID != taskID || untouched else { return }
+    let matchesTask = promptDraft == task.prompt && descriptionDraft == task.description
+    guard force || seededTaskID != taskID || untouched || matchesTask else { return }
     promptDraft = task.prompt
     descriptionDraft = task.description
     labelSelection = Set(task.tags.map(\.name))
@@ -624,17 +633,16 @@ struct TaskDetailView: View {
     seededTaskID = taskID
   }
   private func write(_ action: BoardAction, dismisses: Bool = false) {
-    guard !board.applying else { return }
     BoardHaptics.impact()
-    writing = true
+    writingCount += 1
     Task {
       let took = await board.apply(action)
-      writing = false
+      writingCount = max(0, writingCount - 1)
       BoardHaptics.notify(succeeded: took)
       guard took else { return }
       if dismisses {
         dismiss()
-      } else { syncDrafts(force: true) }
+      } else { syncDrafts() }
     }
   }
 }
@@ -722,7 +730,7 @@ private struct OptionTargetList<Value>: View {
       Button { onPick(row.value) } label: {
         TargetChoiceRow(title: row.title, detail: row.detail, selected: row.selected, isEnabled: row.isEnabled)
       }
-      .disabled(!row.isEnabled || board.applying).accessibilityIdentifier(row.accessibilityID)
+      .disabled(!row.isEnabled).accessibilityIdentifier(row.accessibilityID)
     }
   }
 }

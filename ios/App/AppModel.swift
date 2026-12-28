@@ -16,6 +16,10 @@ final class AppModel {
   private(set) var board: BoardStore
   private(set) var jobs: JobsStore
   private(set) var squads: SquadsStore
+  private(set) var hostAggregation: HostAggregationStore?
+  private(set) var hostSummaries: [String: HostAggregateSummary] = [:]
+  private(set) var longRunReadinessReport: LongRunReadinessReport?
+  private var aggregationLifecycleWired = false
   let team: TeamHubModel
   private(set) var launchCache: LaunchCache?
   private(set) var activeOrigin: URL
@@ -157,6 +161,10 @@ final class AppModel {
     await paintFromCache()
     await observeColdLink(bridge)
     store.start()
+    setupHostAggregation()
+    wirePushMultiHost()
+    hostAggregation?.start()
+    Task { await hostAggregation?.sync(hosts: hosts, activeID: ledger.activeID) }
     await team.start()
     beginSharedSnapshot()
     observeInterruptForeground()
@@ -479,10 +487,13 @@ final class AppModel {
     rebuildGeneration &+= 1
     let generation = rebuildGeneration
     if leaving?.id != id { rememberLandingOfActiveHost() }
+    let handedClient = await hostAggregation?.prepareForSwitch(
+      targetActiveID: id, outgoingHost: leaving?.id == id ? nil : leaving, hosts: hosts)
     do {
       try ledger.setActive(id)
       ledgerWrote()
     } catch {
+      if let handedClient { Task { await handedClient.stop() } }
       log.write("HOST", "switch to \(target.alias) failed: \(Self.sentence(for: error))")
       return
     }
@@ -500,7 +511,9 @@ final class AppModel {
       credentialVault: HostCredentialVault(hostID: id, secrets: secrets),
       cache: cacheRoot?.forHost(id),
       generation: generation,
-      reason: "host switched")
+      reason: "host switched",
+      reusingClient: handedClient)
+    wirePushMultiHost()
     guard generation == rebuildGeneration else { return }
     showRosterRequest = true
     if leaving?.id != id { lastHostSwitch = HostSwitch(from: leaving?.alias, to: target.alias) }
@@ -582,7 +595,8 @@ final class AppModel {
   }
   func forgetHost(_ id: String) async {
     guard let host = ledger.host(id: id) else { return }
-    if ledger.activeID == id, let successor = ledger.hosts.first(where: { $0.id != id }) { await switchHost(to: successor.id) }
+    let wasActive = ledger.activeID == id
+    if wasActive, let successor = ledger.hosts.first(where: { $0.id != id }) { await switchHost(to: successor.id) }
     do {
       try ledger.forget(id)
     } catch {
@@ -590,7 +604,17 @@ final class AppModel {
       return
     }
     ledgerWrote()
-    log.write("HOST", "forgot \(host.alias) (\(id)); its row and both Keychain items are gone")
+    await hostAggregation?.removeHost(id)
+    pushRegistrar?.hostForgotten(id)
+    pushRegistrar?.syncAllPairedHostsSoon()
+    log.write("HOST", "forgot \(host.alias) (\(id)) locally; its row and both Keychain items are gone (no remote devices.revoke was sent)")
+    if wasActive, ledger.activeID == nil {
+      rebuildGeneration &+= 1
+      let pair = Self.pair(for: host)
+      await rebuildStores(
+        pair: pair, credentialVault: PairingHandshakeVault(), cache: nil,
+        generation: rebuildGeneration, reason: "last host forgotten locally")
+    }
     guard !host.vaultHostID.isEmpty else { return }
     do {
       try await pairingVault.delete(hostID: host.vaultHostID)
@@ -642,7 +666,8 @@ final class AppModel {
     credentialVault: any DeviceCredentialVault,
     cache: LaunchCache?,
     generation: Int,
-    reason: String
+    reason: String,
+    reusingClient: BridgeClient? = nil
   ) async {
     store.stop()
     pushRegistrar?.hostChanged()
@@ -655,7 +680,8 @@ final class AppModel {
       log: log,
       secrets: secrets,
       credentialVault: credentialVault,
-      launchCache: cache)
+      launchCache: cache,
+      existingClient: reusingClient)
     store = wired.sessions
     board = wired.board
     jobs = wired.jobs
@@ -667,6 +693,13 @@ final class AppModel {
     await store.adoptStoredToken()
     guard generation == rebuildGeneration else { return }
     store.start()
+    if let reusingClient, await reusingClient.state().isLive {
+      await store.adoptExternalLink(await reusingClient.state())
+      await store.refreshSessions()
+    }
+    await hostAggregation?.sync(hosts: hosts, activeID: ledger.activeID)
+    wirePushMultiHost()
+    pushRegistrar?.syncAllPairedHostsSoon()
     rebindSharedSnapshot(reason: reason)
   }
   private func rememberLandingOfActiveHost() {
@@ -711,12 +744,13 @@ final class AppModel {
     log: EventLog,
     secrets: SecretStore,
     credentialVault: any DeviceCredentialVault,
-    launchCache: LaunchCache?
+    launchCache: LaunchCache?,
+    existingClient: BridgeClient? = nil
   ) -> (
     sessions: SessionStore, board: BoardStore, jobs: JobsStore, squads: SquadsStore,
     client: BridgeClient
   ) {
-    let client = BridgeClient(configuration: BridgeConfiguration(origin: relay, lanOrigin: lan, pinnedOrigin: pinnedOrigin), log: log, relayTier: relayTier)
+    let client = existingClient ?? BridgeClient(configuration: BridgeConfiguration(origin: relay, lanOrigin: lan, pinnedOrigin: pinnedOrigin), log: log, relayTier: relayTier)
     let sessions = SessionStore(
       client: client,
       log: log,
@@ -859,19 +893,102 @@ final class AppModel {
     ) { [weak self] _ in
       Task { @MainActor in
         await self?.drainLiveInterrupts(reason: "foreground")
+        self?.hostAggregation?.setForeground(true)
+        self?.pushRegistrar?.syncAllPairedHostsSoon()
       }
+    }
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor in self?.hostAggregation?.setForeground(false) }
     }
   }
   func open(url: URL) {
+    let requestedHostID = HostDeepLink.hostID(from: url)
+    let requestedHostTag = HostDeepLink.hostTag(from: url)
+    let requestedAID = HostDeepLink.approvalID(from: url)
+    let requestedKey = HostDeepLink.questionKey(from: url)
+    let hostRouted = requestedHostID != nil || requestedHostTag != nil
+    let parseURL = hostRouted ? HostDeepLink.urlRemovingApprovalAndHost(url) : url
     let link: DeepLink
     do {
-      link = try DeepLink.parse(url)
+      link = try DeepLink.parse(parseURL)
     } catch {
       log.write("DEEP", "ignored \(url.absoluteString): \(error)")
       return
     }
     log.write("DEEP", "\(url.absoluteString) -> \(link)")
+    if case .session(let id) = link, hostRouted {
+      Task {
+        await self.landOnHostRoutedSession(
+          sessionID: id, requestedHostID: requestedHostID, hostTag: requestedHostTag,
+          approvalID: requestedAID, questionKey: requestedKey)
+      }
+      return
+    }
     land(link)
+  }
+
+  private func landOnHostRoutedSession(
+    sessionID: String, requestedHostID: String?, hostTag: String?,
+    approvalID: String?, questionKey: String?
+  ) async {
+    var targetHostID: String? = nil
+    if let requestedHostID {
+      guard ledger.host(id: requestedHostID) != nil else {
+        deepLinkNotice = AppNotice(kind: .notice, failure: DSFailure(
+          title: "That device is no longer paired on this phone"))
+        return
+      }
+      targetHostID = requestedHostID
+    } else if let hostTag {
+      targetHostID = await resolveHostID(forTag: hostTag, sessionID: sessionID)
+    }
+    guard let target = targetHostID else {
+      if let questionKey { pendingAnswerKey = questionKey }
+      if let approvalID, let url = DeepLink.approvalURL(sessionID: sessionID, approvalID: approvalID) {
+        _ = try? DeepLink.parse(url)
+      }
+      await landOnSession(sessionID, why: "hostTag link")
+      return
+    }
+    if target != activeHost?.id {
+      await switchHost(to: target, landing: .none)
+      guard activeHost?.id == target else { return }
+    }
+    if !store.link.isLive { _ = await linkIsLive(within: 10) }
+    if !store.sessions.contains(where: { $0.id == sessionID }) { await store.refreshSessions() }
+    guard store.sessions.contains(where: { $0.id == sessionID }) else {
+      let alias = activeHost?.alias ?? target
+      deepLinkNotice = AppNotice(kind: .notice, failure: DSFailure(
+        title: "That session is not on \(alias)"))
+      log.write("DEEP", "host-routed link: \(sessionID) is not in \(target)'s roster; not opening another Mac's session")
+      return
+    }
+    if let questionKey { pendingAnswerKey = questionKey }
+    if let approvalID, let url = DeepLink.approvalURL(sessionID: sessionID, approvalID: approvalID) {
+      // DeepLink.parse records the exact aid in ApprovalDeepLinkInbox synchronously before navigation.
+      _ = try? DeepLink.parse(url)
+    }
+    pendingSessionPush = sessionID
+  }
+
+  private func resolveHostID(forTag tag: String, sessionID: String) async -> String? {
+    if let byLedger = ledger.hostID(forTag: tag) { return byLedger }
+    let tagged = [activeHostSummary] + Array(hostSummaries.values)
+    let matches = Array(Set(tagged.filter { $0.hostTag == tag }.map(\.hostID)))
+    if matches.count == 1 { return matches[0] }
+    let holders = [activeHostSummary] + Array(hostSummaries.values)
+    let bySession = holders.filter { summary in summary.sessions.contains { $0.sessionID == sessionID } }.map(\.hostID)
+    if bySession.count == 1 { return bySession[0] }
+    await hostAggregation?.refreshAll(manual: true)
+    let after = [activeHostSummary] + Array(hostSummaries.values)
+    let refreshed = Array(Set(after.filter { summary in
+      (tag.isEmpty ? false : summary.hostTag == tag) || summary.sessions.contains { $0.sessionID == sessionID }
+    }.map(\.hostID)))
+    if refreshed.count == 1 { return refreshed[0] }
+    return nil
   }
   private func land(_ link: DeepLink) {
     switch link {
@@ -963,6 +1080,27 @@ final class AppModel {
     let active = activeHost?.id
     let others = hosts.filter { $0.id != active }
     guard !others.isEmpty else { return OthersAsked(count: 0, verdict: .nowhere) }
+    if let pool = hostAggregation {
+      await pool.sync(hosts: hosts, activeID: active)
+      var transports: [String: any OpsTransport] = [:]
+      for host in others { if let transport = pool.transport(for: host.id) { transports[host.id] = transport } }
+      let verdict = await SessionHome.resolve(in: others.map(\.id)) { hostID in
+        guard let transport = transports[hostID] else { return .unreachable }
+        if let client = transport as? BridgeClient {
+          let deadline = ContinuousClock.now + .seconds(5)
+          while !(await client.state().isLive) {
+            if Task.isCancelled || ContinuousClock.now >= deadline { return .unreachable }
+            try? await Task.sleep(for: .milliseconds(120))
+          }
+        }
+        do {
+          let body = try await transport.opsRequest(ProtocolV1.Method.sessionList, payload: .object([:]))
+          return RemoteSession.list(from: body).contains { $0.id == session } ? .holds : .absent
+        } catch { return .unreachable }
+      }
+      log.write("HOST", "asked \(others.count) other Mac(s) via persistent pool links about \(session): \(verdict)")
+      return OthersAsked(count: others.count, verdict: verdict)
+    }
     let probe = HostRosterProbe(secrets: secrets, log: log)
     let verdict = await SessionHome.resolve(in: others.map(\.id)) { [probe] hostID in
       guard let host = others.first(where: { $0.id == hostID }) else { return .unreachable }
@@ -1068,6 +1206,11 @@ final class AppModel {
       log.write("DEEP", "share \(draftID): attachments refused by the composer; nothing was sent")
       return
     }
+    let readiness = await preflightLongRunReadiness()
+    guard readiness.canProceed else {
+      reportShareFailure(DSFailure(title: "Host is not ready for a long run", detail: readiness.summary))
+      return
+    }
     guard await store.send(text) else {
       let reason = store.errorMessage ?? store.composerError ?? "the host did not take it"
       reportShareFailure(DSFailure(title: String(localized: "That share didn't send"), detail: Self.shareAgain, raw: reason))
@@ -1089,6 +1232,174 @@ final class AppModel {
     let files = FileManager.default
     try? files.removeItem(at: directory.appendingPathComponent(draft.id + ShareDraft.fileNameSuffix))
     for image in draft.images { try? files.removeItem(at: directory.appendingPathComponent(image.fileName)) }
+  }
+  // MARK: - Multi-host foreground aggregation & readiness
+  var activeHostSummary: HostAggregateSummary {
+    let hostID = activeHost?.id ?? ""
+    let tag = activeHost.flatMap { ledger.hostTag(for: $0.id) }
+    return HostAggregateSummary.build(
+      hostID: hostID, isLive: store.link.isLive, linkWord: store.link.word,
+      sessions: store.sessions, approvals: store.pendingApprovalPrompts, questions: store.questions,
+      jobs: jobs.jobs, hostTag: tag, lastUpdatedAt: Date(),
+      failureText: store.link.isLive ? nil : store.errorMessage)
+  }
+  var hostOverview: MultiHostOverview {
+    let activeID = activeHost?.id
+    var all = hostSummaries.values.filter { $0.hostID != activeID }
+    if activeHost != nil { all.append(activeHostSummary) }
+    var aliases: [String: String] = [:]
+    for host in hosts { aliases[host.id] = host.alias }
+    return MultiHostAggregator.overview(
+      summaries: Array(all), aliases: aliases, preferredOrder: hosts.map(\.id))
+  }
+  func openHostTodo(_ item: HostTodoItem) async {
+    if let url = item.deepLinkURL {
+      open(url: url)
+    } else if ledger.host(id: item.hostID) != nil, item.hostID != activeHost?.id {
+      await switchHost(to: item.hostID, landing: .none)
+    } else {
+      showRosterRequest = true
+    }
+  }
+  func hostSummary(for id: String) -> HostAggregateSummary {
+    if id == activeHost?.id { return activeHostSummary }
+    return hostSummaries[id] ?? HostAggregateSummary(
+      hostID: id, isLive: false, linkWord: String(localized: "remembered"), hostTag: ledger.hostTag(for: id))
+  }
+
+  private func setupHostAggregation() {
+    guard hostAggregation == nil else { return }
+    let relayPolicy = Self.relayTierPolicy(account: account)
+    let vaultSecrets = secrets
+    let poolLog = log
+    let pool = HostAggregationStore(
+      policy: HostRefreshPolicy(autoInterval: 20, eventMinimumGap: 10), log: log
+    ) { host in
+      let vault = HostCredentialVault(hostID: host.id, secrets: vaultSecrets)
+      guard let token = try vault.loadDeviceToken(), !token.isEmpty else { throw HostPairingError.noToken }
+      guard let origin = Self.normalise(host.origin) else { throw HostPairingError.unusableOrigin(host.origin) }
+      let relay = host.relayOrigin.flatMap(Self.normalise)
+      let pair = OriginFailover.standard(stored: origin, relay: relay)
+      let secureOptions = SecureBridgeOptions(
+        deviceID: host.deviceID.isEmpty ? nil : host.deviceID,
+        hostPublicKey: host.hostPublicKey, hostIdentity: host.hostIdentity,
+        securePinned: host.securePinned, autoDiscoverPairing: true)
+      return BridgeClient(
+        configuration: BridgeConfiguration(
+          origin: pair.relay, token: token, lanOrigin: pair.lan,
+          pinnedOrigin: pair.pinned, deviceID: host.deviceID.isEmpty ? nil : host.deviceID,
+          hostPublicKey: host.hostPublicKey),
+        log: poolLog, requestTimeout: .seconds(12), relayTier: relayPolicy, secureOptions: secureOptions)
+    }
+    pool.onSummariesChanged = { [weak self] map in self?.hostSummaries = map }
+    pool.onHostTag = { [weak self] hostID, tag in
+      guard let self else { return }
+      self.ledger.recordHostTag(tag, for: hostID)
+      self.ledgerWrote()
+    }
+    pool.onLinksBecameLive = { [weak self] in self?.pushRegistrar?.syncAllPairedHostsSoon() }
+    hostAggregation = pool
+    pool.start()
+    Task {
+      await pool.sync(hosts: hosts, activeID: ledger.activeID)
+      await recordActiveHostTagIfNeeded()
+    }
+  }
+
+  private func wirePushMultiHost() {
+    pushRegistrar?.configureMultiHost(
+      hosts: { [weak self] in self?.hosts ?? [] },
+      activeHostID: { [weak self] in self?.ledger.activeID },
+      hostIDForTag: { [weak self] tag in self?.ledger.hostID(forTag: tag) },
+      mainTransport: { [weak self] in self?.jobs.opsTransport },
+      poolTransport: { [weak self] hostID in self?.hostAggregation?.transport(for: hostID) },
+      livePoolTransport: { [weak self] hostID, seconds in
+        await self?.hostAggregation?.transportIfLive(for: hostID, within: seconds)
+      },
+      refreshHostAggregate: { [weak self] hostID in
+        await self?.hostAggregation?.refresh(hostID: hostID, manual: true)
+      })
+    Task { await recordActiveHostTagIfNeeded() }
+  }
+
+  private var activeTagAttemptAt: Date?
+  private func recordActiveHostTagIfNeeded() async {
+    guard let active = activeHost, store.link.isLive,
+          let transport = jobs.opsTransport else { return }
+    if ledger.hostTag(for: active.id) != nil { return }
+    let now = Date()
+    if let last = activeTagAttemptAt, now.timeIntervalSince(last) < 30 { return }
+    activeTagAttemptAt = now
+    if !store.hostCapabilities.isEmpty, !store.hostCapabilities.contains(ProtocolV1.hostOpsCapability) { return }
+    if let body = try? await transport.opsRequest(ProtocolV1.Method.hostReadiness, payload: .object([:])),
+       let readiness = HostReadiness.parse(body), let tag = readiness.hostTag, !tag.isEmpty {
+      ledger.recordHostTag(tag, for: active.id)
+      ledgerWrote()
+    }
+  }
+
+  func refreshAllHosts(manual: Bool = true) async {
+    await store.refreshSessions()
+    if store.approvalListAvailable { _ = await store.refreshPendingApprovals(reason: "multi-host refresh") }
+    _ = await store.refreshPendingQuestions(reason: "multi-host refresh")
+    await hostAggregation?.refreshAll(manual: manual)
+    await recordActiveHostTagIfNeeded()
+  }
+
+  @discardableResult
+  func preflightLongRunReadiness(
+    forHostID hostID: String? = nil, requiredDomains: Set<String> = ["session"], requirePush: Bool = false
+  ) async -> LongRunReadinessReport {
+    let target = hostID ?? activeHost?.id
+    let isMain = target == activeHost?.id || target == nil
+    let report: LongRunReadinessReport
+    if isMain {
+      if let transport = jobs.opsTransport {
+        report = await LongRunReadinessGate.check(
+          transport: transport, linkIsLive: store.link.isLive,
+          requiredDomains: requiredDomains, requirePush: requirePush)
+      } else {
+        report = LongRunReadinessGate.evaluate(readiness: nil, linkIsLive: store.link.isLive)
+      }
+    } else if let target, let poolTransport = hostAggregation?.transport(for: target) {
+      let linkLive = await self.hostAggregation?.transportIfLive(for: target, within: 2) != nil
+      report = await LongRunReadinessGate.check(
+        transport: poolTransport, linkIsLive: linkLive, requiredDomains: requiredDomains, requirePush: requirePush)
+    } else {
+      report = LongRunReadinessGate.evaluate(readiness: nil, linkIsLive: false)
+    }
+    longRunReadinessReport = report
+    log.write("HOST", "long-run readiness preflight (\(target ?? "-")): \(report.summary)")
+    return report
+  }
+
+  func handleSelfRevokedRemotely() async {
+    if let id = activeHost?.id { await forgetHost(id) }
+  }
+
+  func revokeCurrentPhoneOnHost() async -> (ok: Bool, sentence: String) {
+    guard let host = activeHost, let transport = jobs.opsTransport else {
+      return (false, String(localized: "This phone is not connected to a paired host."))
+    }
+    if !store.hostCapabilities.isEmpty, !store.hostCapabilities.contains(ProtocolV1.hostOpsCapability) {
+      return (false, String(localized: "This host bridge does not support remote device revoke (host.ops.v1). Local forget is still available."))
+    }
+    let vaultID = try? HostCredentialVault(hostID: host.id, secrets: secrets).loadDeviceID()
+    let deviceID = (vaultID ?? host.deviceID).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !deviceID.isEmpty else { return (false, String(localized: "This phone's device id is missing.")) }
+    do {
+      let body = try await transport.opsRequest(ProtocolV1.Method.devicesRevoke, payload: .object([
+        "deviceId": .string(deviceID),
+      ]))
+      guard DeviceRevokeConfirmation.isConfirmed(body) else {
+        return (false, String(localized: "Host did not confirm this phone was revoked (revoked:true missing). Local pairing was kept and nothing was forgotten on this phone; refresh the paired device list on the host to confirm before trying again."))
+      }
+      await forgetHost(host.id)
+      return (true, String(localized: "Revoked this phone on the host and removed its local pairing."))
+    } catch {
+      let info = OpsErrorInfo.from(error)
+      return (false, "devices.revoke: \(info.message) (not retried automatically)")
+    }
   }
   private static let createWorkspaceKey = "WhaleCreateWorkspace"
   private static let createPresetKey = "WhaleCreatePreset"

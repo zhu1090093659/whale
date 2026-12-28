@@ -65,6 +65,7 @@ public struct RosterRow: Identifiable, Sendable, Equatable {
   public let waitingOnYou: Bool
   public let depth: Int
   public let hostReach: SessionActivityReach
+  public let isSubagent: Bool
   public init(
     id: String,
     label: String,
@@ -76,7 +77,8 @@ public struct RosterRow: Identifiable, Sendable, Equatable {
     connectionRunning: Bool = false,
     waitingOnYou: Bool = false,
     depth: Int,
-    hostReach: SessionActivityReach = .unknown
+    hostReach: SessionActivityReach = .unknown,
+    isSubagent: Bool = false
   ) {
     self.id = id
     self.label = label
@@ -89,6 +91,7 @@ public struct RosterRow: Identifiable, Sendable, Equatable {
     self.waitingOnYou = waitingOnYou
     self.depth = depth
     self.hostReach = hostReach
+    self.isSubagent = isSubagent
   }
   public enum RunClaim: String, Hashable, Sendable {
     case running
@@ -159,7 +162,7 @@ public enum Roster {
   ) -> [RosterSection] {
     let running = runningIDs(sessions).union(run?.extraRunningIDs ?? [])
     let needle = nonEmpty(query.needle) ?? ""
-    let kept = sessions.filter { passes($0, query: query, needle: needle, running: running) }
+    let kept = filtered(sessions, query: query, needle: needle, running: running)
     let ordered = ordered(
       kept,
       ordering: query.ordering,
@@ -168,8 +171,8 @@ public enum Roster {
     )
     switch query.grouping {
     case .single:
-      let rows = ordered.map {
-        row($0, query: query, running: running, run: run, pending: pending, depth: 0)
+      let rows = tree(ordered).map { session, depth in
+        row(session, query: query, running: running, run: run, pending: pending, depth: depth)
       }
       return rows.isEmpty ? [] : [RosterSection(id: "all", header: .none, rows: rows)]
     case .workspace, .workspaceTree:
@@ -180,8 +183,20 @@ public enum Roster {
   public static func label(for session: RemoteSession, names: [String: String]) -> String {
     if let name = nonEmpty(names[session.id]) { return name }
     if let title = nonEmpty(session.title) { return title }
+    if session.isSubagent { return SessionHeader.untitledSubagent }
     if let workspace = workspaceShortName(session.workspacePath) { return workspace }
     return SessionHeader.untitled
+  }
+  // Number of root (non-child) rows a roster draws; subagent children do not inflate the count.
+  public static func topLevelRowCount(_ sections: [RosterSection]) -> Int {
+    sections.reduce(0) { total, section in total + section.rows.filter { $0.depth == 0 }.count }
+  }
+  public static func topLevelSessionCount(_ sessions: [RemoteSession]) -> Int {
+    let present = Set(sessions.map { $0.id })
+    return sessions.filter { session in
+      guard let parent = session.parentID else { return true }
+      return !present.contains(parent)
+    }.count
   }
   public static func hasName(_ session: RemoteSession, names: [String: String]) -> Bool {
     nonEmpty(names[session.id]) != nil || nonEmpty(session.title) != nil
@@ -296,18 +311,57 @@ public enum Roster {
   }
 
   // MARK: - Internals
-  private static func passes(
-    _ session: RemoteSession,
+  private static func baseEligible(_ session: RemoteSession, filters: RosterFilters) -> Bool {
+    if session.archived == true { return false }
+    if filters.hideBlank, session.blank == true { return false }
+    if filters.hideSubagent, session.isSubagent { return false }
+    return true
+  }
+  private static func filtered(
+    _ sessions: [RemoteSession],
     query: RosterQuery,
     needle: String,
     running: Set<String>
-  ) -> Bool {
-    if session.archived == true { return false }
-    if query.filters.hideBlank, session.blank == true { return false }
-    if query.filters.hideSubagent, session.isSubagent { return false }
-    if query.runningOnly, !running.contains(session.id) { return false }
-    guard !needle.isEmpty else { return true }
-    return searchableText(session, query: query).localizedCaseInsensitiveContains(needle)
+  ) -> [RemoteSession] {
+    let eligible = sessions.filter { baseEligible($0, filters: query.filters) }
+    guard query.runningOnly || !needle.isEmpty else { return eligible }
+    let byID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let eligibleIDs = Set(eligible.map { $0.id })
+    var keep: Set<String> = []
+    var matched: [String] = []
+    for session in eligible {
+      if query.runningOnly, !running.contains(session.id) { continue }
+      if !needle.isEmpty, !searchableText(session, query: query).localizedCaseInsensitiveContains(needle) { continue }
+      keep.insert(session.id)
+      matched.append(session.id)
+    }
+    // Ancestor chain keeps a matching subagent grouped under its parent(s).
+    for id in matched {
+      var cursor = byID[id]?.parentID
+      var seen: Set<String> = [id]
+      while let current = cursor, seen.insert(current).inserted {
+        if eligibleIDs.contains(current) { keep.insert(current) }
+        cursor = byID[current]?.parentID
+      }
+    }
+    // A matching parent's subagent subtree stays available for search drill-down.
+    if !needle.isEmpty {
+      var children: [String: [String]] = [:]
+      for session in eligible {
+        if session.isSubagent, let parent = session.parentID { children[parent, default: []].append(session.id) }
+      }
+      var frontier = matched
+      while !frontier.isEmpty {
+        var next: [String] = []
+        for parent in frontier {
+          for child in children[parent] ?? [] where keep.insert(child).inserted {
+            next.append(child)
+          }
+        }
+        frontier = next
+      }
+    }
+    return sessions.filter { keep.contains($0.id) }
   }
   private static func searchableText(_ session: RemoteSession, query: RosterQuery) -> String {
     let workspace = workspaceShortName(session.workspacePath) ?? ""
@@ -330,7 +384,7 @@ public enum Roster {
       workspaceShortName(session.workspacePath)
     }
     let resolvedName = nonEmpty(query.names[session.id]) ?? nonEmpty(session.title)
-    let rowLabel = resolvedName ?? wsShort ?? SessionHeader.untitled
+    let rowLabel = resolvedName ?? (session.isSubagent ? SessionHeader.untitledSubagent : (wsShort ?? SessionHeader.untitled))
     return RosterRow(
       id: session.id,
       label: rowLabel,
@@ -342,7 +396,8 @@ public enum Roster {
       connectionRunning: lit && !childReason,
       waitingOnYou: pending?.isWaiting(session.id) ?? false,
       depth: min(depth, maximumDepth),
-      hostReach: query.hostReach
+      hostReach: query.hostReach,
+      isSubagent: session.isSubagent
     )
   }
   private static func sectionID(for path: String?) -> String {
@@ -385,12 +440,7 @@ public enum Roster {
       } else {
         header = .unlabeledWorkspace
       }
-      let flattened: [(RemoteSession, Int)]
-      if query.grouping == .workspaceTree {
-        flattened = tree(members)
-      } else {
-        flattened = members.map { ($0, 0) }
-      }
+      let flattened: [(RemoteSession, Int)] = tree(members)
       let rows = flattened.map {
         row($0.0, query: query, running: running, run: run, pending: pending, depth: $0.1,
             precomputedWorkspaceShort: .some(groupShort))
@@ -460,6 +510,7 @@ public enum RosterRender {
 
 public enum SessionHeader {
   public static let untitled = "Untitled session"
+  public static let untitledSubagent = "Subagent session"
   public static func name(_ hostName: String?) -> String {
     let trimmed = hostName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     return trimmed.isEmpty ? untitled : trimmed

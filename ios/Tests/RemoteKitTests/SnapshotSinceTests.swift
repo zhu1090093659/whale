@@ -97,9 +97,13 @@ private func reconnect(_ store: SessionStore) async {
       "session.snapshot.since.v1", "session.fork.v1", "commands.v1", "questions.list.v1",
       "workspace.v1", "session.admin.v1", "squads.v1", "push.v1", "usage.v1",
       "usage.stats.v1", "ui.v1", "ui.list.v1",
+      "approvals.query.v1", "push.prefs.v1", "push.fcm.v1", "host.ops.v1",
+      "jobs.output.v1", "jobs.kill.v1", "schedule.v1", "queue.v1",
+      "queue.edit.v1", "search.v1", "session.file-references.v1", "prompt.file.v1",
+      "files.read.v1", "diagnostics.v1",
     ])
     let text = try Envelope.request(id: 1, method: ProtocolV1.Method.hello, payload: ProtocolV1.helloPayload)
-    #expect(text.hasSuffix(#""frame.deflate.v1","session.snapshot.since.v1","session.fork.v1","commands.v1","questions.list.v1","workspace.v1","session.admin.v1","squads.v1","push.v1","usage.v1","usage.stats.v1","ui.v1","ui.list.v1"],"client":"ios/0.1","minor":1,"proto":1},"t":"req"}"#))
+    #expect(text.hasSuffix(#""frame.deflate.v1","session.snapshot.since.v1","session.fork.v1","commands.v1","questions.list.v1","workspace.v1","session.admin.v1","squads.v1","push.v1","usage.v1","usage.stats.v1","ui.v1","ui.list.v1","approvals.query.v1","push.prefs.v1","push.fcm.v1","host.ops.v1","jobs.output.v1","jobs.kill.v1","schedule.v1","queue.v1","queue.edit.v1","search.v1","session.file-references.v1","prompt.file.v1","files.read.v1","diagnostics.v1"],"client":"ios/0.1","minor":1,"proto":1},"t":"req"}"#))
     print("HELLO-SINCE: \(text)")
   }
   @Test("a request without a cursor is exactly today's payload; a cursor adds one key") func requestKeepsItsShape() {
@@ -318,6 +322,25 @@ private func reconnect(_ store: SessionStore) async {
     let later = await host.calls(of: ProtocolV1.Method.sessionSnapshot)
     #expect(later.last?.sinceSeq == 3)
     #expect(store.transcript.map(\.text) == ["one", "two", "three", "four"])
+  }
+  @Test("a non-empty since increment persists merged rows with the new cursor and marker") @MainActor func incrementPersistsMergedRows() async throws {
+    let cache = try TranscriptCache(inMemory: true)
+    try seed(cache, entries: [.message("one"), .message("two"), .message("three")], lastSeq: 3)
+    let host = SnapshotSinceHost([.message("one"), .message("two"), .message("three")])
+    let store = makeStore(host, capabilities: Self.serving, cache: cache)
+    await store.adoptLink(.live(paired: true))
+    await store.open(sessionID: "s1")
+    await host.append(.message("four"))
+    await reconnect(store)
+    #expect(store.transcript.map(\.text) == ["one", "two", "three", "four"])
+    for _ in 0..<200 {
+      if let stored = try? cache.load(sessionID: "s1"), stored.lastSeq == 4, stored.items.count == 4 { break }
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+    let stored = try #require(try cache.load(sessionID: "s1"))
+    #expect(stored.lastSeq == 4)
+    #expect(stored.items == store.transcript)
+    #expect(stored.marker == stored.items.last?.id)
   }
   @Test("a closed view reopens from the cursor the disk kept") @MainActor func closedViewKeepsTheCursor() async throws {
     let cache = try TranscriptCache(inMemory: true)

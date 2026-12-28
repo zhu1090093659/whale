@@ -49,10 +49,10 @@ private func item(_ name: String, _ kind: String, _ line: String, _ description:
     #expect(ProtocolV1.Method.sessionCommands == "session.commands")
     #expect(ProtocolV1.Method.sessionCommand == "session.command")
     #expect(ProtocolV1.clientCapabilities.contains(ProtocolV1.commandsCapability))
-    #expect(ProtocolV1.clientCapabilities.dropLast(9).last == ProtocolV1.commandsCapability)
-    #expect(ProtocolV1.clientCapabilities.dropLast(10).last == ProtocolV1.forkCapability)
+    #expect(ProtocolV1.clientCapabilities.dropLast(24).last == ProtocolV1.commandsCapability)
+    #expect(ProtocolV1.clientCapabilities.dropLast(25).last == ProtocolV1.forkCapability)
     let text = try Envelope.request(id: 1, method: ProtocolV1.Method.hello, payload: ProtocolV1.helloPayload)
-    #expect(text.contains(#""session.fork.v1","commands.v1","questions.list.v1","workspace.v1","session.admin.v1","squads.v1","push.v1","usage.v1","usage.stats.v1","ui.v1","ui.list.v1"]"#))
+    #expect(text.contains(#""session.fork.v1","commands.v1","questions.list.v1","workspace.v1","session.admin.v1","squads.v1","push.v1","usage.v1","usage.stats.v1","ui.v1","ui.list.v1","approvals.query.v1","push.prefs.v1","push.fcm.v1","host.ops.v1","jobs.output.v1","jobs.kill.v1","schedule.v1","queue.v1","queue.edit.v1","search.v1","session.file-references.v1","prompt.file.v1","files.read.v1","diagnostics.v1"]"#))
   }
   @Test("the two request bodies carry exactly the keys the contract names") func requestBodies() throws {
     #expect(SessionCommandsRequest.listPayload(sessionID: "s1") == .object(["sessionId": .string("s1")]))

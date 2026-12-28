@@ -26,6 +26,7 @@ public enum HostLedgerError: Error, Sendable, Equatable, LocalizedError {
 public struct HostLedger: Sendable {
   static let hostsKey = "WhalePairedHosts"
   static let activeIDKey = "WhaleActiveHostID"
+  static let hostTagsKey = "WhaleHostTags"
   private let suiteName: String?
   private let secrets: any HostSecretVault
   private let origins: any PairingOriginStore
@@ -56,6 +57,36 @@ public struct HostLedger: Sendable {
   }
   public func token(for id: String) throws -> String? { try secrets.loadString(account: Self.tokenAccount(id)) }
 
+  // MARK: - Bridge hostTag → local PairedHost.id mapping
+  public func recordHostTag(_ tag: String?, for id: String) {
+    let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanID.isEmpty else { return }
+    var map = hostTags
+    let cleanTag = tag?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if cleanTag.isEmpty {
+      guard map.removeValue(forKey: cleanID) != nil else { return }
+    } else {
+      guard cleanTag.count <= 128, map[cleanID] != cleanTag else { return }
+      map[cleanID] = cleanTag
+    }
+    writeHostTags(map)
+  }
+  public func hostTag(for id: String) -> String? { hostTags[id] }
+  public func hostID(forTag tag: String) -> String? {
+    let clean = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return nil }
+    let matches = hostTags.compactMap { key, value in value == clean ? key : nil }
+    return matches.count == 1 ? matches[0] : nil
+  }
+  private var hostTags: [String: String] {
+    guard let data = defaults.data(forKey: Self.hostTagsKey),
+          let decoded = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+    return decoded
+  }
+  private func writeHostTags(_ map: [String: String]) {
+    guard let data = try? JSONEncoder().encode(map) else { return }
+    defaults.set(data, forKey: Self.hostTagsKey)
+  }
   // MARK: - The four things the app does to the list
   public func add(_ host: PairedHost, token: String) throws {
     let bearer = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -104,6 +135,7 @@ public struct HostLedger: Sendable {
     let wasActive = activeID == id
     rows.remove(at: index)
     persist(rows)
+    recordHostTag(nil, for: id)
     guard wasActive else { return }
     if let next = Self.ordered(rows).first {
       makeActive(next.id, origin: next.origin)

@@ -79,7 +79,9 @@ private func drawn(_ sessions: [RemoteSession], _ id: String, run: SessionRun? =
     #expect(list.map(\.connectionRunning) == [false, false, false])
     #expect(list.map(\.runningWord) == [SessionRun.subagentPhrase, SessionRun.runningPhrase, nil])
     #expect(list.map(\.isRunning) == [true, true, false])
-    #expect(list.map(\.depth) == [0, 0, 0])
+    #expect(list.map(\.depth) == [0, 1, 0])
+    #expect(list[1].label == SessionHeader.untitledSubagent)
+    #expect(list[1].isSubagent && !list[1].hasName)
     #expect(list.map(\.hasName) == [false, false, false])
     #expect(list.map(\.workspaceShort) == ["whale", "whale", "whale"])
   }

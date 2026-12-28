@@ -33,14 +33,18 @@ private func boardBody(revision: Int, token: String, tasks: [JSONValue]) -> JSON
     #expect((s5.permissionChoices[2].reason != nil, s5.maxSubtaskDepth, s5.teamRunAvailable, s5.goalRunEnabled, await f5.optionCalls) == (true, 1, false, true, 1))
   }
   @Test func optimisticApplyRollbackDeleteLaunchAndConcurrency() async {
-    let f1 = FakeBoardTransport(snapshots: [.body(F.snapshot(revision: 3, tasks: [F.task(id: "t1", status: "todo")]))], applies: [.body(F.snapshot(revision: 4, tasks: [F.task(id: "t1", status: "done")]))])
+    let f1 = FakeBoardTransport(snapshots: [.body(F.snapshot(revision: 3, tasks: [F.task(id: "t1", status: "todo")]))], applies: [.body(F.snapshot(revision: 4, tasks: [F.task(id: "t1", status: "done")])), .body(F.snapshot(revision: 5, tasks: [F.task(id: "t1", status: "done")]))])
     let s1 = BoardStore(transport: f1); await s1.load(); await f1.holdNextReplies()
     let w1 = Task { await s1.apply(.move(taskID: "t1", status: .done)) }
     await boardWait { s1.snapshot?.task(id: "t1")?.status == "done" }
     #expect((s1.revision, s1.groups[3].tasks.map(\.id), s1.applying) == (3, ["t1"], true))
-    #expect((await s1.apply(.archive(taskID: "t1")), s1.errorMessage) == (false, "board.apply: another board action is still in flight."))
+    let queuedArchive = Task { await s1.apply(.archive(taskID: "t1")) }
+    for _ in 0..<20 { await Task.yield() }
+    #expect((s1.applying, s1.errorMessage == nil, await f1.applyCalls) == (true, true, 1))
     await f1.release()
-    #expect((await w1.value, s1.revision, s1.errorMessage == nil, await f1.applied.first?.action.kind, await f1.applyCalls) == (true, 4, true, "move", 1))
+    #expect((await w1.value, s1.revision, s1.errorMessage == nil, await f1.applied.first?.action.kind, await f1.applyCalls) == (true, 5, true, "move", 2))
+    let queuedKinds = await f1.applied.map { $0.action.kind }
+    #expect((await queuedArchive.value, queuedKinds, s1.applying) == (true, ["move", "archive"], false))
     let f2 = FakeBoardTransport(snapshots: [.body(F.snapshot(revision: 5, tasks: [F.task(id: "t1", status: "todo")]))], applies: [.failure(.init(code: ProtocolV1.Code.boardRefused, message: "archived task is read-only"))])
     let s2 = BoardStore(transport: f2); await s2.load(); await f2.holdNextReplies()
     let w2 = Task { await s2.apply(.archive(taskID: "t1")) }
@@ -176,6 +180,149 @@ private func boardBody(revision: Int, token: String, tasks: [JSONValue]) -> JSON
     #expect(try Envelope.encode(BoardAction.create(id: "t1", input: .init(title: "x", schedule: d8.rule())).json) == #"{"id":"t1","input":{"description":"","prompt":"","schedule":{"cron":"0 8 * * *","enabled":true,"mode":"cron"},"title":"x"},"kind":"create"}"#)
   }
 }
+
+@Suite("board model catalog & serial write queue") @MainActor struct BoardModelAndQueueTests {
+  @Test func realHostOptionsBodyParsesCatalogWithoutVerificationBlock() async throws {
+    let realBody = decodeJSON(#"{"catalog":{"default":{"provider":"acme","model":"coder","reasoningEffort":"high"},"groups":[{"id":"acme","name":"Acme","models":[{"id":"coder","name":"Coder","reasoning":{"efforts":[{"id":"low"},{"id":"high"}],"defaultEffort":"high"}},{"id":"writer","name":"Writer"}]}]},"meta":{"sessionDefaultPermission":"workspace-write","cardDefaults":{"model":"acme/coder"},"maxSubtaskDepth":2}}"#)
+    let opts = try #require(BoardOptions.parse(realBody))
+    #expect(opts.acceptance == nil)
+    let cat = try #require(opts.catalog)
+    #expect(cat.defaultRoute == BoardModelRoute(provider: "acme", model: "coder", reasoningEffort: "high"))
+    #expect(cat.efforts(provider: "acme", model: "coder").map { $0.id } == ["low", "high"])
+    #expect(cat.defaultEffort(provider: "acme", model: "coder") == "high")
+    #expect(opts.sessionDefaultPermission == "workspace-write" && opts.maxSubtaskDepth == 2)
+    let store = BoardStore(transport: FakeBoardTransport(options: .body(realBody)))
+    await store.loadOptions()
+    #expect(store.catalog != nil)
+    #expect(store.modelOptions.map { $0.id } == ["acme/coder", "acme/writer"])
+    #expect(store.effortOptions(provider: "acme", model: "coder").map { $0.id } == ["low", "high"])
+    let legacy = try #require(BoardOptions.parse(BoardFixtures.options))
+    #expect(legacy.catalog?.defaultRoute == BoardModelRoute(provider: "acme", model: "coder"))
+  }
+  @Test func modelSelectionPatchOnlySendsModelAndNeverClearsEffort() throws {
+    let realBody = decodeJSON(#"{"catalog":{"groups":[{"id":"acme","models":[{"id":"coder","reasoning":{"efforts":[{"id":"low"},{"id":"high"}],"defaultEffort":"high"}},{"id":"writer"}]}]}}"#)
+    let catalog = try #require(BoardOptions.parse(realBody)?.catalog)
+    let switchModel = BoardRules.modelPatch(provider: "acme", model: "writer", currentEffort: "high", catalog: catalog)
+    #expect(switchModel.model == "acme/writer" && switchModel.reasoningEffort == nil)
+    #expect(switchModel.json["model"]?.stringValue == "acme/writer" && switchModel.json["reasoningEffort"] == nil)
+    let keepBase = BoardSnapshot(revision: 1, tasks: [BoardTask(id: "t1", title: "T", status: "todo", model: "acme/coder", reasoningEffort: "high")])
+    let projected = try #require(keepBase.projecting(.update(taskID: "t1", patch: switchModel)))
+    #expect(projected.task(id: "t1")?.model == "acme/writer" && projected.task(id: "t1")?.reasoningEffort == "high")
+    #expect(BoardRules.supportsEffort("high", provider: "acme", model: "coder", catalog: catalog))
+    #expect(!BoardRules.supportsEffort("turbo", provider: "acme", model: "coder", catalog: catalog))
+    let explicitClear = BoardTaskPatch(reasoningEffort: "")
+    #expect(explicitClear.json["reasoningEffort"]?.stringValue == "")
+    let input = BoardNewTaskInput(title: "New", prompt: "Do", model: "acme/coder", reasoningEffort: "high")
+    #expect(input.json["model"]?.stringValue == "acme/coder" && input.json["reasoningEffort"]?.stringValue == "high")
+    let defaultInput = BoardNewTaskInput(title: "New", prompt: "Do")
+    #expect(defaultInput.json["model"] == nil && defaultInput.json["reasoningEffort"] == nil)
+  }
+  @Test func refusedUpdateRollsBackOptimisticFields() async throws {
+    let taskJSON = decodeJSON(#"{"id":"t1","title":"Title","prompt":"old prompt","status":"todo","model":"acme/coder","reasoningEffort":"high"}"#)
+    let transport = FakeBoardTransport(
+      snapshots: [.body(BoardFixtures.snapshot(revision: 10, tasks: [taskJSON]))],
+      applies: [.failure(.init(code: ProtocolV1.Code.boardRefused, message: "nope"))]
+    )
+    let store = BoardStore(transport: transport)
+    await store.load()
+    let refusedResult = await store.apply(.update(taskID: "t1", patch: BoardTaskPatch(prompt: "will fail", reasoningEffort: "low")))
+    #expect(!refusedResult)
+    #expect(store.task(id: "t1")?.prompt == "old prompt")
+    #expect(store.task(id: "t1")?.reasoningEffort == "high")
+    #expect(store.errorMessage?.contains("board-refused") == true)
+    #expect(store.applying == false)
+  }
+  @Test func updateProjectsOptimisticallyAndRollsBackOnRefusal() throws {
+    let taskJSON = decodeJSON(#"{"id":"t1","title":"Title","prompt":"old prompt","status":"todo","model":"acme/coder","reasoningEffort":"high","tags":[{"name":"ios"}]}"#)
+    let base = try #require(BoardSnapshot.parseResponse(BoardFixtures.snapshot(revision: 10, tasks: [taskJSON])))
+    let patch = BoardTaskPatch(prompt: "  updated prompt  ", model: "acme/coder", reasoningEffort: "low", tags: .set([BoardTag(name: "ui")]))
+    let projected = try #require(base.projecting(.update(taskID: "t1", patch: patch)))
+    #expect(projected.task(id: "t1")?.prompt == "updated prompt")
+    #expect(projected.task(id: "t1")?.model == "acme/coder" && projected.task(id: "t1")?.reasoningEffort == "low")
+    #expect(projected.task(id: "t1")?.tags == [BoardTag(name: "ui")])
+    #expect(projected.task(id: "t1")?.title == "Title" && projected.revision == 10)
+    let cleared = try #require(base.projecting(.update(taskID: "t1", patch: BoardTaskPatch(reasoningEffort: ""))))
+    #expect(cleared.task(id: "t1")?.reasoningEffort == nil && cleared.task(id: "t1")?.model == "acme/coder")
+    #expect(base.projecting(.update(taskID: "missing", patch: patch)) == nil)
+  }
+  @Test func concurrentUpdatesQueueSeriallyInsteadOfBeingSwallowedByApplying() async throws {
+    let t1 = decodeJSON(#"{"id":"t1","title":"Title","prompt":"v0","status":"todo"}"#)
+    let transport = SerialQueueProbeTransport(initialPrompt: "v0", baseTask: t1)
+    let store = BoardStore(transport: transport)
+    await store.load()
+    let w1 = Task { await store.apply(.update(taskID: "t1", patch: BoardTaskPatch(prompt: "v1"))) }
+    await transport.waitForCalls(1)
+    #expect(store.task(id: "t1")?.prompt == "v1")
+    let w2 = Task { await store.apply(.update(taskID: "t1", patch: BoardTaskPatch(prompt: "v2", reasoningEffort: "high"))) }
+    let w3 = Task { await store.apply(.update(taskID: "t1", patch: BoardTaskPatch(prompt: "v3", model: "acme/coder"))) }
+    for _ in 0..<20 { await Task.yield() }
+    #expect(await transport.maxConcurrent == 1)
+    #expect(await transport.calls.count == 1)
+    #expect(store.applying == true)
+    await transport.releaseAll()
+    let results = await [w1.value, w2.value, w3.value]
+    #expect(results == [true, true, true])
+    #expect(await transport.calls.count == 3)
+    #expect(await transport.maxConcurrent == 1)
+    #expect(store.applying == false)
+    #expect(store.errorMessage == nil)
+    #expect(store.revision == 4)
+    #expect(store.task(id: "t1")?.prompt == "v3" && store.task(id: "t1")?.reasoningEffort == "high" && store.task(id: "t1")?.model == "acme/coder")
+  }
+
+
+}
+
+private actor SerialQueueProbeTransport: BoardTransport {
+  private var currentPrompt: String
+  private let baseTask: JSONValue
+  private var held: [CheckedContinuation<Void, Never>] = []
+  private(set) var calls: [String] = []
+  private(set) var maxConcurrent = 0
+  private var concurrent = 0
+  private var revision = 1
+  private var released = false
+  init(initialPrompt: String, baseTask: JSONValue) { self.currentPrompt = initialPrompt; self.baseTask = baseTask }
+  func boardSnapshot() async throws -> JSONValue {
+    .object(["snapshot": .object(["revision": .int(revision), "tasks": .array([taskRow(currentPrompt)])])])
+  }
+  func boardOptions() async throws -> JSONValue { .object([:]) }
+  func applyBoard(_ command: BoardCommand) async throws -> JSONValue {
+    calls.append(command.action.kind)
+    concurrent += 1
+    maxConcurrent = max(maxConcurrent, concurrent)
+    if !released {
+      await withCheckedContinuation { held.append($0) }
+    }
+    revision += 1
+    if let patch = command.action.json["patch"] {
+      if let p = patch["prompt"]?.stringValue { currentPrompt = p }
+    }
+    concurrent -= 1
+    return .object(["snapshot": .object(["revision": .int(revision), "tasks": .array([taskRow(currentPrompt)])])])
+  }
+  private func taskRow(_ prompt: String) -> JSONValue {
+    guard var obj = baseTask.objectValue else { return baseTask }
+    obj["prompt"] = .string(prompt)
+    if prompt == "v2" { obj["reasoningEffort"] = .string("high") }
+    if prompt == "v3" { obj["reasoningEffort"] = .string("high"); obj["model"] = .string("acme/coder") }
+    return .object(obj)
+  }
+  func waitForCalls(_ count: Int) async {
+    for _ in 0..<2_000 {
+      if calls.count >= count { return }
+      await Task.yield()
+    }
+    Issue.record("SerialQueueProbeTransport timed out waiting for calls")
+  }
+  func releaseAll() {
+    released = true
+    let pending = held
+    held.removeAll()
+    for c in pending { c.resume() }
+  }
+}
+
 actor FakeBoardTransport: BoardTransport {
   enum Reply: Sendable { case body(JSONValue); case failure(BridgeFailure) }
   private var snapshots: [Reply], options: [Reply], applies: [Reply], holding = false, hold: CheckedContinuation<Void, Never>?

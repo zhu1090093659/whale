@@ -2,6 +2,7 @@ package dev.dsh.whale
 
 import android.app.Activity
 import android.content.Context
+import android.net.Uri
 import dev.dsh.whale.account.AccountAPI
 import dev.dsh.whale.account.AccountApiException
 import dev.dsh.whale.account.billing.AccountBillingEntitlements
@@ -38,6 +39,30 @@ import dev.dsh.whale.core.BridgeClient
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.PairingOutcome
 import dev.dsh.whale.core.PairingService
+import dev.dsh.whale.core.BridgeSignal
+import dev.dsh.whale.core.ProtocolV1
+import dev.dsh.whale.core.RouteSelection
+import dev.dsh.whale.core.bool
+import dev.dsh.whale.core.array
+import dev.dsh.whale.core.obj
+import dev.dsh.whale.core.string
+import dev.dsh.whale.host.BridgeClientPoolLink
+import dev.dsh.whale.host.HostDeepLinks
+import dev.dsh.whale.host.HostPoolLink
+import dev.dsh.whale.host.HostPushPreferences
+import dev.dsh.whale.host.HostRuntimeRegistry
+import dev.dsh.whale.host.PushPreferencesWire
+import dev.dsh.whale.ops.BridgeClientOpsTransport
+import dev.dsh.whale.ops.OpsErrorInfo
+import dev.dsh.whale.ops.OpsMethod
+import dev.dsh.whale.ops.OpsTransport
+import dev.dsh.whale.platform.HostPushRegistrationStatus
+import dev.dsh.whale.platform.NotificationController
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.coroutines.flow.StateFlow
+import java.net.URI
 import dev.dsh.whale.orchestration.AgentDirectoryStore
 import dev.dsh.whale.orchestration.BoardStore
 import dev.dsh.whale.orchestration.SquadsStore
@@ -88,6 +113,21 @@ class AndroidServices(
         log = core.log,
     )
     val hosts = HostLedger(prefs, EncryptedHostSecretVault(prefs, cipher), PrefsPairingOriginStore(prefs))
+
+    /** Coordinates non-active foreground pool links, multi-host overview, and hostTag mapping. */
+    val hostRuntime: HostRuntimeRegistry = HostRuntimeRegistry(
+        ledger = hosts,
+        scope = core.scope,
+        activeTransportProvider = { BridgeClientOpsTransport(core.bridge) },
+        poolLinkFactory = { host ->
+            BridgeClientPoolLink(createPoolBridgeClient(host), tokenStamp(hosts.token(host.id)))
+        },
+        initialActiveState = { hostStores.session.state.value },
+        credentialStampFor = { id -> tokenStamp(hosts.token(id)) },
+        onPoolHostLive = { core.fcmPush.syncAllPairedHostsSoon() },
+        onPoolEvent = { hostId, signal -> handlePoolNotificationEvent(hostId, signal) },
+    )
+    private val poolQuestionNotificationIds = mutableMapOf<String, MutableSet<String>>()
     private val credentialBinder = BridgeCredentialBinder(core.credentials) { core.identity.kind.wireName }
     private val legacyCredentials = PairingHandshakeVault()
     private val legacyOrigins = PrefsPairingOriginStore(prefs)
@@ -164,6 +204,61 @@ class AndroidServices(
         )
     }
 
+    private fun createPoolBridgeClient(host: PairedHost): BridgeClient {
+        val normalizedOrigin = BridgeClient.normalizeOrigin(host.origin)
+        val relay = host.relayOrigin?.let { raw -> runCatching { BridgeClient.normalizeOrigin(raw) }.getOrNull() }
+        return BridgeClient(
+            originProvider = { normalizedOrigin },
+            tokenProvider = { hosts.token(host.id) },
+            log = core.log,
+            scope = core.scope,
+            candidateProvider = {
+                RouteSelection.legacyCandidates(
+                    directOrigins = listOf(normalizedOrigin),
+                    relayOrigin = relay,
+                    fallbackOrigin = normalizedOrigin,
+                )
+            },
+            credentialProvider = {
+                hosts.token(host.id)?.let { currentToken ->
+                    DeviceCredential(
+                        deviceToken = currentToken,
+                        deviceId = host.deviceId.ifEmpty { "unknown" },
+                        signerKind = core.identity.kind.wireName,
+                        origin = normalizedOrigin,
+                    )
+                }
+            },
+            deviceIdentityProvider = { core.identity },
+            secureStore = core.credentials,
+            networkGenerationProvider = { core.networkMonitor.generation },
+            networkContextKeyProvider = {
+                core.networkMonitor.currentSnapshot?.networkContextKey ?: "network-context-pending"
+            },
+            lanContextAvailableProvider = { core.networkMonitor.currentSnapshot?.lanContextAvailable ?: true },
+            discoveredCandidatesProvider = null,
+            rendezvousBaseUrlProvider = { poolRendezvousBaseUrl(relay) },
+        )
+    }
+
+    private fun poolRendezvousBaseUrl(relay: String?): String? {
+        val uri = relay?.let { runCatching { URI.create(it) }.getOrNull() } ?: return null
+        val scheme = when (uri.scheme?.lowercase()) {
+            "wss" -> "https"
+            "ws" -> "http"
+            "https" -> "https"
+            else -> return null
+        }
+        val port = if (uri.port > 0) ":${uri.port}" else ""
+        return "$scheme://${uri.host}$port"
+    }
+
+    private fun tokenStamp(token: String?): String {
+        if (token.isNullOrEmpty()) return ""
+        return java.security.MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }.take(16)
+    }
+
     private fun hostStorageKey(storeCacheKey: String): String {
         return java.security.MessageDigest.getInstance("SHA-256").digest(storeCacheKey.toByteArray())
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }.take(20)
@@ -211,6 +306,7 @@ class AndroidServices(
         lastWidgetSnapshot = null
         liveServiceKey = ""
         startHostStores()
+        if (started) hostRuntime.updateActiveSessionState(hostStores.session.state.value)
     }
 
     @Synchronized
@@ -339,6 +435,13 @@ class AndroidServices(
         started = true
         billing.startTransactionObserver(core.scope)
         startHostStores()
+        hostRuntime.start()
+        core.fcmPush.configureMultiHost(
+            hosts = { hosts.hosts },
+            activeHostId = { hosts.activeId },
+            mainTransport = { BridgeClientOpsTransport(core.bridge) },
+            poolTransport = { id -> hostRuntime.poolTransportFor(id) },
+        )
 
         core.fcmPush.setRelayTokenProvider {
             val token = core.fcmTokens.token ?: return@setRelayTokenProvider null
@@ -347,6 +450,7 @@ class AndroidServices(
 
         core.scope.launch {
             hostRevision.flatMapLatest { hostStores.session.state }.collect { state ->
+                hostRuntime.updateActiveSessionState(state)
                 val rows = state.sessions.sortedByDescending { it.updatedAt }.take(6).map { item ->
                     val title = state.titles[item.id]?.takeIf { it.isNotBlank() } ?: item.title.ifBlank { item.id }
                     WidgetSession(item.id, title, item.agentRunning)
@@ -484,6 +588,8 @@ class AndroidServices(
 
     @Synchronized
     fun selectHost(id: String) {
+        if (hosts.host(id) == null) return
+        if (id != hosts.activeId) hostRuntime.beforeActiveHostSwitch(id)
         hosts.setActive(id)
         val targetHost = hosts.active
         val origin = credentialBinder.apply(hosts) ?: return
@@ -491,15 +597,202 @@ class AndroidServices(
             core.updatePairingRoutes(emptyList(), targetHost.relayOrigin)
         }
         rebuildHostStores(origin)
+        hostRuntime.afterActiveHostSwitch()
+        hostRuntime.updateActiveSessionState(hostStores.session.state.value)
+        core.fcmPush.invalidateRegistration()
     }
 
     @Synchronized
     fun unpairCurrentHost() {
         val active = hosts.active
-        if (active != null && HostMatch.sameHost(active, core.origin, active.relayOrigin, null)) hosts.forget(active.id)
+        if (active != null && HostMatch.sameHost(active, core.origin, active.relayOrigin, null)) {
+            hosts.forget(active.id)
+            hostRuntime.hostForgotten(active.id)
+            core.fcmPush.hostForgotten(active.id)
+        }
         core.credentials.clear()
         val next = hosts.active
         if (next != null) selectHost(next.id) else rebuildHostStores(core.origin)
+        hostRuntime.afterActiveHostSwitch()
+    }
+
+    /** Unpairs any saved host; retires its pool socket and removes its push registration state first. */
+    fun forgetPairedHost(hostId: String, deleteCloudVault: Boolean = true) {
+        val target = hosts.host(hostId) ?: return
+        val wasActive = hostId == hosts.activeId
+        if (wasActive) {
+            unpairCurrentHost()
+        } else {
+            hosts.forget(hostId)
+            hostRuntime.hostForgotten(hostId)
+            core.fcmPush.hostForgotten(hostId)
+            hostRuntime.refreshPoolAlignment()
+        }
+        if (deleteCloudVault && target.vaultHostId.isNotBlank()) {
+            core.scope.launch {
+                try {
+                    pairingVault.delete(target.vaultHostId)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    core.log.write("VAULT", "multi-host vault delete pending/failed: " + error.javaClass.simpleName)
+                }
+            }
+        }
+    }
+
+    // ---------------- Multi-host & notification public surface ----------------
+
+    val hostPushStatuses: StateFlow<Map<String, HostPushRegistrationStatus>> get() = core.fcmPush.hostStates
+    val pushPreferences: StateFlow<HostPushPreferences> get() = core.fcmPush.preferences
+    val hostOverview get() = hostRuntime.overview
+
+    fun setAppForeground(foreground: Boolean) {
+        hostRuntime.setForeground(foreground)
+    }
+
+    fun setPushPreferences(value: HostPushPreferences) {
+        core.fcmPush.setPreferences(value)
+    }
+
+    fun hostIdForPushTag(hostTag: String?): String? = hosts.hostIdForTag(hostTag)
+
+    fun poolTransportFor(hostId: String): OpsTransport? = hostRuntime.poolTransportFor(hostId)
+
+    /** Non-blocking transport for the given host: main transport when active, pool transport otherwise. */
+    fun transportForHost(hostId: String): OpsTransport? =
+        if (hostId == hosts.activeId) BridgeClientOpsTransport(core.bridge) else hostRuntime.poolTransportFor(hostId)
+
+    suspend fun liveTransportForHost(hostId: String, timeoutMs: Long = 0L): OpsTransport? =
+        hostRuntime.liveTransportForHost(hostId, timeoutMs)
+
+    suspend fun refreshHostSummary(hostId: String) {
+        if (hostId == hosts.activeId) {
+            session.refreshSessions()
+            session.refreshPendingApprovals("multi-host overview")
+            session.refreshPendingQuestions("multi-host overview")
+        } else {
+            hostRuntime.refreshHost(hostId)
+        }
+    }
+
+    /** Resolves hostId/hostTag on an external whale://session deep link before WhaleAppRoot opens it. */
+    @Synchronized
+    fun routeExternalDeepLink(raw: String): String {
+        val parsed = Uri.parse(raw)
+        if (parsed.scheme != "whale" || !parsed.host.equals("session", ignoreCase = true)) return raw
+        if (HostDeepLinks.hostIdFrom(raw) == null && HostDeepLinks.hostTagFrom(raw) == null) return raw
+        val resolution = hostRuntime.resolveSessionDeepLink(raw)
+        if (resolution == null) {
+            core.log.write("DEEP", "deep link host target could not be verified; ignored")
+            return "whale://root"
+        }
+        if (resolution.shouldSwitchHost) selectHost(resolution.hostId)
+        hosts.recordLanding(resolution.sessionId, resolution.hostId)
+        if (resolution.questionKey != null) {
+            return "whale://answer?session=" + HostDeepLinks.percentEncode(resolution.sessionId) +
+                "&key=" + HostDeepLinks.percentEncode(resolution.questionKey)
+        }
+        return resolution.cleanedUrl
+    }
+
+    /** Opens a session on a specific saved host, switching the active host first when needed. */
+    suspend fun openSessionOnHost(
+        hostId: String,
+        sessionId: String,
+        approvalId: String? = null,
+        questionKey: String? = null,
+    ): Boolean {
+        if (hosts.host(hostId) == null) return false
+        val rawUrl = HostDeepLinks.sessionUrl(sessionId, hostId = hostId, approvalId = approvalId, questionKey = questionKey)
+            ?: return false
+        val target = routeExternalDeepLink(rawUrl)
+        session.handleDeepLink(target)
+        return true
+    }
+
+    /** Single-attempt remote device revoke on a chosen host; never blindly retried. */
+    suspend fun revokeDeviceOnHost(hostId: String, deviceId: String): Pair<Boolean, String?> =
+        performDeviceRevoke(transportForHost(hostId), deviceId)
+
+    fun onPushReceived(hostId: String?, hostTag: String?, sessionId: String) {
+        val resolvedId = hostId ?: hostIdForPushTag(hostTag)
+        core.scope.launch {
+            if (resolvedId == null || resolvedId == hosts.activeId) {
+                session.refreshPendingApprovals("push arrival")
+                session.refreshPendingQuestions("push arrival")
+            } else if (hostRuntime.isForeground()) {
+                hostRuntime.refreshHost(resolvedId)
+            }
+        }
+    }
+
+    private fun handlePoolNotificationEvent(hostId: String, signal: BridgeSignal.Event) {
+        val payload = signal.payload as? JsonObject ?: return
+        val hostTag = hosts.hostTag(hostId) ?: hostId
+        when (signal.topic) {
+            ProtocolV1.Topic.APPROVAL_REQUEST -> {
+                val sessionId = payload.string("sessionId") ?: return
+                val id = payload.string("id") ?: return
+                val key = NotificationController.approvalKey(id, hostId)
+                if (payload.string("state") == "settled") {
+                    core.notifications.cancel(key)
+                    return
+                }
+                if (isVisibleActiveSession(hostId, sessionId)) return
+                val prefs = core.fcmPush.preferences.value
+                if (!PushPreferencesWire.shouldDeliverLocally(prefs, "approval", sessionId)) return
+                core.notifications.showApproval(
+                    sessionId = sessionId,
+                    id = id,
+                    summary = payload.string("summary") ?: "A tool needs approval",
+                    toolName = payload.string("toolName") ?: "DSH",
+                    hostId = hostId,
+                    hostTag = hostTag,
+                )
+            }
+            ProtocolV1.Topic.QUESTION_REQUEST -> {
+                val sessionId = payload.string("sessionId") ?: return
+                val callId = payload.string("callId") ?: return
+                val callKey = "$hostId|$sessionId/$callId"
+                val rows = payload.array("questions")?.mapNotNull { it as? JsonObject }.orEmpty()
+                if (payload.string("state") == "settled") {
+                    val keys = synchronized(poolQuestionNotificationIds) {
+                        poolQuestionNotificationIds.remove(callKey)?.toSet() ?: emptySet()
+                    }
+                    keys.forEach(core.notifications::cancel)
+                    return
+                }
+                if (isVisibleActiveSession(hostId, sessionId)) return
+                if (!PushPreferencesWire.shouldDeliverLocally(core.fcmPush.preferences.value, "question", sessionId)) return
+                rows.forEach { q ->
+                    val qid = q.string("id") ?: return@forEach
+                    val options = q.array("options")?.mapNotNull { (it as? JsonObject)?.string("label") }.orEmpty()
+                    val multi = q.bool("multiSelect") == true
+                    val quick = rows.size == 1 && !multi && options.isNotEmpty() && options.size <= 2
+                    val notifKey = NotificationController.questionNotificationKey(sessionId, callId, qid, hostId)
+                    synchronized(poolQuestionNotificationIds) {
+                        poolQuestionNotificationIds.getOrPut(callKey) { mutableSetOf() }.add(notifKey)
+                    }
+                    core.notifications.showQuestion(
+                        sessionId = sessionId,
+                        callId = callId,
+                        questionId = qid,
+                        question = q.string("question").orEmpty(),
+                        options = options,
+                        actionsEnabled = quick || options.isEmpty(),
+                        hostId = hostId,
+                        hostTag = hostTag,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun isVisibleActiveSession(hostId: String, sessionId: String): Boolean {
+        if (hostId != hosts.activeId) return false
+        val state = session.state.value
+        return state.selectedSessionId == sessionId
     }
 }
 
@@ -521,4 +814,26 @@ private class DynamicAccountVaultTransport(private val account: AccountStore) : 
     override suspend fun uploadVault(hostId: String, ciphertext: String, nonce: String, keyId: String) = session().uploadVault(hostId, ciphertext, nonce, keyId)
     override suspend fun fetchVaults() = session().fetchVaults()
     override suspend fun deleteVault(hostId: String) = session().deleteVault(hostId)
+}
+
+/** Only an explicit host `revoked: true` confirms revocation (`ok: true` alone never does). */
+internal fun deviceRevokeConfirmed(body: JsonObject): Boolean = body.bool("revoked") == true
+
+/** Single-attempt revoke against an explicit transport; shared with JVM tests via fake transports. */
+internal suspend fun performDeviceRevoke(transport: OpsTransport?, deviceId: String): Pair<Boolean, String?> {
+    transport ?: return false to "Host link is not available (only live foreground links can revoke)."
+    val link = transport.link.value
+    if (link !is LinkState.Live || !link.paired) return false to "Host link is not live."
+    val caps = transport.capabilities.value
+    if (caps.isNotEmpty() && "host.ops.v1" !in caps) return false to "This host does not expose device management (host.ops.v1)."
+    return try {
+        val body = transport.request(OpsMethod.DEVICES_REVOKE, buildJsonObject { put("deviceId", deviceId) })
+        val revoked = deviceRevokeConfirmed(body)
+        if (revoked) Pair(true, null) else Pair(false, "Host reported device was not found")
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: Throwable) {
+        val info = OpsErrorInfo.from(error)
+        Pair(false, info.code ?: "revoke-failed")
+    }
 }

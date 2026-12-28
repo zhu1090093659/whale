@@ -246,8 +246,10 @@ data class UserMessageDelta(
     val text: String,
     val attachments: List<MessageAttachment> = emptyList(),
     val actor: MessageActor? = null,
+    val optimisticId: String? = null,
+    val files: List<MessageAttachment> = emptyList(),
 ) {
-    val isEmpty: Boolean get() = text.isEmpty() && attachments.isEmpty()
+    val isEmpty: Boolean get() = text.isEmpty() && attachments.isEmpty() && files.isEmpty()
 
     companion object {
         fun parse(p: JsonObject): UserMessageDelta {
@@ -257,11 +259,19 @@ data class UserMessageDelta(
                     MessageAttachment(id, obj.string("mediaType") ?: "", obj.string("name"))
                 }
             }.orEmpty()
+            val files = p.array("files")?.mapNotNull { row ->
+                (row as? JsonObject)?.let { obj ->
+                    val id = obj.string("attachmentId")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                    MessageAttachment(id, obj.string("mediaType") ?: "application/octet-stream", obj.string("name"), obj["bytes"].longOrNull)
+                }
+            }.orEmpty()
             return UserMessageDelta(
                 messageId = p.string("messageId")?.takeIf { it.isNotEmpty() },
                 text = p.string("text") ?: "",
                 attachments = attachments,
                 actor = MessageActor.from(entry = p, data = p),
+                optimisticId = p.string("optimisticId")?.takeIf { it.isNotEmpty() },
+                files = files,
             )
         }
     }
@@ -289,6 +299,9 @@ class UserMessageLedger {
         val index = pendingEchoes.indexOf(text)
         if (index >= 0) pendingEchoes.removeAt(index)
     }
+
+    fun recordMessageId(messageId: String?): Boolean =
+        messageId.isNullOrEmpty() || seen.add(messageId)
 
     fun reset() {
         seen.clear()
@@ -383,17 +396,57 @@ object AttachmentLimits {
     }
 }
 
+/** Non-image upload staged through session.fileStage; its receipt belongs to one session scope. */
+data class StagedFileAttachment(
+    val receiptId: String,
+    val name: String,
+    val bytes: Long? = null,
+    val attachmentId: String? = null,
+) {
+    companion object {
+        fun fromReply(reply: JsonObject, fallbackName: String, fallbackBytes: Long? = null): StagedFileAttachment? {
+            val receipt = reply.string("receiptId")?.takeIf { it.isNotBlank() } ?: return null
+            val file = reply.obj("file")
+            return StagedFileAttachment(
+                receiptId = receipt,
+                name = file?.string("name")?.takeIf { it.isNotBlank() } ?: fallbackName,
+                bytes = file?.let { it["bytes"].longOrNull } ?: fallbackBytes,
+                attachmentId = file?.string("attachmentId")?.takeIf { it.isNotEmpty() },
+            )
+        }
+    }
+}
+
+object FileStageLimits {
+    const val MAX_BASE64_BYTES = 6 * 1024 * 1024
+    const val MAX_RAW_BYTES = MAX_BASE64_BYTES / 4 * 3
+    const val MAX_RECEIPTS = 16
+
+    fun sanitizeDisplayName(raw: String): String {
+        val cleaned = buildString {
+            for (ch in raw) {
+                if (ch.code >= 32 && ch.code != 127 && !ch.isISOControl()) append(ch)
+            }
+        }.trim().take(255)
+        return cleaned.ifEmpty { "file" }
+    }
+}
+
 object SessionPromptRequest {
     fun payload(
         sessionId: String,
         text: String,
         requestId: String,
         attachments: List<DraftAttachment> = emptyList(),
+        fileReceipts: List<String> = emptyList(),
     ): JsonObject = buildJsonObject {
         put("sessionId", sessionId)
         put("text", text)
         put("requestId", requestId)
         if (attachments.isNotEmpty()) put("attachments", JsonArray(attachments.map { it.wireValue }))
+        if (fileReceipts.isNotEmpty()) {
+            put("files", JsonArray(fileReceipts.filter { it.isNotBlank() }.map { JsonPrimitive(it) }))
+        }
     }
 }
 
@@ -782,12 +835,19 @@ data class OutboxEntry(
     val requestId: String = UUID.randomUUID().toString(),
     val queuedAt: Double, // epoch milliseconds on this phone
     val failure: String? = null,
+    val fileReceipts: List<String> = emptyList(),
+    val fileNames: List<String> = emptyList(),
 ) {
     val payload: JsonObject
-        get() = SessionPromptRequest.payload(sessionId, text, requestId, attachments.map { it.draft })
+        get() = SessionPromptRequest.payload(sessionId, text, requestId, attachments.map { it.draft }, fileReceipts)
 
     val rowAttachments: List<MessageAttachment>?
         get() = if (attachments.isEmpty()) null else attachments.map { MessageAttachment("", it.mediaType, it.name) }
+
+    val rowFileAttachments: List<MessageAttachment>
+        get() = fileReceipts.mapIndexed { index, _ ->
+            MessageAttachment("", "application/octet-stream", fileNames.getOrNull(index) ?: "file")
+        }
 
     fun toJson(): JsonObject = buildJsonObject {
         put("id", id)
@@ -797,6 +857,8 @@ data class OutboxEntry(
         put("requestId", requestId)
         put("queuedAt", queuedAt)
         failure?.let { put("failure", it) }
+        if (fileReceipts.isNotEmpty()) put("fileReceipts", JsonArray(fileReceipts.map { JsonPrimitive(it) }))
+        if (fileNames.isNotEmpty()) put("fileNames", JsonArray(fileNames.map { JsonPrimitive(it) }))
     }
 
     companion object {
@@ -812,6 +874,8 @@ data class OutboxEntry(
                 requestId = obj.string("requestId") ?: UUID.randomUUID().toString(),
                 queuedAt = queuedAt,
                 failure = obj.string("failure"),
+                fileReceipts = obj.array("fileReceipts")?.mapNotNull { it.stringOrNull }.orEmpty(),
+                fileNames = obj.array("fileNames")?.mapNotNull { it.stringOrNull }.orEmpty(),
             )
         }
     }

@@ -31,6 +31,22 @@ final class PushRegistrar: NSObject, UIApplicationDelegate {
   private var linkWasLive = false
   private let relay = PushNotificationRelay()
   private var registeredCategoryIDs: Set<String> = []
+  private var multiHosts: (@MainActor () -> [PairedHost])?
+  private var activeHostIDProvider: (@MainActor () -> String?)?
+  private var hostIDForTagLookup: (@MainActor (String) -> String?)?
+  private var mainTransportProvider: (@MainActor () -> (any OpsTransport)?)?
+  private var poolTransportProvider: (@MainActor (String) -> (any OpsTransport)?)?
+  private var livePoolTransportProvider: (@MainActor (String, TimeInterval) async -> (any OpsTransport)?)?
+  private var refreshHostAggregate: (@MainActor (String) async -> Void)?
+  private(set) var hostPushStatuses: [String: HostPushRegistrationStatus] = [:]
+  private var hostSentSignatures: [String: String] = [:]
+  private var hostNonRetryableSignatures: [String: String] = [:]
+  private var prefsSentSignatures: [String: String] = [:]
+  private var hostPushAttempts: [String: Int] = [:]
+  private var batchTask: Task<Void, Never>?
+  private var batchDirty = false
+  private var prefsTask: Task<Void, Never>?
+  private var prefsRevision = 0
   private(set) static weak var current: PushRegistrar?
   private static let maximumAttempts = 5
   func application(
@@ -91,6 +107,7 @@ final class PushRegistrar: NSObject, UIApplicationDelegate {
     armQuestionWatch()
     refreshCategories()
     await evaluate()
+    syncAllPairedHostsSoon()
     if let token = tokenHex { await teamToken?(token) }
   }
   func resync() {
@@ -118,6 +135,7 @@ final class PushRegistrar: NSObject, UIApplicationDelegate {
       self.armLinkWatch()
       await self.readSettings()
       await self.evaluate()
+      self.syncAllPairedHostsSoon()
     }
   }
   private func observeLink() {
@@ -179,6 +197,8 @@ final class PushRegistrar: NSObject, UIApplicationDelegate {
     inFlight.removeAll { $0.epoch == epoch && $0.request == request }
     ledger.settle(epoch: epoch, request: request, outcome: sink)
     registration = sink
+    updateActivePushStatus(sink)
+    if case .registered = sink { syncAllPairedHostsSoon() }
     switch sink {
     case .registered: attempts = 0
     case .failed(_, let retryable):
@@ -249,6 +269,9 @@ final class PushRegistrar: NSObject, UIApplicationDelegate {
     retry?.cancel()
     retry = nil
     attempts = 0
+    hostPushAttempts.removeAll()
+    hostNonRetryableSignatures.removeAll()
+    hostSentSignatures.removeAll()
     askedForToken = false
     await readSettings()
     switch authorization {
@@ -257,6 +280,7 @@ final class PushRegistrar: NSObject, UIApplicationDelegate {
       if let url = URL(string: UIApplication.openNotificationSettingsURLString) { await UIApplication.shared.open(url) }
     case .unknown, .notDetermined, .allowed: await evaluate()
     }
+    syncAllPairedHostsSoon()
   }
   func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
     let token = PushRegistration.hex(deviceToken)
@@ -306,28 +330,377 @@ final class PushRegistrar: NSObject, UIApplicationDelegate {
       }
     }
   }
-  func perform(_ decision: NotificationDecision, sessionID: String?) async -> (ok: Bool, sentence: String) {
-    switch decision {
-    case .answer(let key, let questionID, let option):
-      note("button: answer one option on \(key)")
-      do {
-        let sentence = try await IntentRuntime.shared.answer(
-          questionID: "\(key)/\(questionID)", picked: [option], resolveHost: hostHolding)
-        note("button: \(sentence)")
-        return (true, sentence)
-      } catch { return (false, Self.sentence(for: error, action: "question.answer")) }
-    case .approval(let value):
-      guard let sessionID, !sessionID.isEmpty else { return (false, "通知没有说明是哪个会话，什么都没批。") }
-      guard let approval = ShortcutApproval.from(wire: value) else { return (false, "这个按钮带的决策不是协议里的两个值之一，什么都没批。") }
-      note("button: \(value) on \(sessionID)")
-      do {
-        let sentence = try await IntentRuntime.shared.resolveApproval(
-          sessionID: sessionID, decision: approval, resolveHost: hostHolding)
-        note("button: \(sentence)")
-        return (true, sentence)
-      } catch { return (false, Self.sentence(for: error, action: "approval.resolve")) }
+  func configureMultiHost(
+    hosts: @escaping @MainActor () -> [PairedHost],
+    activeHostID: @escaping @MainActor () -> String?,
+    hostIDForTag: @escaping @MainActor (String) -> String?,
+    mainTransport: @escaping @MainActor () -> (any OpsTransport)?,
+    poolTransport: @escaping @MainActor (String) -> (any OpsTransport)?,
+    livePoolTransport: @escaping @MainActor (String, TimeInterval) async -> (any OpsTransport)?,
+    refreshHostAggregate: @escaping @MainActor (String) async -> Void
+  ) {
+    multiHosts = hosts
+    activeHostIDProvider = activeHostID
+    hostIDForTagLookup = hostIDForTag
+    mainTransportProvider = mainTransport
+    poolTransportProvider = poolTransport
+    livePoolTransportProvider = livePoolTransport
+    self.refreshHostAggregate = refreshHostAggregate
+    syncAllPairedHostsSoon()
+  }
+
+  func hostForgotten(_ id: String) {
+    hostSentSignatures.removeValue(forKey: id)
+    hostNonRetryableSignatures.removeValue(forKey: id)
+    prefsSentSignatures.removeValue(forKey: id)
+    hostPushAttempts.removeValue(forKey: id)
+    hostPushStatuses.removeValue(forKey: id)
+  }
+
+  func preferencesDidChange(_ preferences: NotificationPreferences) {
+    NotificationPreferencesStore.shared.write(preferences)
+    prefsRevision &+= 1
+    let revision = prefsRevision
+    prefsTask?.cancel()
+    prefsTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(350))
+      guard let self, !Task.isCancelled, revision == self.prefsRevision else { return }
+      await self.syncPreferencesOnAllHostsNow()
     }
   }
+
+  func syncAllPairedHostsSoon() {
+    if batchTask != nil { batchDirty = true; return }
+    batchDirty = true
+    batchTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      while self.batchDirty, !Task.isCancelled {
+        self.batchDirty = false
+        await self.runAllHostsBatch()
+      }
+      self.batchTask = nil
+    }
+  }
+
+  private func syncPreferencesOnAllHostsNow() async {
+    let preferences = NotificationPreferencesStore.shared.read()
+    let hosts = multiHosts?() ?? []
+    let activeID = activeHostIDProvider?()
+    if let transport = mainTransportProvider?(), let activeID {
+      await uploadPreferences(
+        transport: transport, preferences: preferences, host: hosts.first { $0.id == activeID }, hostID: activeID)
+    }
+    for host in hosts where host.id != activeID {
+      guard let transport = await livePoolTransportProvider?(host.id, 0) ?? nil else {
+        if var status = hostPushStatuses[host.id] {
+          status.preferencesSynced = false; hostPushStatuses[host.id] = status
+        }
+        continue
+      }
+      await uploadPreferences(
+        transport: transport, preferences: preferences, host: host, hostID: host.id)
+    }
+  }
+
+  private func uploadPreferences(
+    transport: any OpsTransport, preferences: NotificationPreferences,
+    host: PairedHost?, hostID: String
+  ) async {
+    let signature = (host?.deviceID ?? "") + "|" + PushPreferencesWire.signature(preferences)
+    guard prefsSentSignatures[hostID] != signature else {
+      if var status = hostPushStatuses[hostID] {
+        status.preferencesSynced = true; hostPushStatuses[hostID] = status
+      }
+      return
+    }
+    let outcome = await PushPreferencesSync.send(transport: transport, preferences: preferences)
+    switch outcome {
+    case .synced:
+      prefsSentSignatures[hostID] = signature
+      var status = hostPushStatuses[hostID] ?? HostPushRegistrationStatus(hostID: hostID, state: .pending)
+      status.preferencesSynced = true
+      hostPushStatuses[hostID] = status
+      note("push.prefs synced to host \(hostID) (quietHours/mutedSessions/tier uploaded)")
+    case .unsupported:
+      note("push.prefs is not supported by host \(hostID); bridge-side policy skipped")
+    case .failed(let code, let message):
+      note("push.prefs to host \(hostID) failed (\(code ?? "-"): \(message)); preferences are still local")
+    }
+  }
+
+  private func runAllHostsBatch() async {
+    let hosts = multiHosts?() ?? []
+    let activeID = activeHostIDProvider?()
+    if let activeID, let transport = mainTransportProvider?() {
+      let host = hosts.first { $0.id == activeID }
+      await uploadPreferences(
+        transport: transport, preferences: NotificationPreferencesStore.shared.read(),
+        host: host, hostID: activeID)
+      if hostPushStatuses[activeID] == nil {
+        let state: HostPushRegistrationStatus.State = (store?()?.link.isLive ?? false) ? .pending : .offline
+        hostPushStatuses[activeID] = HostPushRegistrationStatus(
+          hostID: activeID, state: state,
+          preferencesSynced: hostPushStatuses[activeID]?.preferencesSynced ?? false)
+      }
+    }
+    for host in hosts where host.id != activeID {
+      await registerAndSyncPoolHost(host)
+    }
+    let known = Set(hosts.map(\.id))
+    for id in hostPushStatuses.keys where !known.contains(id) { hostPushStatuses.removeValue(forKey: id) }
+    if var activeStatus = activeID.flatMap({ hostPushStatuses[$0] }) {
+      let live = store?()?.link.isLive ?? false
+      if !live, activeStatus.state != .registered { activeStatus.state = .offline }
+      if let id = activeID { hostPushStatuses[id] = activeStatus }
+    }
+  }
+
+  private func registerAndSyncPoolHost(_ host: PairedHost) async {
+    let preferences = NotificationPreferencesStore.shared.read()
+    guard let transport = await livePoolTransportProvider?(host.id, 0) ?? nil else {
+      let previousPrefs = hostPushStatuses[host.id]?.preferencesSynced ?? false
+      hostPushStatuses[host.id] = HostPushRegistrationStatus(
+        hostID: host.id, state: .offline, preferencesSynced: previousPrefs, detail: "Foreground link not live")
+      return
+    }
+    await uploadPreferences(
+      transport: transport, preferences: preferences, host: host, hostID: host.id)
+    let prefsOK = hostPushStatuses[host.id]?.preferencesSynced ?? false
+    let caps = await transport.opsCapabilities() ?? []
+    guard caps.isEmpty || caps.contains(ProtocolV1.pushCapability) else {
+      hostPushStatuses[host.id] = HostPushRegistrationStatus(
+        hostID: host.id, state: .unsupported, preferencesSynced: prefsOK, detail: "push.v1 missing")
+      return
+    }
+    guard authorization == .allowed else {
+      hostPushStatuses[host.id] = HostPushRegistrationStatus(
+        hostID: host.id, state: .pending, preferencesSynced: prefsOK, detail: "Notification permission off")
+      return
+    }
+    guard let token = tokenHex,
+          let request = await poolPushRequest(token: token) else {
+      hostPushStatuses[host.id] = HostPushRegistrationStatus(
+        hostID: host.id, state: .pending, preferencesSynced: prefsOK, detail: "APNs token pending")
+      return
+    }
+    let payloadData = try? request.payload.encodeUTF8(sortedKeys: true)
+    let payloadText = payloadData.map { String(decoding: $0, as: UTF8.self) } ?? ""
+    let signature = host.deviceID + "|" + payloadText
+    if hostSentSignatures[host.id] == signature {
+      hostPushStatuses[host.id] = HostPushRegistrationStatus(
+        hostID: host.id, state: .registered, preferencesSynced: prefsOK)
+      return
+    }
+    if hostNonRetryableSignatures[host.id] == signature { return }
+    if (hostPushAttempts[host.id] ?? 0) >= Self.maximumAttempts {
+      hostPushStatuses[host.id] = HostPushRegistrationStatus(
+        hostID: host.id, state: .failed, preferencesSynced: prefsOK, detail: "Retry limit reached")
+      return
+    }
+    do {
+      _ = try await transport.opsRequest(ProtocolV1.Method.pushRegister, payload: request.payload)
+      hostSentSignatures[host.id] = signature
+      hostPushAttempts[host.id] = 0
+      hostPushStatuses[host.id] = HostPushRegistrationStatus(
+        hostID: host.id, state: .registered, preferencesSynced: prefsOK)
+      note("push.register landed on non-active host \(host.alias) (\(host.id)) via persistent pool link")
+    } catch {
+      let info = OpsErrorInfo.from(error)
+      if info.isCapabilityGap() {
+        hostPushStatuses[host.id] = HostPushRegistrationStatus(
+          hostID: host.id, state: .unsupported, preferencesSynced: prefsOK, detail: info.message)
+        return
+      }
+      if PushRegistration.isRetryable(code: info.code) {
+        hostPushAttempts[host.id] = (hostPushAttempts[host.id] ?? 0) + 1
+        hostPushStatuses[host.id] = HostPushRegistrationStatus(
+          hostID: host.id, state: .failed, preferencesSynced: prefsOK, detail: info.message)
+      } else {
+        hostNonRetryableSignatures[host.id] = signature
+        hostPushStatuses[host.id] = HostPushRegistrationStatus(
+          hostID: host.id, state: .failed, preferencesSynced: prefsOK, detail: info.message)
+      }
+      note("push.register on pool host \(host.alias) failed (\(info.code ?? "-")): \(info.message)")
+    }
+  }
+
+  private func poolPushRequest(token: String) async -> PushRegistration.Request? {
+    guard let bundle = Bundle.main.bundleIdentifier, !bundle.isEmpty else { return nil }
+    var relayToken: String? = nil
+    if let account = account?(), account.isSignedIn, let mainStore = store?(), mainStore.credential == .present,
+       let fingerprint = mainStore.deviceFingerprint(),
+       let registration = PushRelay.Registration(
+         deviceToken: token, environment: PushRegistration.buildEnvironment, bundle: bundle,
+         fingerprint: fingerprint, liveActivities: liveActivityTokens) {
+      _ = await account.registerPushRelay(registration)
+      relayToken = account.pushRelay?.relayToken
+    }
+    return PushRegistration.Request(
+      deviceToken: token, environment: PushRegistration.buildEnvironment, bundle: bundle,
+      locale: Locale.current.identifier(.bcp47), liveActivityTokens: liveActivityTokens,
+      relayToken: relayToken)
+  }
+
+  private func updateActivePushStatus(_ sink: PushRegistration.Sink) {
+    guard let id = activeHostIDProvider?() else { return }
+    let prefs = hostPushStatuses[id]?.preferencesSynced ?? false
+    switch sink {
+    case .registered:
+      hostPushStatuses[id] = HostPushRegistrationStatus(hostID: id, state: .registered, preferencesSynced: prefs)
+    case .notSent(let reason):
+      let state: HostPushRegistrationStatus.State = reason == .noLiveLink || reason == .hostSilent ? .offline : .pending
+      hostPushStatuses[id] = HostPushRegistrationStatus(hostID: id, state: state, preferencesSynced: prefs, detail: reason.rawValue)
+    case .failed(let code, _):
+      hostPushStatuses[id] = HostPushRegistrationStatus(hostID: id, state: .failed, preferencesSynced: prefs, detail: code)
+    }
+  }
+
+  var registeredHostPushCount: Int { hostPushStatuses.values.filter { $0.state == .registered }.count }
+  var trackedHostPushCount: Int {
+    let ids = Set((multiHosts?() ?? []).map(\.id))
+    return ids.isEmpty ? (activeHostIDProvider?() != nil ? 1 : 0) : ids.count
+  }
+
+  func perform(_ decision: NotificationDecision, sessionID: String?) async -> (ok: Bool, sentence: String) {
+    await perform(decision, sessionID: sessionID, approvalID: nil, hostID: nil, hostTag: nil)
+  }
+  func perform(
+    _ decision: NotificationDecision, sessionID: String?,
+    approvalID: String? = nil, hostID: String? = nil, hostTag: String? = nil
+  ) async -> (ok: Bool, sentence: String) {
+    switch decision {
+    case .answer(let key, let questionID, let option):
+      return await performAnswer(
+        key: key, questionID: questionID, option: option,
+        sessionID: sessionID, hostID: hostID, hostTag: hostTag)
+    case .approval(let value):
+      guard let sessionID, !sessionID.isEmpty else { return (false, "通知没有说明是哪个会话，什么都没批。") }
+      guard let approvalID, !approvalID.isEmpty else {
+        note("approval button ignored: push had no approvalId/aid (never falling back to latest)")
+        return (false, "通知未携带确切的审批 ID（approvalId），未执行审批。")
+      }
+      guard NotificationDecision.isKnownApprovalDecision(value) else {
+        return (false, "这个按钮带的决策不是协议里的两个值之一，什么都没批。")
+      }
+      return await performApproval(
+        sessionID: sessionID, approvalID: approvalID, decision: value, hostID: hostID, hostTag: hostTag)
+    }
+  }
+
+  private func performApproval(
+    sessionID: String, approvalID: String, decision: String, hostID: String?, hostTag: String?
+  ) async -> (ok: Bool, sentence: String) {
+    let explicitTarget = hostID != nil || (hostTag != nil && hostIDForTagLookup?(hostTag!) != nil)
+    var candidates = orderedCandidateHosts(hostID: hostID, hostTag: hostTag)
+    if candidates.isEmpty, hostID == nil, hostTag == nil, let fallback = fallbackActiveHost() { candidates = [fallback] }
+    for candidate in candidates {
+      let isActive = candidate.id == activeHostIDProvider?()
+      if isActive {
+        guard let current = store?(), current.link.isLive else {
+          if explicitTarget || hostID != nil { return (false, "\(candidate.alias) 当前未连接，审批未发送。") }
+          continue
+        }
+        let ok = await current.resolveNotificationApproval(
+          sessionID: sessionID, approvalID: approvalID, decision: decision)
+        if ok {
+          note("button: approval.resolve id=\(approvalID) decision=\(decision) on active \(candidate.alias)")
+          let word = ShortcutApproval.from(wire: decision)?.sentence ?? decision
+          return (true, "已发送「\(word)」（审批 \(String(approvalID.suffix(8)))）。")
+        }
+        if explicitTarget || hostID != nil {
+          return (false, "该审批已不在 \(candidate.alias) 的等待列表中，未回退到其他审批。")
+        }
+        continue
+      }
+      guard let transport = await livePoolTransportProvider?(candidate.id, 5) ?? nil else {
+        if explicitTarget || hostID != nil { return (false, "\(candidate.alias) 当前未连接，审批未发送。") }
+        continue
+      }
+      let outcome = await NotificationApprovalSettler.settle(
+        transport: transport, sessionID: sessionID, approvalID: approvalID, decision: decision, linkIsLive: true)
+      switch outcome {
+      case .resolved:
+        await refreshHostAggregate?(candidate.id)
+        note("button: approval.resolve id=\(approvalID) decision=\(decision) on pool host \(candidate.alias)")
+        let word = ShortcutApproval.from(wire: decision)?.sentence ?? decision
+        return (true, "已在 \(candidate.alias) 上发送「\(word)」。")
+      case .notOpen:
+        if explicitTarget || hostID != nil {
+          return (false, "该审批已不在 \(candidate.alias) 的等待列表中，未回退到其他审批。")
+        }
+      case .notSent(let message):
+        return (false, "审批未发送（\(message)），未自动重发。")
+      case .uncertain(let message):
+        return (false, "审批结果待确认（\(message)）；请刷新宿主核对，未自动重发。")
+      }
+    }
+    return (false, "该审批已不在任何已配对宿主的等待列表中，未回退到其他审批。")
+  }
+
+  private func performAnswer(
+    key: String, questionID: String, option: String, sessionID: String?, hostID: String?, hostTag: String?
+  ) async -> (ok: Bool, sentence: String) {
+    let derivedSession = key.split(separator: "/").first.map(String.init) ?? ""
+    let resolvedSession = (sessionID?.isEmpty == false ? sessionID! : derivedSession)
+    let candidates = orderedCandidateHosts(hostID: hostID, hostTag: hostTag)
+    for candidate in candidates {
+      if candidate.id == activeHostIDProvider?() {
+        guard let current = store?(), current.link.isLive else {
+          if hostID != nil { return (false, "\(candidate.alias) 当前未连接，未回答。") }
+          continue
+        }
+        _ = await current.refreshPendingQuestions(reason: "notification button")
+        guard let request = current.questions.first(where: { $0.key == key && $0.sessionID == resolvedSession }),
+              let question = request.questions.first(where: { $0.id == questionID }),
+              !question.multiSelect,
+              question.options.contains(where: { $0.label == option }) else {
+          if hostID != nil || hostTag != nil { return (false, "该提问已不在等待列表中，未回退到其他提问。") }
+          continue
+        }
+        let before = current.errorMessage
+        await current.answerQuestion(request, answers: [QuestionAnswer(id: question.id, selected: [option])])
+        if current.errorMessage != before, let failure = current.errorMessage { return (false, failure) }
+        note("button: question.answer \(key) id=\(question.id)")
+        return (true, "已回答 \(option)。")
+      }
+      guard let transport = await livePoolTransportProvider?(candidate.id, 5) ?? nil else {
+        if hostID != nil || hostTag != nil { return (false, "\(candidate.alias) 当前未连接，未回答。") }
+        continue
+      }
+      let outcome = await NotificationQuestionSettler.settle(
+        transport: transport, sessionID: resolvedSession.isEmpty ? nil : resolvedSession,
+        key: key, questionID: questionID, option: option, linkIsLive: true)
+      switch outcome {
+      case .resolved:
+        await refreshHostAggregate?(candidate.id)
+        note("button: question.answer \(key) via pool \(candidate.alias)")
+        return (true, "已在 \(candidate.alias) 上回答 \(option)。")
+      case .notOpen:
+        if hostID != nil || hostTag != nil { return (false, "该提问已不在等待列表中。") }
+      case .notSent(let message), .uncertain(let message):
+        return (false, "未回答（\(message)），未自动重发。")
+      }
+    }
+    return (false, "这个提问已不在任何已配对宿主的等待列表里，什么都没答。")
+  }
+
+  private func orderedCandidateHosts(hostID: String?, hostTag: String?) -> [PairedHost] {
+    let all = multiHosts?() ?? []
+    if let hostID { return all.filter { $0.id == hostID } }
+    if let hostTag, let mapped = hostIDForTagLookup?(hostTag) { return all.filter { $0.id == mapped } }
+    let active = fallbackActiveHost()
+    var result = all.filter { $0.id == active?.id }
+    if let active, result.isEmpty { result = [active] }
+    result.append(contentsOf: all.filter { $0.id != active?.id })
+    return result
+  }
+
+  private func fallbackActiveHost() -> PairedHost? {
+    let all = multiHosts?() ?? []
+    if let id = activeHostIDProvider?() { return all.first { $0.id == id } }
+    return all.first
+  }
+
   func reportOutcome(_ sentence: String) {
     note("button outcome: \(sentence)")
     guard authorization != .denied else {
@@ -341,11 +714,13 @@ final class PushRegistrar: NSObject, UIApplicationDelegate {
       UNNotificationRequest(
         identifier: "whale-outcome-" + UUID().uuidString, content: content, trigger: nil))
   }
-  private static func sentence(for error: any Error, action: String) -> String {
-    if let failure = error as? ShortcutFailure { return failure.sentence }
-    return "\(action): \(error.localizedDescription)"
-  }
-  private func readAfterArrival(sessionID: String?, what: String) async {
+  private func readAfterArrival(sessionID: String?, what: String, hostTag: String? = nil) async {
+    if let hostTag, let mapped = hostIDForTagLookup?(hostTag),
+       let activeID = activeHostIDProvider?(), mapped != activeID {
+      note("\(what) belongs to non-active host \(mapped); refreshing that host's pool summary")
+      await refreshHostAggregate?(mapped)
+      return
+    }
     guard let refresh, let store = store?() else { return }
     guard let reading = PushRefresh.reading(
       linkIsLive: store.link.isLive,
@@ -358,13 +733,15 @@ final class PushRegistrar: NSObject, UIApplicationDelegate {
       + (reading.page ? ", and the open page)" : ")"))
     await refresh(reading)
   }
-  func deliveryDecided(_ verdict: NotificationPolicy.Verdict, sessionID: String?, event: String?) async {
+  func deliveryDecided(
+    _ verdict: NotificationPolicy.Verdict, sessionID: String?, event: String?, hostTag: String? = nil
+  ) async {
     let what = "s=\(sessionID ?? "-"), st=\(event ?? "-")"
     switch verdict {
     case .present: note("notification presented (\(what)); no state read out of it")
     case .suppressed(let reason): note("notification held back before it landed (\(what)): \(reason.rawValue)")
     }
-    await readAfterArrival(sessionID: sessionID, what: what)
+    await readAfterArrival(sessionID: sessionID, what: what, hostTag: hostTag)
   }
   func openedTeam(_ target: TeamPushTarget) {
     note("team notification opened: \(target.event.rawValue) on \(target.issueID)")
@@ -409,6 +786,7 @@ final class PushNotificationRelay: NSObject, UNUserNotificationCenterDelegate {
     let info = notification.request.content.userInfo
     let session = info["s"] as? String
     let event = info["st"] as? String
+    let hostTag = info["hostTag"] as? String
     let verdict = NotificationPolicy.verdict(
       NotificationPreferencesStore.shared.read(),
       sessionID: session,
@@ -417,7 +795,7 @@ final class PushNotificationRelay: NSObject, UNUserNotificationCenterDelegate {
     let registrar = owner
     if let registrar {
       Task { @MainActor in
-        await registrar.deliveryDecided(verdict, sessionID: session, event: event)
+        await registrar.deliveryDecided(verdict, sessionID: session, event: event, hostTag: hostTag)
       }
     }
     completionHandler(verdict.isPresented ? [.banner, .list] : [])
@@ -427,37 +805,39 @@ final class PushNotificationRelay: NSObject, UNUserNotificationCenterDelegate {
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
-    if let decision = NotificationDecision.parse(response.actionIdentifier) {
-      let session = response.notification.request.content.userInfo["s"] as? String
-      let registrar = owner
-      let finish = NotificationResponseHandler(completionHandler)
-      Task { @MainActor in
-        guard let registrar else {
-          finish.call()
-          return
-        }
-        let outcome = await registrar.perform(decision, sessionID: session)
-        if !outcome.ok { registrar.reportOutcome(outcome.sentence) }
-        finish.call()
-      }
-      return
-    }
-    let info = response.notification.request.content.userInfo
-    let url = (info["url"] as? String).flatMap { URL(string: $0) }
-    let target = TeamPushTarget(userInfo: info)
+    let content = response.notification.request.content
+    let info = content.userInfo
     let registrar = owner
+    let finish = NotificationResponseHandler(completionHandler)
     Task { @MainActor in
+      defer { finish.call() }
       guard let registrar else { return }
-      if let target {
+      let isCustomButton = ApprovalNotificationAction.parse(response.actionIdentifier) != nil
+        || NotificationDecision.parse(response.actionIdentifier) != nil
+      if !isCustomButton, let target = TeamPushTarget(userInfo: info) {
         registrar.openedTeam(target)
         return
       }
-      guard let url else {
-        registrar.note("a notification carried no usable url; nothing opened")
-        return
+      let resolved = NotificationActionResolver.resolve(
+        actionIdentifier: response.actionIdentifier,
+        categoryIdentifier: content.categoryIdentifier,
+        userInfo: info)
+      switch resolved {
+      case .ignore(let reason):
+        registrar.note("notification response ignored: \(reason)")
+      case .approval(let session, let aid, let decision, let hostID, let hostTag):
+        let outcome = await registrar.perform(
+          .approval(decision: decision), sessionID: session,
+          approvalID: aid, hostID: hostID, hostTag: hostTag)
+        if !outcome.ok { registrar.reportOutcome(outcome.sentence) }
+      case .answer(let key, let questionID, let option, let hostID, let hostTag):
+        let outcome = await registrar.perform(
+          .answer(key: key, questionID: questionID, option: option), sessionID: nil,
+          approvalID: nil, hostID: hostID, hostTag: hostTag)
+        if !outcome.ok { registrar.reportOutcome(outcome.sentence) }
+      case .openSession(let url, _, _):
+        registrar.opened(url: url)
       }
-      registrar.opened(url: url)
     }
-    completionHandler()
   }
 }
