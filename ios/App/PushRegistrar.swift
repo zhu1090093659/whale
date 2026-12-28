@@ -776,6 +776,12 @@ struct NotificationResponseHandler: @unchecked Sendable {
   init(_ body: @escaping () -> Void) { self.body = body }
   func call() { body() }
 }
+/// The immutable parts of a notification response, carried into the main-actor task.
+struct NotificationPayload: @unchecked Sendable {
+  let actionIdentifier: String
+  let categoryIdentifier: String
+  let userInfo: [AnyHashable: Any]
+}
 final class PushNotificationRelay: NSObject, UNUserNotificationCenterDelegate {
   weak var owner: PushRegistrar?
   func userNotificationCenter(
@@ -806,22 +812,25 @@ final class PushNotificationRelay: NSObject, UNUserNotificationCenterDelegate {
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
     let content = response.notification.request.content
-    let info = content.userInfo
+    let payload = NotificationPayload(
+      actionIdentifier: response.actionIdentifier,
+      categoryIdentifier: content.categoryIdentifier,
+      userInfo: content.userInfo)
     let registrar = owner
     let finish = NotificationResponseHandler(completionHandler)
     Task { @MainActor in
       defer { finish.call() }
       guard let registrar else { return }
-      let isCustomButton = ApprovalNotificationAction.parse(response.actionIdentifier) != nil
-        || NotificationDecision.parse(response.actionIdentifier) != nil
-      if !isCustomButton, let target = TeamPushTarget(userInfo: info) {
+      let isCustomButton = ApprovalNotificationAction.parse(payload.actionIdentifier) != nil
+        || NotificationDecision.parse(payload.actionIdentifier) != nil
+      if !isCustomButton, let target = TeamPushTarget(userInfo: payload.userInfo) {
         registrar.openedTeam(target)
         return
       }
       let resolved = NotificationActionResolver.resolve(
-        actionIdentifier: response.actionIdentifier,
-        categoryIdentifier: content.categoryIdentifier,
-        userInfo: info)
+        actionIdentifier: payload.actionIdentifier,
+        categoryIdentifier: payload.categoryIdentifier,
+        userInfo: payload.userInfo)
       switch resolved {
       case .ignore(let reason):
         registrar.note("notification response ignored: \(reason)")
