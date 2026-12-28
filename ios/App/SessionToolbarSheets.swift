@@ -267,6 +267,7 @@ struct JobOpsDetailView: View {
   }
 
   @ViewBuilder private func content(_ store: JobOpsStore) -> some View {
+  Group {
     VStack(alignment: .leading, spacing: DS.Space.xs) {
       DSMetaLine {
         Text(NSLocalizedString((store.job ?? job).status.word, comment: "")).foregroundStyle(DSColor.onSurface)
@@ -345,6 +346,7 @@ struct JobOpsDetailView: View {
         Text("Stop is sent once to the host after confirmation. It never runs from this phone and is never retried blindly.")
           .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).dsMultiline()
       }
+    }
     }
     .alert("Stop this job?", isPresented: $confirmingKill) {
       Button("Stop job", role: .destructive) {
@@ -481,7 +483,7 @@ struct ScheduleListView: View {
               .font(DS.Typography.l2).foregroundStyle(DSColor.secondaryLabel)
           } else {
             ForEach(store.tasks) { task in
-              scheduleRow(store, task)
+              scheduleRow(store, task: task)
             }
           }
           if store.hasMore {
@@ -767,6 +769,8 @@ struct ScheduleEditorView: View {
     case .weekly(let time, let zone, let days): clockTime = time; timeZone = zone; weekdays = Set(days)
     case .cron(let expression, let zone): cronExpression = expression; timeZone = zone
     case .rrule(let rule): rruleText = rule
+    case .atLocal(let date, let time, let zone):
+      atText = Self.rfc3339(date: date, time: time, timeZone: zone) ?? ""
     case nil: break
     }
     if task.targetKind == "session", let targetSessionID = task.targetSessionID {
@@ -776,6 +780,19 @@ struct ScheduleEditorView: View {
     } else {
       targetKind = "new_once"
     }
+  }
+
+  private static func rfc3339(date: String, time: String, timeZone: String) -> String? {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(identifier: timeZone) ?? TimeZone(secondsFromGMT: 0)
+    for format in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"] {
+      formatter.dateFormat = format
+      if let parsed = formatter.date(from: "\(date) \(time)") {
+        return ISO8601DateFormatter().string(from: parsed)
+      }
+    }
+    return nil
   }
 
   private func buildTiming() -> ScheduleTimingInput? {
