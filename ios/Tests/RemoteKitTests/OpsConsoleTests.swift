@@ -335,21 +335,25 @@ struct FileBrowserOpsTests {
     var buf = WorkspaceTextBuffer()
     let p1 = WorkspaceTextPage.parse(.object(["absolutePath": .string("/w/a"), "version": .string("v1"), "offset": .int(1), "text": .string("one\ntwo"), "lines": .int(2), "eof": .bool(false)]))!
     let p2 = WorkspaceTextPage.parse(.object(["absolutePath": .string("/w/a"), "version": .string("v1"), "offset": .int(3), "text": .string("three"), "lines": .int(1), "eof": .bool(true)]))!
-    #expect(buf.apply(p1))
+    let appliedFirst = buf.apply(p1)
+    #expect(appliedFirst)
     #expect(buf.nextOffset == 3)
-    #expect(buf.apply(p2))
+    let appliedSecond = buf.apply(p2)
+    #expect(appliedSecond)
     #expect(buf.text == "one\ntwo\nthree")
     #expect(buf.eof)
 
     var changed = WorkspaceTextBuffer()
     _ = changed.apply(p1)
     let stale = WorkspaceTextPage.parse(.object(["absolutePath": .string("/w/a"), "version": .string("v2"), "offset": .int(3), "text": .string("new"), "lines": .int(1), "eof": .bool(true)]))!
-    #expect(!changed.apply(stale))
+    let staleApplied = changed.apply(stale)
+    #expect(!staleApplied)
     #expect(changed.versionChanged)
 
     var gap = WorkspaceTextBuffer()
     let jump = WorkspaceTextPage.parse(.object(["absolutePath": .string("/w/a"), "version": .string("v1"), "offset": .int(9), "text": .string("far"), "lines": .int(1), "eof": .bool(true)]))!
-    #expect(!gap.apply(jump))
+    let jumpApplied = gap.apply(jump)
+    #expect(!jumpApplied)
     #expect(gap.stalled)
     #expect(gap.text.isEmpty)
   }
