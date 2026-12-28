@@ -190,6 +190,7 @@ public struct TerminalScreenBuffer: Sendable, Equatable {
     let r = max(1, min(500, rows))
     self.cols = c; self.rows = r; self.maxScrollback = max(0, maxScrollback)
     self.grid = Array(repeating: Array(repeating: Character(" "), count: c), count: r)
+    self.scrollback = []
     self.bottomMargin = r - 1
   }
 
