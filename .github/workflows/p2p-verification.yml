@@ -127,8 +127,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Swift package tests on macOS host
         run: xcrun swift test --no-parallel
+      - name: Resolve Xcode Swift packages into isolated cache
+        run: |
+          for attempt in 1 2 3; do
+            if xcodebuild -project Whale.xcodeproj -scheme Whale \
+              -resolvePackageDependencies \
+              -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+              -disablePackageRepositoryCache \
+              -onlyUsePackageVersionsFromResolvedFile; then
+              exit 0
+            fi
+            rm -rf "$RUNNER_TEMP/SourcePackages"
+            echo "Swift package resolution attempt $attempt failed; retrying..." >&2
+            sleep $((attempt * 5))
+          done
+          echo "::error::Swift package resolution failed after 3 attempts"
+          exit 1
       - name: Build Whale.xcodeproj for generic iOS device without signing
-        run: xcodebuild -project Whale.xcodeproj -scheme Whale -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO build
+        run: |
+          xcodebuild -project Whale.xcodeproj -scheme Whale -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -disableAutomaticPackageResolution \
+            -onlyUsePackageVersionsFromResolvedFile \
+            build
 
   ios-fallback:
     needs: [changes, ios]
@@ -151,8 +172,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Swift package tests on macOS host
         run: xcrun swift test --no-parallel
+      - name: Resolve Xcode Swift packages into isolated cache
+        run: |
+          for attempt in 1 2 3; do
+            if xcodebuild -project Whale.xcodeproj -scheme Whale \
+              -resolvePackageDependencies \
+              -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+              -disablePackageRepositoryCache \
+              -onlyUsePackageVersionsFromResolvedFile; then
+              exit 0
+            fi
+            rm -rf "$RUNNER_TEMP/SourcePackages"
+            echo "Swift package resolution attempt $attempt failed; retrying..." >&2
+            sleep $((attempt * 5))
+          done
+          echo "::error::Swift package resolution failed after 3 attempts"
+          exit 1
       - name: Build Whale.xcodeproj for generic iOS device without signing
-        run: xcodebuild -project Whale.xcodeproj -scheme Whale -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO build
+        run: |
+          xcodebuild -project Whale.xcodeproj -scheme Whale -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -disableAutomaticPackageResolution \
+            -onlyUsePackageVersionsFromResolvedFile \
+            build
 
   network-integration:
     needs: changes
@@ -228,6 +270,8 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Pre-fetch Robolectric SDK jar for offline unit tests
+        run: bash tools/fetch-robolectric-deps.sh
       - name: Android unit tests and lint
         run: ./gradlew clean testDebugUnitTest lintDebug --console=plain --stacktrace
       - name: Show Android JUnit failures
