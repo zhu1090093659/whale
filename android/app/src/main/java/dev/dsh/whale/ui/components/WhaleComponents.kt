@@ -182,6 +182,7 @@ internal fun ListRow(
     chevron: Boolean = false,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    subtitleMaxLines: Int = 3,
 ) {
     val colors = WhaleTheme.colors
     val ink = when { !enabled -> colors.textFaint; danger -> colors.danger; else -> colors.text }
@@ -197,7 +198,7 @@ internal fun ListRow(
             if (!subtitle.isNullOrBlank()) Text(
                 subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textFaint,
                 fontFamily = if (monoSubtitle) FontFamily.Monospace else null,
-                maxLines = 3, overflow = TextOverflow.Ellipsis,
+                maxLines = subtitleMaxLines, overflow = TextOverflow.Ellipsis,
             )
         }
         if (!value.isNullOrBlank()) Text(
@@ -285,7 +286,7 @@ internal fun NoticeBanner(
 @Composable
 internal fun EmptyState(title: String, detail: String, modifier: Modifier = Modifier, icon: ImageVector = WhaleIcons.Empty) {
     Column(
-        modifier.padding(horizontal = 32.dp, vertical = 28.dp),
+        modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
