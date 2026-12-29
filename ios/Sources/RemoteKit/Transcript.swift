@@ -499,7 +499,8 @@ public struct RemoteSession: Identifiable, Sendable, Equatable {
     guard let parentSessionId, !parentSessionId.isEmpty else { return nil }
     return parentSessionId
   }
-  public var isSubagent: Bool { origin == Self.subagentOrigin || parentID != nil }
+  // Forks also have a parent ID. Only the origin marks a background run.
+  public var isSubagent: Bool { origin == Self.subagentOrigin }
   public var updatedDate: Date? { updatedAt > 0 ? Date(timeIntervalSince1970: updatedAt / 1000) : nil }
   public func provenanceLine(names: [String: String]) -> String? {
     guard isSubagent else { return nil }

@@ -37,7 +37,6 @@ object ProtocolV1 {
         const val SESSION_ADMIN = "session.admin.v1"
         const val SQUADS = "squads.v1"
         const val PUSH = "push.v1"
-        const val PUSH_FCM = "push.fcm.v1"
         const val TRANSPORT_P2P = "transport.p2p.v1"
         const val SECURE_SESSION = "secure.session.v1"
         const val TRANSPORT_RENDEZVOUS = "transport.rendezvous.v1"
@@ -46,6 +45,7 @@ object ProtocolV1 {
         const val UI = "ui.v1"
         const val UI_LIST = "ui.list.v1"
         const val APPROVALS_QUERY = "approvals.query.v1"
+        const val PUSH_FCM = "push.fcm.v1"
         const val PUSH_PREFS = "push.prefs.v1"
         const val HOST_OPS = "host.ops.v1"
         const val JOBS_OUTPUT = "jobs.output.v1"
@@ -69,7 +69,7 @@ object ProtocolV1 {
         Capability.FORK, Capability.COMMANDS, Capability.QUESTION_LIST,
         Capability.WORKSPACE, Capability.SESSION_ADMIN, Capability.SQUADS,
         Capability.PUSH, Capability.USAGE, Capability.USAGE_STATS,
-        Capability.UI, Capability.UI_LIST, Capability.PUSH_FCM, Capability.TRANSPORT_P2P,
+        Capability.UI, Capability.UI_LIST, Capability.PUSH_PREFS, Capability.TRANSPORT_P2P,
         Capability.APPROVALS_QUERY, Capability.QUEUE, Capability.QUEUE_EDIT,
         Capability.SEARCH, Capability.SESSION_FILE_REFERENCES, Capability.PROMPT_FILE,
         Capability.HOST_OPS, Capability.JOBS_OUTPUT, Capability.JOBS_KILL,

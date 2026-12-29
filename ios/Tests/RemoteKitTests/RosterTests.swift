@@ -5,6 +5,20 @@ private func listPayload(_ rows: [[String: JSONValue]]) -> JSONValue { .object([
 private func sectionRows(_ sessions: [RemoteSession], query: RosterQuery) -> [RosterRow] { Roster.sections(sessions, query: query).first?.rows ?? [] }
 @Suite("Roster, session.list, session.titles & inherited running") struct RosterTests {
   private let alpha = "/Users/zcl/code/alpha", beta = "/Users/zcl/code/beta"
+  @Test func onlySubagentEdgesCascadeAndRunningCountsDoNotDoubleCount() {
+    let all = [
+      makeSession("root"), makeSession("child", parent: "root", origin: "subagent"),
+      makeSession("nested", running: true, parent: "child", origin: "subagent"),
+      makeSession("fork", parent: "root"), makeSession("fork-child", parent: "fork", origin: "subagent"),
+      makeSession("old", parent: "root", origin: "subagent", archived: true),
+    ]
+    #expect(Roster.subagentDescendants(all, of: "root") == ["child", "nested"])
+    let cycle = [makeSession("a", parent: "b", origin: "subagent"), makeSession("b", parent: "a", origin: "subagent")]
+    #expect(Roster.subagentDescendants(cycle, of: "a") == ["b"])
+    let summary = HostAggregateSummary.build(hostID: "h", isLive: true, linkWord: "live", sessions: all, approvals: [], questions: [])
+    #expect(summary.sessions.filter(\.running).map(\.sessionID) == ["root"])
+  }
+
   @Test func sessionListAndTitlesCodecs() {
     let full = RemoteSession.list(from: listPayload([["id": .string("a"), "title": .string(""), "updatedAt": .int(1_700_000_000_000), "agentRunning": .bool(true), "cwd": .string(alpha), "parentSessionId": .string("parent-1"), "origin": .string("subagent"), "blank": .bool(true), "archived": .bool(true)]]))
     #expect((full.count, full[0].workspacePath, full[0].parentID, full[0].origin, full[0].blank, full[0].archived) == (1, alpha, "parent-1", "subagent", true, true))
@@ -13,7 +27,7 @@ private func sectionRows(_ sessions: [RemoteSession], query: RosterQuery) -> [Ro
     #expect((legacy.cwd, legacy.parentSessionId, legacy.origin, legacy.blank, legacy.archived, legacy.isSubagent) == (nil, nil, nil, nil, nil, false))
     let falses = RemoteSession.list(from: listPayload([["id": .string("a"), "updatedAt": .int(1), "blank": .bool(false), "archived": .bool(false)]]))[0]
     #expect((falses.blank, falses.archived) == (false, false))
-    #expect((makeSession("a", origin: "subagent").isSubagent, makeSession("a", parent: "p").isSubagent, makeSession("a", origin: "worker").isSubagent, makeSession("a").isSubagent) == (true, true, false, false))
+    #expect((makeSession("a", origin: "subagent").isSubagent, makeSession("a", parent: "p").isSubagent, makeSession("a", origin: "worker").isSubagent, makeSession("a").isSubagent) == (true, false, false, false))
     let emp = makeSession("a", cwd: "", parent: "")
     #expect((emp.workspacePath, emp.parentID, emp.isSubagent, makeSession("a", cwd: "   ").workspacePath) == (nil, nil, false, nil))
     for bad in [listPayload([["title": .string("x")]]), listPayload([["id": .string("")]]), .object([:]), .null, .object(["sessions": .string("nope")])] { #expect(RemoteSession.list(from: bad).isEmpty) }
@@ -52,7 +66,7 @@ private func sectionRows(_ sessions: [RemoteSession], query: RosterQuery) -> [Ro
     let abc = [makeSession("a", updated: 30), makeSession("b", updated: 20), makeSession("c", updated: 10)]
     #expect((sectionRows(abc, query: RosterQuery(ordering: .manual, manualOrder: ["c"])).map(\.id), sectionRows(Array(abc.prefix(2)), query: RosterQuery(ordering: .manual, manualOrder: ["b", "a", "b"])).map(\.id)) == (["c", "a", "b"], ["b", "a"]))
     #expect(sectionRows([makeSession("blank", updated: 30, blank: true), makeSession("counted", updated: 20, blank: false), makeSession("old-host", updated: 10)], query: RosterQuery(filters: .init(hideBlank: true))).map(\.id) == ["counted", "old-host"])
-    #expect(sectionRows([makeSession("origin", updated: 40, origin: "subagent"), makeSession("child", updated: 30, parent: "parent"), makeSession("worker", updated: 20, origin: "worker"), makeSession("plain", updated: 10)], query: RosterQuery(filters: .init(hideSubagent: true))).map(\.id) == ["worker", "plain"])
+    #expect(sectionRows([makeSession("origin", updated: 40, origin: "subagent"), makeSession("child", updated: 30, parent: "parent"), makeSession("worker", updated: 20, origin: "worker"), makeSession("plain", updated: 10)], query: RosterQuery(filters: .init(hideSubagent: true))).map(\.id) == ["child", "worker", "plain"])
     let archS = [makeSession("archived", updated: 30, archived: true), makeSession("live", updated: 20, archived: false), makeSession("old", updated: 10)]
     for hb in [false, true] { for hs in [false, true] { for g in RosterGrouping.allCases { let d = Roster.sections(archS, query: .init(filters: .init(hideBlank: hb, hideSubagent: hs), grouping: g)).flatMap(\.rows).map(\.id); #expect(!d.contains("archived") && d.contains("live")) } } }
     #expect(sectionRows([makeSession("br", updated: 40, running: true, blank: true), makeSession("r", updated: 30, running: true), makeSession("i", updated: 20)], query: .init(runningOnly: true, filters: .init(hideBlank: true))).map(\.id) == ["r"])

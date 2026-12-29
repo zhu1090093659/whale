@@ -1,20 +1,9 @@
 package dev.dsh.whale.account
 
-import kotlinx.coroutines.CancellationException
-import java.net.URI
-import java.util.Locale
-import kotlin.random.Random
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import dev.dsh.whale.core.BridgeClient
 import dev.dsh.whale.core.EventLog
+import dev.dsh.whale.core.RelaySuffixes
 import dev.dsh.whale.core.WireJson
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import dev.dsh.whale.core.arrayOrNull
 import dev.dsh.whale.core.long
 import dev.dsh.whale.core.obj
@@ -22,6 +11,18 @@ import dev.dsh.whale.core.string
 import dev.dsh.whale.security.CredentialStore
 import dev.dsh.whale.security.DeviceCredential
 import dev.dsh.whale.security.DeviceIdentity
+import java.net.URI
+import java.util.Locale
+import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 data class PairedHost(
     val id: String,
@@ -34,6 +35,13 @@ data class PairedHost(
     val lastSessionId: String? = null,
     val vaultHostId: String = "",
 ) {
+    /** A chosen alias wins; prefer a host-reported name to an automatically generated relay address. */
+    fun displayName(hostTag: String?): String {
+        val automatic = defaultAlias(origin)
+        return alias.takeIf { it.isNotBlank() && it != automatic }
+            ?: hostTag?.trim()?.takeIf { it.isNotEmpty() } ?: automatic
+    }
+
     fun toJson(): JsonObject = buildJsonObject {
         put("id", id)
         put("alias", alias)
@@ -75,23 +83,22 @@ data class PairedHost(
 }
 
 object HostQuota {
-    fun limit(tier: AccountTier): Int? = when (tier) {
-        AccountTier.FREE -> 1
-        AccountTier.PLUS, AccountTier.PRO -> null
-    }
+    const val OFFICIAL_LIMIT = 2
 
-    fun canAdd(hostCount: Int, tier: AccountTier): Boolean {
-        val cap = limit(tier) ?: return true
-        return hostCount < cap
+    fun usesOfficial(origin: String?, relay: String?): Boolean =
+        RelaySuffixes.isOfficialOrigin(origin) || RelaySuffixes.isOfficialOrigin(relay)
+
+    fun usesOfficial(host: PairedHost): Boolean = usesOfficial(host.origin, host.relayOrigin)
+
+    fun check(rows: List<PairedHost>, replacingId: String?, origin: String?, relay: String?) {
+        if (!usesOfficial(origin, relay)) return
+        val official = rows.filter(::usesOfficial)
+        if (official.size >= OFFICIAL_LIMIT && official.none { it.id == replacingId }) throw HostQuotaException()
     }
 }
 
-class HostQuotaException(val limit: Int) : Exception(AccountStrings.ERROR_HOST_QUOTA) {
-    val stringKey: String = AccountStrings.KEY_HOST_QUOTA
-    val userMessage: String
-        get() = if (limit == 1) AccountStrings.ERROR_HOST_QUOTA
-        else "This plan keeps " + limit + " hosts. Subscribe to add another Mac to this phone."
-}
+class HostQuotaException : Exception(AccountStrings.ERROR_HOST_QUOTA)
+
 
 sealed class HostLedgerException(val userMessage: String) : Exception(userMessage) {
     data object EmptyToken : HostLedgerException("This pairing came back without a token.")
@@ -127,7 +134,7 @@ class HostLedger(
 
     fun token(id: String): String? = secrets.loadString(tokenAccount(id))
 
-    /** Adds or updates a host and makes it active. Tier quota is checked by callers before pairing, per §5. */
+    /** Adds or updates a host and makes it active. Recheck before touching any credentials, including during restore. */
     @Synchronized
     fun add(host: PairedHost, token: String) {
         val bearer = token.trim()
@@ -135,6 +142,7 @@ class HostLedger(
         val id = host.id.trim()
         if (id.isEmpty()) throw HostLedgerException.EmptyId
         val rows = stored()
+        HostQuota.check(rows, id, host.origin, host.relayOrigin)
         val wanted = host.alias.trim().ifEmpty { PairedHost.defaultAlias(host.origin) }
         val record = host.copy(id = id, alias = uniqueAlias(wanted, rows, excluding = id))
         secrets.storeString(bearer, tokenAccount(id))
@@ -152,9 +160,17 @@ class HostLedger(
     }
 
     @Synchronized
-    fun checkCanAddNewHost(tier: AccountTier) {
-        val cap = HostQuota.limit(tier)
-        if (cap != null && stored().size >= cap) throw HostQuotaException(cap)
+    fun checkPairing(origin: String, relay: String?) {
+        val rows = stored()
+        val held = rows.firstOrNull { HostMatch.sameHost(it, origin, relay, null) }
+        HostQuota.check(rows, held?.id, origin, relay)
+    }
+
+    /** Keep old records, but never dial more than two official hosts. Insertion order survives selection. */
+    @Synchronized
+    fun officialRouteAllowed(id: String?): Boolean {
+        val reserved = stored().filter(HostQuota::usesOfficial).take(HostQuota.OFFICIAL_LIMIT)
+        return reserved.size < HostQuota.OFFICIAL_LIMIT || reserved.any { it.id == id }
     }
 
     @Synchronized
@@ -267,7 +283,7 @@ class HostLedger(
      * keep current active host unchanged unless local ledger was completely empty.
      */
     @Synchronized
-    fun adoptMissing(entries: List<PairingEntry>): Int {
+    fun adoptMissing(entries: List<PairingEntry>, onLimit: () -> Unit = {}): Int {
         val before = stored()
         val wasEmpty = before.isEmpty()
         val previousActiveId = activeId
@@ -288,7 +304,12 @@ class HostLedger(
             )
             val trimmedToken = entry.token.trim()
             if (trimmedToken.isEmpty()) continue
-            add(local, trimmedToken)
+            try {
+                add(local, trimmedToken)
+            } catch (_: HostQuotaException) {
+                onLimit()
+                continue // Later entries may be self-hosted. Never delete or replace the cloud copy.
+            }
             val addedId = hosts.firstOrNull { it.vaultHostId == entry.hostId }?.id
             if (firstAddedId == null) firstAddedId = addedId
             added += 1
@@ -416,14 +437,14 @@ data class RelayAnnouncement(val origin: String) {
     val secondary: String? get() = alternate(origin)
 
     companion object {
-        val SUFFIXES = listOf(".relay.chatwithai.icu", ".dsh-market.com")
+        val SUFFIXES = RelaySuffixes.suffixes
 
         fun hostIdIn(origin: String): String? {
             val trimmed = origin.trim()
             val uri = runCatching {
                 URI(if ("://" in trimmed) trimmed else "wss://" + trimmed)
             }.getOrNull() ?: return null
-            val host = uri.host?.lowercase() ?: return null
+            val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
             val suffix = SUFFIXES.firstOrNull { host.endsWith(it) } ?: return null
             val id = host.dropLast(suffix.length)
             return if (isHostId(id)) id else null
@@ -442,7 +463,7 @@ data class RelayAnnouncement(val origin: String) {
         fun alternate(origin: String): String? {
             val trimmed = origin.trim()
             val uri = runCatching { URI(if ("://" in trimmed) trimmed else "wss://" + trimmed) }.getOrNull() ?: return null
-            val host = uri.host?.lowercase() ?: return null
+            val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
             val index = SUFFIXES.indexOfFirst { host.endsWith(it) }
             if (index < 0) return null
             val id = hostIdIn(trimmed) ?: return null

@@ -9,6 +9,7 @@ struct HostSwitcherSheet: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var withoutToken: Set<String> = []
   @State private var editing = false
+  @State private var expandedInbox = false
   @State private var drafts: [String: String] = [:]
   @State private var pendingDeletion: PairedHost?
   @State private var presented: Presented?
@@ -61,7 +62,7 @@ struct HostSwitcherSheet: View {
         Task { await model.refreshAllHosts() }
       } label: { DSListRow(icon: .refresh, title: String(localized: "Refresh all devices")) }
       .buttonStyle(.plain).dsListRows().accessibilityIdentifier("host-switcher-refresh-all")
-      ForEach(overview.todos.prefix(20), id: \.id) { item in
+      ForEach(overview.todos.prefix(expandedInbox ? overview.todos.count : 20), id: \.id) { item in
         Button { open(item) } label: {
           HStack(spacing: DS.Space.m) {
             DSStatusDot(
@@ -74,14 +75,19 @@ struct HostSwitcherSheet: View {
         .buttonStyle(.plain).dsListRows()
         .accessibilityIdentifier("host-todo-\(item.id)")
       }
-      ForEach(overview.runningRows.prefix(8), id: \.id) { row in
-        let alias = model.hosts.first { $0.id == row.hostID }?.alias ?? row.hostID
+      ForEach(overview.runningRows.prefix(expandedInbox ? overview.runningRows.count : 8), id: \.id) { row in
+        let alias = model.hosts.first(where: { $0.id == row.hostID }).map { model.hostDisplayName($0) } ?? row.hostID
         Button {
           open(hostID: row.hostID, sessionID: row.sessionID)
         } label: {
-          DSListRow(icon: .flash, title: row.title.isEmpty ? row.sessionID : row.title, subtitle: "\(alias) · running")
+          DSListRow(icon: .flash, title: row.title.isEmpty ? row.sessionID : row.title, subtitle: String(localized: "\(alias) · running"))
         }
         .buttonStyle(.plain).dsListRows()
+      }
+      if overview.todos.count > 20 || overview.runningRows.count > 8 {
+        Button { expandedInbox.toggle() } label: {
+          if expandedInbox { Text("Show fewer items") } else { Text("Show all activity") }
+        }
       }
     } header: { Text("Across devices") }
   }
@@ -118,7 +124,7 @@ struct HostSwitcherSheet: View {
     } label: {
       HStack(spacing: DS.Space.m) {
         DSStatusDot(role: model.hostSummary(for: host.id).isLive ? DSStatusRole.ok : state.role, label: state.word, showsLabel: false, isConnecting: state == .dialling)
-        DSListRow(icon: nil, title: host.alias, subtitle: subtitle(host, state: state)) {
+        DSListRow(icon: nil, title: model.hostDisplayName(host), subtitle: subtitle(host, state: state)) {
           if isCurrent { DSGlyph(.check, size: DS.Metric.iconGlyph).foregroundStyle(DSColor.ok).accessibilityHidden(true) }
         }
       }
@@ -217,10 +223,15 @@ struct HostSwitcherSheet: View {
     let base = state.sentence.map { String(format: NSLocalizedString("%@ · %@", comment: ""), used, $0) } ?? used
     let summary = model.hostSummary(for: host.id)
     guard summary.isLive || summary.lastUpdatedAt != nil else { return base }
-    return base + " · " + summary.statusLine
+    var parts = [base]
+    if summary.isLive { parts.append(String(localized: "connected")) }
+    if summary.runningCount > 0 { parts.append(String(localized: "\(summary.runningCount) running")) }
+    if summary.waitingCount > 0 { parts.append(String(localized: "\(summary.waitingCount) waiting on you")) }
+    if summary.failureCount > 0 { parts.append(String(localized: "\(summary.failureCount) failed")) }
+    return parts.joined(separator: " · ")
   }
   private func spoken(_ host: PairedHost) -> String {
-    String(format: NSLocalizedString("%1$@, used %2$@", comment: ""), host.alias, DSRelativeTime.string(host.lastUsedAt))
+    String(format: NSLocalizedString("%1$@, used %2$@", comment: ""), model.hostDisplayName(host), DSRelativeTime.string(host.lastUsedAt))
   }
   private func value(_ state: DeviceState, of host: PairedHost) -> String {
     guard host.id == model.activeHost?.id else { return state.standing }

@@ -5,8 +5,12 @@ struct ThreadsSheet: View {
   let sessionID: String
   let onOpen: (String) -> Void
   var body: some View {
-    let threads = model.store.threads.threads
     let runningIDs = model.sessionRun.runningIDs
+    let threads = model.store.threads.threads.sorted { lhs, rhs in
+      let left = lhs.state == .running || runningIDs.contains(lhs.childID)
+      let right = rhs.state == .running || runningIDs.contains(rhs.childID)
+      return left && !right
+    }
     DSSheetScaffold(title: "Subagent runs") {
       ScrollView {
         VStack(alignment: .leading, spacing: DS.Space.m) {
@@ -412,7 +416,7 @@ struct ScheduleListView: View {
     .onDisappear { store?.stop() }
     .sheet(item: $editorTarget) { target in
       if let store {
-        ScheduleEditorView(store: store, task: target.task, defaultSessionID: sessionID, knownSessions: model.store.sessions.map { (id: $0.id, title: $0.title) })
+        ScheduleEditorView(store: store, task: target.task, defaultSessionID: sessionID, knownSessions: model.store.sessions.filter { !$0.isSubagent && $0.archived != true }.map { (id: $0.id, title: Roster.label(for: $0, names: model.store.titles)) })
       }
     }
     .sheet(item: $historyTask) { task in
@@ -717,20 +721,38 @@ struct ScheduleEditorView: View {
     }
   }
 
+  private var scheduleClock: some View {
+    let zone = TimeZone(identifier: timeZone) ?? .current
+    let clock = DateFormatter()
+    clock.locale = Locale(identifier: "en_US_POSIX")
+    clock.timeZone = zone
+    clock.dateFormat = "HH:mm:ss"
+    return Group {
+      DatePicker("Time of day", selection: Binding(
+        get: { clock.date(from: clockTime) ?? clock.date(from: clockTime + ":00") ?? Date() },
+        set: { clockTime = clock.string(from: $0) }), displayedComponents: .hourAndMinute)
+        .environment(\.timeZone, zone)
+      TextField("Time HH:mm:ss", text: $clockTime).textInputAutocapitalization(.never).autocorrectionDisabled()
+    }
+  }
+
   @ViewBuilder private var timingFields: some View {
     switch kind {
     case "after":
       TextField("Delay seconds", text: $afterSeconds).keyboardType(.numberPad)
     case "at":
+      DatePicker("Date and time", selection: Binding(
+        get: { ISO8601DateFormatter().date(from: atText) ?? Date() },
+        set: { atText = ISO8601DateFormatter().string(from: $0) }))
       TextField("RFC 3339 UTC time (e.g. 2026-12-29T09:00:00Z)", text: $atText)
         .textInputAutocapitalization(.never).autocorrectionDisabled()
     case "every":
       TextField("Interval seconds (min 60)", text: $everySeconds).keyboardType(.numberPad)
     case "daily":
-      TextField("Time HH:mm:ss", text: $clockTime).textInputAutocapitalization(.never).autocorrectionDisabled()
+      scheduleClock
       TextField("IANA time zone", text: $timeZone).textInputAutocapitalization(.never).autocorrectionDisabled()
     case "weekly":
-      TextField("Time HH:mm:ss", text: $clockTime).textInputAutocapitalization(.never).autocorrectionDisabled()
+      scheduleClock
       TextField("IANA time zone", text: $timeZone).textInputAutocapitalization(.never).autocorrectionDisabled()
       HStack(spacing: DS.Space.xs) {
         ForEach(1...7, id: \.self) { day in
@@ -1015,7 +1037,7 @@ struct FileBrowserView: View {
     .sheet(isPresented: Binding(
       get: { store.preview != nil },
       set: { presented in if !presented { store.closePreview() } })) {
-      FilePreviewSheet(store: store)
+      FilePreviewSheet(store: store).id(store.preview?.absolutePath)
     }
   }
 
@@ -1031,6 +1053,7 @@ struct FileBrowserView: View {
 }
 
 struct FilePreviewSheet: View {
+  @State private var source = false
   let store: FileBrowserStore
   var body: some View {
     DSSheetScaffold(title: store.preview?.name ?? String(localized: "File preview")) {
@@ -1050,11 +1073,24 @@ struct FilePreviewSheet: View {
               if preview.loading {
                 ProgressView()
               } else if preview.mode == .text {
-                Text(preview.textBuffer.text.isEmpty ? String(localized: "Empty file") : preview.textBuffer.text)
-                  .font(.system(.caption, design: .monospaced)).foregroundStyle(DSColor.onSurface)
-                  .textSelection(.enabled).dsMultiline()
-                  .padding(DS.Space.m).dsContentSurface(DS.Radius.card)
-                  .accessibilityIdentifier("file-preview-text")
+                if preview.isMarkdown {
+                  Picker("Markdown", selection: $source) {
+                    Text("Preview").tag(false)
+                    Text("Source").tag(true)
+                  }
+                  .pickerStyle(.segmented).accessibilityIdentifier("file-preview-mode")
+                }
+                if preview.isMarkdown && !source && !preview.textBuffer.text.isEmpty {
+                  DSMarkdown(preview.textBuffer.text)
+                    .padding(DS.Space.m).dsContentSurface(DS.Radius.card)
+                    .accessibilityIdentifier("file-preview-markdown")
+                } else {
+                  Text(preview.textBuffer.text.isEmpty ? String(localized: "Empty file") : preview.textBuffer.text)
+                    .font(.system(.caption, design: .monospaced)).foregroundStyle(DSColor.onSurface)
+                    .textSelection(.enabled).dsMultiline()
+                    .padding(DS.Space.m).dsContentSurface(DS.Radius.card)
+                    .accessibilityIdentifier("file-preview-text")
+                }
                 if store.preview?.textBuffer.stoppedByPhoneLimit == true {
                   Text("Preview paused on this phone to keep memory bounded.")
                     .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)

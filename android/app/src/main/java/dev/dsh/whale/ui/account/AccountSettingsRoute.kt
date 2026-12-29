@@ -42,7 +42,6 @@ import dev.dsh.whale.R
 import dev.dsh.whale.account.AccountProvider
 import dev.dsh.whale.account.AccountState
 import dev.dsh.whale.account.AccountStore
-import dev.dsh.whale.account.AccountTier
 import dev.dsh.whale.account.AppleOAuthRequest
 import dev.dsh.whale.account.AppleSignInFailure
 import dev.dsh.whale.account.AppleWebOAuth
@@ -54,15 +53,15 @@ import dev.dsh.whale.account.GitHubSignInFailure
 import dev.dsh.whale.account.HostLedger
 import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.account.PairingVault
-import dev.dsh.whale.account.RelayAnnouncement
 import dev.dsh.whale.account.ServiceAddressStore
 import dev.dsh.whale.account.SignInMethods
 import dev.dsh.whale.account.VaultBridge
-import dev.dsh.whale.account.billing.BillingStore
 import dev.dsh.whale.ui.components.IconAction
 import dev.dsh.whale.ui.components.InitialAvatar
 import dev.dsh.whale.ui.components.ListGroup
 import dev.dsh.whale.ui.components.ListRow
+import dev.dsh.whale.ui.components.NoticeBanner
+import dev.dsh.whale.ui.components.NoticeTone
 import dev.dsh.whale.ui.components.PrimaryButton
 import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.RowDivider
@@ -106,7 +105,6 @@ private data class AppleTokenAttempt(
 fun AccountSettingsRoute(
     accountStore: AccountStore,
     serviceAddresses: ServiceAddressStore,
-    billingStore: BillingStore?,
     vaultBridge: VaultBridge?,
     activityProvider: () -> Activity?,
     onOpenOAuth: (String) -> Unit,
@@ -129,14 +127,11 @@ fun AccountSettingsRoute(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val accountState by accountStore.state.collectAsState()
-    val accountEntitlement by accountStore.entitlement.collectAsState()
     val isBusy by accountStore.isBusy.collectAsState()
     val accountFailure by accountStore.failure.collectAsState()
     val identities by accountStore.identities.collectAsState()
     val providers by accountStore.providers.collectAsState()
     val providersError by accountStore.providersError.collectAsState()
-    val pushRelay by accountStore.pushRelay.collectAsState()
-    val lastRelayGrantError by accountStore.lastRelayGrantError.collectAsState()
 
     val methods = SignInMethods(
         providers ?: AuthProviders.APPLE_ONLY,
@@ -425,13 +420,6 @@ fun AccountSettingsRoute(
         }
     }
 
-    DisposableEffect(billingStore, scope) {
-        billingStore?.startTransactionObserver(scope)
-        onDispose {
-            billingStore?.stopTransactionObserver()
-        }
-    }
-
     val profileUser = (accountState as? AccountState.SignedIn)?.session?.user
     val avatarInitial = (profileUser?.displayName?.takeIf { it.isNotBlank() }
         ?: profileUser?.email?.takeIf { it.isNotBlank() } ?: "W").first().uppercase()
@@ -501,7 +489,6 @@ fun AccountSettingsRoute(
     val profileContent: @Composable () -> Unit = {
         AccountProfileCard(
             accountState = accountState,
-            entitlementTier = accountEntitlement?.tier,
             avatarInitial = avatarInitial,
             onShowServers = { onPageChange(SettingsPage.SERVERS) },
         )
@@ -569,49 +556,11 @@ fun AccountSettingsRoute(
         }
     }
 
-    val relayContent: @Composable () -> Unit = {
-        RelayGrantCard(
-            signedIn = signedIn,
-            tierTitle = accountEntitlement?.tier?.title ?: "Free",
-            followsRelay = signedIn && RelayAnnouncement.permits(true, accountEntitlement?.tier),
-            pushTicketExpiry = AccountUiLogic.formatEpochMillis(pushRelay?.expiresAtEpochMs),
-            pushTicketActive = (pushRelay?.expiresAtEpochMs ?: 0L) > System.currentTimeMillis(),
-            relayError = lastRelayGrantError,
-            onCheckGrant = { onDone ->
-                launchAccount(onError = { e ->
-                    localActionError = resolveAccountError(context, e)
-                    onDone(null)
-                }) {
-                    val grant = accountStore.relayGrant()
-                    val errorAfter = accountStore.lastRelayGrantError.value
-                    onDone(
-                        when {
-                            grant != null -> context.getString(R.string.account_ui_relay_grant_issued_notice)
-                            errorAfter != null -> null
-                            !accountStore.followsRelayAnnouncement -> context.getString(R.string.account_ui_no_relay_grant_entitlement)
-                            else -> context.getString(R.string.account_ui_no_relay_grant_issued)
-                        },
-                    )
-                }
-            },
-        )
-    }
-
     val serverContent: @Composable () -> Unit = {
         AccountServerSection(
             serviceAddresses = serviceAddresses,
             accountStore = accountStore,
             vaultBridge = vaultBridge,
-        )
-    }
-
-    val planContent: @Composable () -> Unit = {
-        AccountSubscriptionSection(
-            accountStore = accountStore,
-            serviceAccountOrigin = accountBaseUrl,
-            billingStore = billingStore,
-            activityProvider = activityProvider,
-            onOpenUrl = onOpenUrl,
         )
     }
 
@@ -634,8 +583,7 @@ fun AccountSettingsRoute(
             WhaleTopBar(
                 title = stringResource(
                     when {
-                        wide -> R.string.account_ui_account_and_subscription
-                        page == SettingsPage.PLAN -> R.string.settings_plan
+                        wide -> R.string.settings_group_account
                         page == SettingsPage.VAULT -> R.string.settings_vault
                         page == SettingsPage.SERVERS -> R.string.settings_servers
                         else -> R.string.settings_group_account
@@ -644,7 +592,7 @@ fun AccountSettingsRoute(
                 onBack = onBack,
                 backDescription = stringResource(R.string.settings_back),
                 actions = {
-                    if (signedIn && (wide || page == SettingsPage.ACCOUNT || page == SettingsPage.PLAN)) IconAction(
+                    if (signedIn && (wide || page == SettingsPage.ACCOUNT)) IconAction(
                         WhaleIcons.Refresh, stringResource(R.string.account_ui_refresh), enabled = !isBusy && !profileRefreshing,
                         onClick = {
                             profileRefreshing = true
@@ -652,7 +600,6 @@ fun AccountSettingsRoute(
                             launchAccount(onError = { e -> localActionError = resolveAccountError(context, e) }) {
                                 try {
                                     accountStore.refresh()
-                                    billingStore?.syncEntitlement()
                                 } finally {
                                     profileRefreshing = false
                                 }
@@ -667,7 +614,6 @@ fun AccountSettingsRoute(
                 if (signedIn) {
                     profileContent()
                     linkedContent()
-                    relayContent()
                     sessionActionsContent()
                 } else {
                     signInContent()
@@ -680,7 +626,6 @@ fun AccountSettingsRoute(
                         serverContent()
                     }
                     Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                        planContent()
                         vaultContent()
                     }
                 }
@@ -691,7 +636,6 @@ fun AccountSettingsRoute(
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
                         when (page) {
-                            SettingsPage.PLAN -> planContent()
                             SettingsPage.VAULT -> vaultContent()
                             SettingsPage.SERVERS -> serverContent()
                             else -> accountColumn()
@@ -801,9 +745,14 @@ fun AccountSettingsRoute(
 }
 
 @Composable
+internal fun InlineNotice(text: String, error: Boolean, progress: Boolean = false, onDismiss: (() -> Unit)? = null) {
+    NoticeBanner(text, tone = if (error) NoticeTone.Error else NoticeTone.Neutral, busy = progress,
+        dismissDescription = stringResource(R.string.session_dismiss_message), onDismiss = onDismiss)
+}
+
+@Composable
 private fun AccountProfileCard(
     accountState: AccountState,
-    entitlementTier: AccountTier?,
     avatarInitial: String,
     onShowServers: () -> Unit,
 ) {
@@ -822,11 +771,8 @@ private fun AccountProfileCard(
                             if (!user.displayName.isNullOrBlank() && !user.email.isNullOrBlank()) {
                                 Text(user.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                                StatusPill(entitlementTier?.let { accountTierDisplayTitle(it) } ?: stringResource(R.string.account_ui_checking), MaterialTheme.colorScheme.primary)
-                                if (user.emailIsPrivate) {
-                                    StatusPill(stringResource(R.string.account_ui_private_relay), MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                            if (user.emailIsPrivate) {
+                                StatusPill(stringResource(R.string.account_ui_private_relay), MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -849,70 +795,6 @@ private fun AccountProfileCard(
                     PrimaryButton(onClick = onShowServers) { Text(stringResource(R.string.account_ui_configure_server)) }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun RelayGrantCard(
-    signedIn: Boolean,
-    tierTitle: String,
-    followsRelay: Boolean,
-    pushTicketExpiry: String?,
-    pushTicketActive: Boolean,
-    relayError: String?,
-    onCheckGrant: ((String?) -> Unit) -> Unit,
-) {
-    var checking by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf<String?>(null) }
-    val tierDisplayTitle = if (tierTitle.equals("Free", ignoreCase = true)) stringResource(R.string.account_ui_free) else tierTitle
-    SectionCard {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.account_ui_relay_and_push_relay), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                StatusPill(
-                    when {
-                        followsRelay -> stringResource(R.string.account_ui_relay_eligible)
-                        signedIn && !tierTitle.equals("Free", ignoreCase = true) -> stringResource(R.string.account_ui_plus_pro)
-                        else -> stringResource(R.string.account_ui_sign_in)
-                    },
-                    if (followsRelay) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(
-                when {
-                    followsRelay -> stringResource(R.string.account_ui_relay_tier_permits_format, tierDisplayTitle)
-                    signedIn -> stringResource(R.string.account_ui_relay_tier_not_permits_format, tierDisplayTitle)
-                    else -> stringResource(R.string.account_ui_relay_sign_in_hint)
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                when {
-                    pushTicketExpiry == null -> stringResource(R.string.account_ui_push_ticket_none)
-                    pushTicketActive -> stringResource(R.string.account_ui_push_ticket_expires_format, pushTicketExpiry.orEmpty())
-                    else -> stringResource(R.string.account_ui_push_ticket_expired_format, pushTicketExpiry.orEmpty())
-                },
-                style = MaterialTheme.typography.bodySmall,
-            )
-            SecondaryButton(
-                enabled = signedIn && !checking,
-                onClick = {
-                    if (!checking) {
-                        checking = true
-                        statusText = null
-                        onCheckGrant { result ->
-                            statusText = result
-                            checking = false
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(stringResource(if (checking) R.string.account_ui_checking_relay_grant else R.string.account_ui_check_relay_grant)) }
-            if (checking) LinearProgressIndicator(Modifier.fillMaxWidth())
-            relayError?.let { InlineNotice(it, error = true) }
-            statusText?.let { InlineNotice(it, error = false) }
         }
     }
 }

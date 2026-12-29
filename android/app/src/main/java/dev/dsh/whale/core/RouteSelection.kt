@@ -29,10 +29,12 @@ object RouteSelection {
         relayOrigin: String?,
         fallbackOrigin: String?,
     ): List<RouteCandidate> {
-        val direct = directOrigins.mapNotNull(RouteCandidate::legacyAuto)
-        val fallback = fallbackOrigin?.let(RouteCandidate::legacyAuto)?.let(::listOf).orEmpty()
-        val relay = relayOrigin?.let(RouteCandidate::legacyRelay)?.let(::listOf).orEmpty()
-        return deduplicate(direct + fallback + relay)
+        // A self-hosted relay has no known DNS suffix. Do not race the same endpoint as both
+        // a direct host and a relay: the endpoint key includes its candidate type.
+        val relay = relayOrigin?.let(RouteCandidate::legacyRelay)
+        val direct = (directOrigins + listOfNotNull(fallbackOrigin)).mapNotNull(RouteCandidate::legacyAuto)
+            .filterNot { it.origin == relay?.origin }
+        return deduplicate(direct + listOfNotNull(relay))
     }
 
     fun deduplicate(candidates: List<RouteCandidate>): List<RouteCandidate> {

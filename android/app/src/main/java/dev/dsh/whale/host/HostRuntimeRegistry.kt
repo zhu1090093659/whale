@@ -153,7 +153,12 @@ class HostRuntimeRegistry(
 
     /** Pure resolution of a whale:// deep link: verifies target host exists before any switch. */
     fun resolveSessionDeepLink(rawUrl: String): HostDeepLinkResolution? {
-        val parsed = DeepLinkParser.parseOrNull(rawUrl) as? DeepLink.Session ?: return null
+        val parsed = DeepLinkParser.parseOrNull(rawUrl)
+        val sessionId = when (parsed) {
+            is DeepLink.Session -> parsed.id
+            is DeepLink.Answer -> parsed.sessionId
+            else -> return null
+        }
         val explicitHostId = HostDeepLinks.hostIdFrom(rawUrl)
         val hostTag = HostDeepLinks.hostTagFrom(rawUrl)
         if (HostDeepLinks.hasQueryParameter(rawUrl, "hostId") && explicitHostId == null) return null
@@ -167,8 +172,8 @@ class HostRuntimeRegistry(
             hostId = targetHostId,
             shouldSwitchHost = targetHostId != ledger.activeId,
             cleanedUrl = HostDeepLinks.stripHostRouting(rawUrl),
-            sessionId = parsed.id,
-            approvalId = parsed.approvalId,
+            sessionId = sessionId,
+            approvalId = (parsed as? DeepLink.Session)?.approvalId,
             questionKey = HostDeepLinks.queryValue(rawUrl, "key"),
         )
     }
@@ -211,7 +216,7 @@ class HostRuntimeRegistry(
         val preferred = listOfNotNull(activeId) + hosts.map { it.id }.filter { it != activeId }
         return MultiHostAggregator.overview(
             summaries = summaries,
-            aliases = hosts.associate { it.id to it.alias },
+            aliases = hosts.associate { it.id to it.displayName(ledger.hostTag(it.id)) },
             preferredOrder = preferred,
         )
     }

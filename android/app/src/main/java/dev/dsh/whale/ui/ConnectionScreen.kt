@@ -40,17 +40,23 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.dsh.whale.AddHostIssue
+import dev.dsh.whale.AndroidServices
 import dev.dsh.whale.CoreContainer
 import dev.dsh.whale.PairingAttemptHooks
 import dev.dsh.whale.PairingHostSnapshot
 import dev.dsh.whale.R
-import dev.dsh.whale.runPairingAttempt
+import dev.dsh.whale.account.HostQuota
+import dev.dsh.whale.account.HostQuotaException
+import dev.dsh.whale.account.PairedHost
+import dev.dsh.whale.additionalHostIssue
 import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.PairingOutcome
 import dev.dsh.whale.core.PairingService
 import dev.dsh.whale.core.parse
 import dev.dsh.whale.platform.QrScanner
+import dev.dsh.whale.runPairingAttempt
 import dev.dsh.whale.security.DeviceCredential
 import dev.dsh.whale.session.model.WireSize
 import dev.dsh.whale.ui.components.ButtonLabel
@@ -72,6 +78,7 @@ import dev.dsh.whale.ui.components.WhaleTextField
 import dev.dsh.whale.ui.components.WhaleTopBar
 import dev.dsh.whale.ui.session.FoldChevron
 import dev.dsh.whale.ui.theme.WhaleTheme
+import dev.dsh.whale.withPrivateRelay
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -87,57 +94,17 @@ fun ConnectionScreen(
     onSwitchOrigin: (String) -> Unit = { core.origin = it; core.bridge.restart() },
     onUnpaired: () -> Unit = { core.credentials.clear(); core.bridge.reconnectNow("device unpaired") },
     pairingHooks: PairingAttemptHooks? = null,
+    onAddHost: (() -> Unit)? = null,
+    officialUsed: Int = 0,
 ) {
     val link by core.bridge.link.collectAsState()
     val records by core.log.records.collectAsState()
-    val scope = rememberCoroutineScope()
     var origin by remember { mutableStateOf(core.origin) }
-    var token by remember { mutableStateOf("") }
     var credential by remember { mutableStateOf(core.credentials.load()) }
-    var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var scanner by remember { mutableStateOf(false) }
     var diagnostics by remember { mutableStateOf(false) }
-    var manualEntry by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
-    val invalidTokenMsg = stringResource(R.string.connection_error_invalid_token)
-    val alreadyPairedMsg = stringResource(R.string.connection_error_already_paired)
-    val pairingFailedMsg = stringResource(R.string.connection_error_pairing_failed)
-    val cameraPermissionMsg = stringResource(R.string.connection_error_camera_permission)
-
-    fun pair(rawInput: String? = null) {
-        val input = rawInput ?: token
-        if (busy || input.isBlank()) return
-        busy = true
-        error = null
-        scope.launch {
-            try {
-                val parsed = BootstrapToken.parse(input) ?: throw IllegalArgumentException(invalidTokenMsg)
-                runPairingAttempt(
-                    rawToken = input,
-                    parsed = parsed,
-                    alreadyPairedMessage = alreadyPairedMsg,
-                    hooks = pairingHooks ?: fallbackPairingHooks(core, onSwitchOrigin, onPreparePairing, onPaired),
-                )
-                token = ""
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (failure: Throwable) {
-                error = failure.message ?: pairingFailedMsg
-                core.log.write("VAULT", "pairing failed: ${failure.javaClass.simpleName}")
-            } finally {
-                credential = core.credentials.load()
-                origin = core.origin
-                busy = false
-            }
-        }
-    }
-
-    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) scanner = true else error = cameraPermissionMsg
-    }
-
     val colors = WhaleTheme.colors
     Column(modifier.fillMaxSize().background(colors.canvas).navigationBarsPadding().imePadding()) {
         WhaleTopBar(title = stringResource(R.string.settings_connection_and_pairing), onBack = onBack, backDescription = stringResource(R.string.settings_back))
@@ -170,34 +137,23 @@ fun ConnectionScreen(
 
                 val paired = credential
                 if (paired == null) {
-                    SectionCard {
-                        Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            IconTile(WhaleIcons.QrCode, hue = colors.accent, size = 56.dp)
-                            Text(stringResource(R.string.connection_pair_phone), style = MaterialTheme.typography.titleLarge)
-                            Text(stringResource(R.string.connection_pair_hint), style = MaterialTheme.typography.bodySmall, color = colors.textMuted, textAlign = TextAlign.Center)
-                            PrimaryButton(enabled = !busy, onClick = { cameraPermission.launch(Manifest.permission.CAMERA) }, modifier = Modifier.fillMaxWidth()) {
-                                ButtonLabel(stringResource(R.string.connection_scan_qr), WhaleIcons.QrCode)
-                            }
-                            if (manualEntry || token.isNotEmpty()) {
-                                WhaleTextField(
-                                    value = token, onValueChange = { token = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(), label = { Text(stringResource(R.string.connection_token_label)) },
-                                )
-                                SecondaryButton(enabled = !busy && token.isNotBlank(), onClick = { pair() }, modifier = Modifier.fillMaxWidth()) {
-                                    ButtonLabel(stringResource(R.string.connection_pair_phone), busy = busy)
-                                }
-                            } else {
-                                QuietButton(onClick = { manualEntry = true }) { Text(stringResource(R.string.connection_enter_manually)) }
-                            }
-                        }
-                    }
+                    PairingCard(
+                        officialUsed = officialUsed,
+                        hooks = pairingHooks ?: fallbackPairingHooks(core, onSwitchOrigin, onPreparePairing, onPaired),
+                        onFailure = { core.log.write("VAULT", "pairing failed: ${it.javaClass.simpleName}") },
+                        onSuccess = { credential = core.credentials.load(); origin = core.origin },
+                    )
                 } else {
                     ListGroup(title = stringResource(R.string.connection_pairing_devices)) {
                         ListRow(stringResource(R.string.connection_device), icon = WhaleIcons.Permission, subtitle = paired.deviceId, monoSubtitle = true, trailing = { MetaTag(stringResource(R.string.connection_paired), emphasized = true) })
                         RowDivider(49.dp)
                         ListRow(stringResource(R.string.connection_signer), icon = WhaleIcons.Vault, value = paired.signerKind)
                         RowDivider(49.dp)
-                        ListRow(stringResource(R.string.connection_unpair_phone), icon = WhaleIcons.Unlink, danger = true, enabled = !busy, onClick = { confirmUnpair = true })
+                        if (onAddHost != null) {
+                            ListRow(stringResource(R.string.host_add), icon = WhaleIcons.Add, iconHue = colors.accent, chevron = true, onClick = onAddHost)
+                            RowDivider(49.dp)
+                        }
+                        ListRow(stringResource(R.string.connection_unpair_phone), icon = WhaleIcons.Unlink, danger = true, onClick = { confirmUnpair = true })
                     }
                 }
 
@@ -242,6 +198,130 @@ fun ConnectionScreen(
         },
         dismissButton = { QuietButton(onClick = { confirmUnpair = false }) { Text(stringResource(R.string.connection_cancel)) } },
     )
+    if (diagnostics) AlertDialog(onDismissRequest = { diagnostics = false }, confirmButton = { QuietButton(onClick = { diagnostics = false }) { Text(stringResource(R.string.connection_close)) } }, title = { Text(stringResource(R.string.connection_frame_log)) }, text = {
+        LazyColumn(Modifier.height(420.dp)) {
+            items(records.asReversed()) { record ->
+                Text("${record.tag}  ${record.message}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider()
+            }
+        }
+    })
+}
+
+@Composable
+internal fun AddHostScreen(services: AndroidServices, onBack: () -> Unit, onAdded: () -> Unit) {
+    val revision by services.hosts.revision.collectAsState()
+    val hosts = remember(revision) { services.hosts.hosts }
+    Column(Modifier.fillMaxSize().background(WhaleTheme.colors.canvas).navigationBarsPadding().imePadding()) {
+        WhaleTopBar(stringResource(R.string.host_add), onBack = onBack, backDescription = stringResource(R.string.settings_back))
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(Modifier.widthIn(max = 680.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                PairingCard(
+                    hooks = services.pairingAttemptHooks(), existingHosts = hosts,
+                    onFailure = { services.core.log.write("VAULT", "pairing failed: ${it.javaClass.simpleName}") },
+                    onSuccess = onAdded,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PairingCard(
+    hooks: PairingAttemptHooks,
+    existingHosts: List<PairedHost> = emptyList(),
+    officialUsed: Int = existingHosts.count(HostQuota::usesOfficial),
+    onFailure: (Throwable) -> Unit,
+    onSuccess: () -> Unit,
+) {
+    val colors = WhaleTheme.colors
+    val scope = rememberCoroutineScope()
+    var token by remember { mutableStateOf("") }
+    var scanner by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var manualEntry by remember { mutableStateOf(false) }
+    var relayInput by remember { mutableStateOf("") }
+    val relayInvalid = stringResource(R.string.host_invalid_relay)
+    val quotaMessage = stringResource(R.string.account_ui_err_host_quota)
+    val addressRequired = stringResource(R.string.host_link_required)
+    val duplicateHost = stringResource(R.string.host_duplicate)
+    val invalidTokenMsg = stringResource(R.string.connection_error_invalid_token)
+    val alreadyPairedMsg = stringResource(R.string.connection_error_already_paired)
+    val pairingFailedMsg = stringResource(R.string.connection_error_pairing_failed)
+    val cameraPermissionMsg = stringResource(R.string.connection_error_camera_permission)
+
+    fun pair(rawInput: String? = null) {
+        val input = rawInput ?: token
+        if (busy || input.isBlank()) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val ticket = BootstrapToken.parse(input) ?: throw IllegalArgumentException(invalidTokenMsg)
+                val parsed = if (rawInput != null) ticket else ticket.withPrivateRelay(relayInput)
+                    ?: throw IllegalArgumentException(relayInvalid)
+                if (existingHosts.isNotEmpty()) when (additionalHostIssue(parsed, existingHosts)) {
+                    AddHostIssue.MISSING_ADDRESS -> throw IllegalArgumentException(addressRequired)
+                    AddHostIssue.ALREADY_PAIRED -> throw IllegalArgumentException(duplicateHost)
+                    null -> Unit
+                }
+                runPairingAttempt(
+                    rawToken = input,
+                    parsed = parsed,
+                    alreadyPairedMessage = alreadyPairedMsg,
+                    hooks = hooks,
+                )
+                token = ""
+                onSuccess()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Throwable) {
+                error = if (failure is HostQuotaException) quotaMessage else failure.message ?: pairingFailedMsg
+                onFailure(failure)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) scanner = true else error = cameraPermissionMsg
+    }
+
+    error?.let { NoticeBanner(it, tone = NoticeTone.Error, dismissDescription = stringResource(R.string.session_dismiss_message), onDismiss = { error = null }) }
+    SectionCard {
+        Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            IconTile(WhaleIcons.QrCode, hue = colors.accent, size = 56.dp)
+            Text(stringResource(R.string.connection_pair_phone), style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(if (existingHosts.isEmpty()) R.string.connection_pair_hint else R.string.host_pair_hint), style = MaterialTheme.typography.bodySmall, color = colors.textMuted, textAlign = TextAlign.Center)
+            Text(stringResource(R.string.host_quota, officialUsed, HostQuota.OFFICIAL_LIMIT),
+                style = MaterialTheme.typography.bodySmall, color = colors.textMuted, textAlign = TextAlign.Center)
+            PrimaryButton(enabled = !busy, onClick = { cameraPermission.launch(Manifest.permission.CAMERA) }, modifier = Modifier.fillMaxWidth()) {
+                ButtonLabel(stringResource(R.string.connection_scan_qr), WhaleIcons.QrCode)
+            }
+            if (manualEntry || token.isNotEmpty()) {
+                WhaleTextField(
+                    value = token, onValueChange = { token = it }, enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), label = { Text(stringResource(R.string.connection_token_label)) },
+                )
+                WhaleTextField(
+                    value = relayInput, onValueChange = { relayInput = it }, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text(stringResource(R.string.host_private_relay)) },
+                    supportingText = { Text(stringResource(R.string.host_private_relay_hint)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
+                SecondaryButton(enabled = !busy && token.isNotBlank(), onClick = { pair() }, modifier = Modifier.fillMaxWidth()) {
+                    ButtonLabel(stringResource(R.string.connection_pair_phone), busy = busy)
+                }
+            } else {
+                QuietButton(onClick = { manualEntry = true }) { Text(stringResource(R.string.connection_enter_manually)) }
+            }
+        }
+    }
     if (scanner) AlertDialog(onDismissRequest = { scanner = false }, confirmButton = {}, dismissButton = { QuietButton(onClick = { scanner = false }) { Text(stringResource(R.string.connection_cancel)) } }, title = { Text(stringResource(R.string.connection_scan_qr_title)) }, text = {
         Box(Modifier.fillMaxWidth().height(360.dp)) {
             QrScanner(onToken = { scanned ->
@@ -249,14 +329,6 @@ fun ConnectionScreen(
                 token = scanned.raw
                 pair(scanned.raw)
             }, onError = { error = it })
-        }
-    })
-    if (diagnostics) AlertDialog(onDismissRequest = { diagnostics = false }, confirmButton = { QuietButton(onClick = { diagnostics = false }) { Text(stringResource(R.string.connection_close)) } }, title = { Text(stringResource(R.string.connection_frame_log)) }, text = {
-        LazyColumn(Modifier.height(420.dp)) {
-            items(records.asReversed()) { record ->
-                Text("${record.tag}  ${record.message}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(vertical = 4.dp))
-                HorizontalDivider()
-            }
         }
     })
 }
@@ -285,7 +357,7 @@ private fun fallbackPairingHooks(
     }
     override suspend fun awaitLive(timeoutMillis: Long): LinkState.Live =
         withTimeout(timeoutMillis) { core.bridge.link.first { it is LinkState.Live } as LinkState.Live }
-    override suspend fun preparePairing(relayOrigin: String?) = onPreparePairing(relayOrigin)
+    override suspend fun preparePairing(parsed: BootstrapToken) = onPreparePairing(parsed.relayOrigin)
     override suspend fun pair(rawToken: String): PairingOutcome =
         PairingService.pair(core.bridge, rawToken, core.identity, core.log)
     override fun persistPairedCredential(outcome: PairingOutcome) {

@@ -1,14 +1,11 @@
 package dev.dsh.whale
 
-import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import dev.dsh.whale.account.AccountAPI
 import dev.dsh.whale.account.AccountApiException
-import dev.dsh.whale.account.billing.AccountBillingEntitlements
 import dev.dsh.whale.account.AccountState
 import dev.dsh.whale.account.AccountStore
-import dev.dsh.whale.account.AccountTier
 import dev.dsh.whale.account.AndroidKeystoreCipher
 import dev.dsh.whale.account.BridgeCredentialBinder
 import dev.dsh.whale.account.EncryptedHostSecretVault
@@ -18,32 +15,26 @@ import dev.dsh.whale.account.HostMatch
 import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.account.PairingEntry
 import dev.dsh.whale.account.PairingHandshakeVault
-import dev.dsh.whale.account.PushEnvironment
 import dev.dsh.whale.account.PairingVault
 import dev.dsh.whale.account.PairingVaultTransport
 import dev.dsh.whale.account.PrefsPairingDeletionStore
 import dev.dsh.whale.account.PrefsPairingOriginStore
 import dev.dsh.whale.account.PrefsServiceAddressVault
-import dev.dsh.whale.account.RelayAnnouncement
-import dev.dsh.whale.account.RelayGrantBridge
-import dev.dsh.whale.account.RelayGrantBridgeOutcome
+import dev.dsh.whale.account.PushEnvironment
 import dev.dsh.whale.account.ServiceAddressStore
 import dev.dsh.whale.account.SharedPreferencesKeyValuePrefs
 import dev.dsh.whale.account.VaultBridge
-import dev.dsh.whale.account.billing.BillingCatalog
-import dev.dsh.whale.account.billing.BillingStore
-import dev.dsh.whale.account.billing.GooglePlayBillingGateway
 import dev.dsh.whale.cache.FileBoardLaunchCache
 import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.BridgeClient
+import dev.dsh.whale.core.BridgeSignal
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.PairingOutcome
 import dev.dsh.whale.core.PairingService
-import dev.dsh.whale.core.BridgeSignal
 import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.core.RouteSelection
-import dev.dsh.whale.core.bool
 import dev.dsh.whale.core.array
+import dev.dsh.whale.core.bool
 import dev.dsh.whale.core.obj
 import dev.dsh.whale.core.string
 import dev.dsh.whale.host.BridgeClientPoolLink
@@ -56,17 +47,13 @@ import dev.dsh.whale.ops.BridgeClientOpsTransport
 import dev.dsh.whale.ops.OpsErrorInfo
 import dev.dsh.whale.ops.OpsMethod
 import dev.dsh.whale.ops.OpsTransport
-import dev.dsh.whale.platform.HostPushRegistrationStatus
-import dev.dsh.whale.platform.NotificationController
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.coroutines.flow.StateFlow
-import java.net.URI
 import dev.dsh.whale.orchestration.AgentDirectoryStore
 import dev.dsh.whale.orchestration.BoardStore
 import dev.dsh.whale.orchestration.SquadsStore
+import dev.dsh.whale.platform.FcmPushRegistrar
 import dev.dsh.whale.platform.LiveSessionService
+import dev.dsh.whale.platform.NotificationController
+import dev.dsh.whale.platform.PreferenceStatus
 import dev.dsh.whale.platform.ShortcutSession
 import dev.dsh.whale.platform.WidgetSession
 import dev.dsh.whale.platform.WidgetSnapshot
@@ -76,22 +63,27 @@ import dev.dsh.whale.session.wire.CredentialStoreVault
 import dev.dsh.whale.team.KeystoreTeamHubCredentialVault
 import dev.dsh.whale.team.TeamHubAccount
 import dev.dsh.whale.team.TeamHubAccountState
-import dev.dsh.whale.team.TeamPushRegistration
 import dev.dsh.whale.team.TeamHubStore
-import java.util.UUID
+import dev.dsh.whale.team.TeamPushRegistration
+import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class AndroidServices(
     context: Context,
     val core: CoreContainer,
-    activityProvider: () -> Activity?,
 ) {
     private val appContext = context.applicationContext
     private val prefs = SharedPreferencesKeyValuePrefs(appContext.getSharedPreferences("whale.domain.v1", Context.MODE_PRIVATE))
@@ -114,6 +106,15 @@ class AndroidServices(
     )
     val hosts = HostLedger(prefs, EncryptedHostSecretVault(prefs, cipher), PrefsPairingOriginStore(prefs))
 
+    val fcmPush = FcmPushRegistrar(
+        core.fcmState, appContext.packageName, core.scope, core.log,
+        hosts = { hosts.hosts }, activeId = { hosts.activeId }, transportFor = ::transportForHost,
+        relayTicket = { token ->
+            if (account.isSignedIn) account.fcmRelayToken(token, appContext.packageName, core.identity.publicKeySPKI())
+            else null
+        },
+    )
+
     /** Coordinates non-active foreground pool links, multi-host overview, and hostTag mapping. */
     val hostRuntime: HostRuntimeRegistry = HostRuntimeRegistry(
         ledger = hosts,
@@ -124,7 +125,10 @@ class AndroidServices(
         },
         initialActiveState = { hostStores.session.state.value },
         credentialStampFor = { id -> tokenStamp(hosts.token(id)) },
-        onPoolHostLive = { core.fcmPush.syncAllPairedHostsSoon() },
+        onPoolHostLive = { id ->
+            core.pushSync.syncAllPairedHostsSoon()
+            fcmPush.invalidate(id)
+        },
         onPoolEvent = { hostId, signal -> handlePoolNotificationEvent(hostId, signal) },
     )
     private val poolQuestionNotificationIds = mutableMapOf<String, MutableSet<String>>()
@@ -142,29 +146,6 @@ class AndroidServices(
     )
     val vaultBridge = VaultBridge(pairingVault, core.log)
 
-    val playCatalog = BillingCatalog(
-        plusProductId = appContext.packageName + ".plus.monthly",
-        proProductId = appContext.packageName + ".pro.monthly",
-    )
-    private val playGateway = GooglePlayBillingGateway(appContext, playCatalog, activityProvider)
-    private val playEntitlements = AccountBillingEntitlements(
-        sessionApiProvider = {
-            val api = account.api
-            val token = account.sessionToken
-            if (api == null || token == null) null else api.session(token)
-        },
-        playSyncPath = "/v1/billing/googleplay/sync",
-    )
-    val billing = BillingStore(
-        gateway = playGateway,
-        catalog = playCatalog,
-        entitlements = playEntitlements,
-        purchaseVerifier = playEntitlements,
-        initialAppAccountToken = runCatching { UUID.fromString(account.appAccountToken) }.getOrNull(),
-        log = core.log,
-        onEntitlement = { entitlement -> if (entitlement != null) account.adoptEntitlement(entitlement) },
-    )
-
     val teamAccount = TeamHubAccount(
         baseUrl = serviceAddresses.teamHub,
         vault = KeystoreTeamHubCredentialVault(prefs, cipher),
@@ -172,13 +153,10 @@ class AndroidServices(
         scope = core.scope,
     )
     val team = TeamHubStore(teamAccount, core.log)
-    private val relayGrantBridge = RelayGrantBridge(core.bridge, core.log)
     @Volatile private var started = false
-    @Volatile private var lastGrant = ""
     private var lastWidgetSnapshot: WidgetSnapshot? = null
     private var liveServiceKey = ""
     private var liveServiceStartedAt = 0L
-    private var lastTeamPushRegistration = ""
     private var lastAccountRefreshToken = ""
 
     private fun currentTrustedHostIdentity(): String? =
@@ -209,6 +187,8 @@ class AndroidServices(
         val relay = host.relayOrigin?.let { raw -> runCatching { BridgeClient.normalizeOrigin(raw) }.getOrNull() }
         return BridgeClient(
             originProvider = { normalizedOrigin },
+            fcmEnabled = fcmPush.enabled,
+            officialRouteAllowed = { hosts.officialRouteAllowed(host.id) },
             tokenProvider = { hosts.token(host.id) },
             log = core.log,
             scope = core.scope,
@@ -385,7 +365,7 @@ class AndroidServices(
         override fun applyPairingRoute(parsed: BootstrapToken) = beginPairingRoute(parsed)
         override suspend fun awaitLive(timeoutMillis: Long): LinkState.Live =
             withTimeout(timeoutMillis) { core.bridge.link.first { it is LinkState.Live } as LinkState.Live }
-        override suspend fun preparePairing(relayOrigin: String?) = this@AndroidServices.preparePairing(relayOrigin)
+        override suspend fun preparePairing(parsed: BootstrapToken) = this@AndroidServices.preparePairing(parsed)
         override suspend fun pair(rawToken: String): PairingOutcome =
             PairingService.pair(core.bridge, rawToken, core.identity, core.log)
         override fun persistPairedCredential(outcome: PairingOutcome) {
@@ -404,49 +384,30 @@ class AndroidServices(
             core.bridge.restart()
             return
         }
+        val active = hosts.active
+        if (core.credentials.load() != null) {
+            require(active != null && normalized in listOfNotNull(active.origin, active.relayOrigin).mapNotNull(HostMatch::dialable)) {
+                appContext.getString(R.string.host_new_address)
+            }
+            core.updatePairingRoutes(listOf(active.origin), active.relayOrigin)
+        }
         rebuildHostStores(normalized)
-    }
-
-    @Synchronized
-    private fun adoptRelayOrigin(target: String, targetId: String) {
-        val current = runCatching { BridgeClient.normalizeOrigin(core.origin) }.getOrNull() ?: return
-        val candidateRelay = runCatching { dev.dsh.whale.core.RouteCandidate.legacyRelay(target) }.getOrNull() ?: return
-        if (targetId != RelayAnnouncement.hostIdIn(candidateRelay.origin)) return
-        val activeHost = hosts.active
-        val knownHostIds = listOfNotNull(activeHost?.origin, activeHost?.relayOrigin, current, core.relayOrigin)
-            .mapNotNull(RelayAnnouncement::hostIdIn).toSet()
-        if (targetId !in knownHostIds) return
-        val activeRoute = core.bridge.route.value
-        val directHealthy = activeRoute != null && activeRoute.tier < 3 && core.bridge.isConnected
-        val changed = core.relayOrigin != candidateRelay.origin
-        // Only refresh tier-3 fallback relay config; never rebind stores, origin or a live direct connection.
-        if (changed) {
-            core.updateRelayRoute(candidateRelay.origin)
-            core.bridge.notifyRouteConfigurationChanged()
-        }
-        if (directHealthy) {
-            core.log.write("LINK", "relay announcement kept active direct tier=${activeRoute?.tier} unchanged")
-        }
     }
 
     @Synchronized
     fun start() {
         if (started) return
         started = true
-        billing.startTransactionObserver(core.scope)
+        core.officialRouteAllowed = { hosts.officialRouteAllowed(hosts.activeId) }
         startHostStores()
         hostRuntime.start()
-        core.fcmPush.configureMultiHost(
+        if (fcmPush.enabled) startCloudPush()
+        core.pushSync.configureMultiHost(
             hosts = { hosts.hosts },
             activeHostId = { hosts.activeId },
             mainTransport = { BridgeClientOpsTransport(core.bridge) },
             poolTransport = { id -> hostRuntime.poolTransportFor(id) },
         )
-
-        core.fcmPush.setRelayTokenProvider {
-            val token = core.fcmTokens.token ?: return@setRelayTokenProvider null
-            account.fcmRelayToken(token, appContext.packageName, core.identity.publicKeySPKI())
-        }
 
         core.scope.launch {
             hostRevision.flatMapLatest { hostStores.session.state }.collect { state ->
@@ -496,19 +457,38 @@ class AndroidServices(
             }
         }
         core.scope.launch {
-            combine(teamAccount.state, core.fcmTokens.updates) { state, token -> state to token }.collect { (state, token) ->
-                if (state !is TeamHubAccountState.SignedIn) {
-                    lastTeamPushRegistration = ""
-                    return@collect
+            account.state.collect { state ->
+                val signedIn = state is AccountState.SignedIn
+                if (signedIn && lastAccountRefreshToken != account.sessionToken.orEmpty()) {
+                    lastAccountRefreshToken = account.sessionToken.orEmpty()
+                    try { account.refresh() } catch (cancel: CancellationException) { throw cancel } catch (error: Exception) { core.log.write("ACCOUNT", "startup account refresh failed: ${error.javaClass.simpleName}") }
                 }
-                if (token.isNullOrBlank()) return@collect
-                val key = teamAccount.baseUrl.toString() + "|" + token
-                if (key == lastTeamPushRegistration) return@collect
+                if (!signedIn) lastAccountRefreshToken = ""
+            }
+        }
+    }
+
+    private fun startCloudPush() {
+        fcmPush.start()
+        core.scope.launch {
+            core.bridge.link.collect { link ->
+                if (link is LinkState.Live && link.paired) fcmPush.invalidate(hosts.activeId)
+            }
+        }
+        core.scope.launch {
+            account.state.map { (it as? AccountState.SignedIn)?.session?.token }
+                .distinctUntilChanged().collect { fcmPush.invalidate() }
+        }
+        core.scope.launch {
+            combine(teamAccount.state, fcmPush.token) { state, token ->
+                if (state is TeamHubAccountState.SignedIn && token != null) teamAccount.baseUrl to token else null
+            }.distinctUntilChanged().collect { registration ->
+                if (registration == null) return@collect
                 try {
                     teamAccount.reauthorized { client ->
-                        client.registerPushToken(TeamPushRegistration(deviceToken = token, bundleId = appContext.packageName, environment = PushEnvironment.PRODUCTION))
+                        client.registerPushToken(TeamPushRegistration(deviceToken = registration.second,
+                            bundleId = appContext.packageName, environment = PushEnvironment.PRODUCTION))
                     }
-                    lastTeamPushRegistration = key
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
@@ -516,54 +496,16 @@ class AndroidServices(
                 }
             }
         }
-        core.scope.launch {
-            account.state.collect { state ->
-                val signedIn = state is AccountState.SignedIn
-                if (signedIn && lastAccountRefreshToken != account.sessionToken.orEmpty()) {
-                    lastAccountRefreshToken = account.sessionToken.orEmpty()
-                    try { account.refresh() } catch (cancel: CancellationException) { throw cancel } catch (error: Exception) { core.log.write("ACCOUNT", "startup entitlement refresh failed: ${error.javaClass.simpleName}") }
-                }
-                if (!signedIn) lastAccountRefreshToken = ""
-                val id = runCatching { UUID.fromString(account.appAccountToken) }.getOrNull()
-                billing.attach(if (signedIn) playEntitlements else null, id, if (signedIn) playEntitlements else null)
-                if (signedIn) billing.syncEntitlement()
-                core.fcmPush.invalidateRegistration()
-            }
-        }
-        core.scope.launch {
-            combine(account.state, account.entitlement, core.bridge.link) { state, _, link -> state to link }.collect { (state, link) ->
-                if (link !is LinkState.Live) lastGrant = ""
-                if (state is AccountState.SignedIn && link is LinkState.Live && link.paired) {
-                    val grant = account.relayGrant()
-                    if (grant != null && lastGrant != grant) {
-                        if (relayGrantBridge.deliverGrant(grant) is RelayGrantBridgeOutcome.Delivered) lastGrant = grant
-                    }
-                }
-            }
-        }
-        core.scope.launch {
-            combine(core.bridge.hello, account.state, account.entitlement) { hello, state, entitlement ->
-                Triple(hello, state, entitlement)
-            }.collect { (hello, state, entitlement) ->
-                val announcement = hello?.let(RelayAnnouncement::fromHelloPayload) ?: return@collect
-                if (state !is AccountState.SignedIn || !RelayAnnouncement.permits(true, entitlement?.tier)) return@collect
-                val target = runCatching { BridgeClient.normalizeOrigin(announcement.origin) }.getOrNull() ?: return@collect
-                val current = runCatching { BridgeClient.normalizeOrigin(core.origin) }.getOrNull() ?: return@collect
-                val targetId = RelayAnnouncement.hostIdIn(target) ?: return@collect
-                if (target != current) adoptRelayOrigin(target, targetId)
-            }
-        }
     }
 
     suspend fun rememberPairing(outcome: PairingOutcome, relayOrigin: String?) {
         val existing = hosts.hosts.firstOrNull { HostMatch.sameHost(it, core.origin, relayOrigin, outcome.deviceId) }
-        if (existing == null) hosts.checkCanAddNewHost(account.entitlement.value?.tier ?: AccountTier.FREE)
         val now = System.currentTimeMillis() / 1000
         val host = PairedHost(
             id = existing?.id ?: PairedHost.mintId(),
             alias = existing?.alias ?: PairedHost.defaultAlias(core.origin),
             origin = core.origin,
-            relayOrigin = relayOrigin ?: existing?.relayOrigin,
+            relayOrigin = relayOrigin ?: core.relayOrigin,
             deviceId = outcome.deviceId,
             pairedAtEpochSeconds = existing?.pairedAtEpochSeconds ?: now,
             lastUsedAtEpochSeconds = now,
@@ -572,7 +514,7 @@ class AndroidServices(
         )
         hosts.add(host, outcome.deviceToken)
         try {
-            pairingVault.save(PairingEntry(host.vaultHostId, core.origin, outcome.deviceToken, outcome.deviceId, relayOrigin, host.alias, now))
+            pairingVault.save(PairingEntry(host.vaultHostId, core.origin, outcome.deviceToken, outcome.deviceId, host.relayOrigin, host.alias, now))
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
@@ -580,10 +522,10 @@ class AndroidServices(
         }
     }
 
-    suspend fun preparePairing(relayOrigin: String?) {
-        if (account.state.value is AccountState.SignedIn && account.entitlement.value == null) account.refresh()
-        val existing = hosts.hosts.firstOrNull { HostMatch.sameHost(it, core.origin, relayOrigin, null) }
-        if (existing == null) hosts.checkCanAddNewHost(account.entitlement.value?.tier ?: AccountTier.FREE)
+    private fun preparePairing(parsed: BootstrapToken) {
+        val origin = parsed.origin ?: core.origin
+        val relay = if (parsed.origin == null) core.relayOrigin else parsed.relayOrigin
+        hosts.checkPairing(origin, relay)
     }
 
     @Synchronized
@@ -599,7 +541,8 @@ class AndroidServices(
         rebuildHostStores(origin)
         hostRuntime.afterActiveHostSwitch()
         hostRuntime.updateActiveSessionState(hostStores.session.state.value)
-        core.fcmPush.invalidateRegistration()
+        core.pushSync.syncAllPairedHostsSoon()
+        fcmPush.invalidate(id)
     }
 
     @Synchronized
@@ -608,7 +551,8 @@ class AndroidServices(
         if (active != null && HostMatch.sameHost(active, core.origin, active.relayOrigin, null)) {
             hosts.forget(active.id)
             hostRuntime.hostForgotten(active.id)
-            core.fcmPush.hostForgotten(active.id)
+            core.pushSync.hostForgotten(active.id)
+            fcmPush.invalidate(active.id)
         }
         core.credentials.clear()
         val next = hosts.active
@@ -616,7 +560,7 @@ class AndroidServices(
         hostRuntime.afterActiveHostSwitch()
     }
 
-    /** Unpairs any saved host; retires its pool socket and removes its push registration state first. */
+    /** Unpairs any saved host; retires its pool socket and removes notification sync state. */
     fun forgetPairedHost(hostId: String, deleteCloudVault: Boolean = true) {
         val target = hosts.host(hostId) ?: return
         val wasActive = hostId == hosts.activeId
@@ -625,7 +569,8 @@ class AndroidServices(
         } else {
             hosts.forget(hostId)
             hostRuntime.hostForgotten(hostId)
-            core.fcmPush.hostForgotten(hostId)
+            core.pushSync.hostForgotten(hostId)
+        fcmPush.invalidate(hostId)
             hostRuntime.refreshPoolAlignment()
         }
         if (deleteCloudVault && target.vaultHostId.isNotBlank()) {
@@ -643,8 +588,8 @@ class AndroidServices(
 
     // ---------------- Multi-host & notification public surface ----------------
 
-    val hostPushStatuses: StateFlow<Map<String, HostPushRegistrationStatus>> get() = core.fcmPush.hostStates
-    val pushPreferences: StateFlow<HostPushPreferences> get() = core.fcmPush.preferences
+    val hostPushStatuses: StateFlow<Map<String, PreferenceStatus>> get() = core.pushSync.hostStates
+    val pushPreferences: StateFlow<HostPushPreferences> get() = core.pushSync.preferences
     val hostOverview get() = hostRuntime.overview
 
     fun setAppForeground(foreground: Boolean) {
@@ -652,7 +597,7 @@ class AndroidServices(
     }
 
     fun setPushPreferences(value: HostPushPreferences) {
-        core.fcmPush.setPreferences(value)
+        core.pushSync.setPreferences(value)
     }
 
     fun hostIdForPushTag(hostTag: String?): String? = hosts.hostIdForTag(hostTag)
@@ -680,8 +625,8 @@ class AndroidServices(
     @Synchronized
     fun routeExternalDeepLink(raw: String): String {
         val parsed = Uri.parse(raw)
-        if (parsed.scheme != "whale" || !parsed.host.equals("session", ignoreCase = true)) return raw
-        if (HostDeepLinks.hostIdFrom(raw) == null && HostDeepLinks.hostTagFrom(raw) == null) return raw
+        if (parsed.scheme != "whale" || parsed.host?.lowercase() !in setOf("session", "answer")) return raw
+        if (!HostDeepLinks.hasQueryParameter(raw, "hostId") && !HostDeepLinks.hasQueryParameter(raw, "hostTag")) return raw
         val resolution = hostRuntime.resolveSessionDeepLink(raw)
         if (resolution == null) {
             core.log.write("DEEP", "deep link host target could not be verified; ignored")
@@ -740,7 +685,7 @@ class AndroidServices(
                     return
                 }
                 if (isVisibleActiveSession(hostId, sessionId)) return
-                val prefs = core.fcmPush.preferences.value
+                val prefs = core.pushSync.preferences.value
                 if (!PushPreferencesWire.shouldDeliverLocally(prefs, "approval", sessionId)) return
                 core.notifications.showApproval(
                     sessionId = sessionId,
@@ -764,7 +709,7 @@ class AndroidServices(
                     return
                 }
                 if (isVisibleActiveSession(hostId, sessionId)) return
-                if (!PushPreferencesWire.shouldDeliverLocally(core.fcmPush.preferences.value, "question", sessionId)) return
+                if (!PushPreferencesWire.shouldDeliverLocally(core.pushSync.preferences.value, "question", sessionId)) return
                 rows.forEach { q ->
                     val qid = q.string("id") ?: return@forEach
                     val options = q.array("options")?.mapNotNull { (it as? JsonObject)?.string("label") }.orEmpty()

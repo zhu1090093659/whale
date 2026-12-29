@@ -104,7 +104,7 @@ Team Hub 是可选的云端服务，用来共享工单。收件箱汇总指派�
 ### 系统集成
 
 - **iOS**：实况活动与灵动岛、WidgetKit 小组件、控制中心控件、Siri 与快捷指令、分享扩展，以及 APNs。
-- **Android**：带卡片操作的进行中会话通知、Glance 小组件、应用快捷方式、分享草稿、CameraX 与 ML Kit 扫码配对、可选的 FCM，以及 Google Play Billing。
+- **Android**：支持带卡片操作的会话通知、Glance 小组件、应用快捷方式、分享草稿和 CameraX/ZXing 离线扫码配对，核心功能无需 Google Play 服务，不提供应用内购买。
 
 ### 配对、宿主与安全
 
@@ -175,7 +175,7 @@ discord/              维护者运行的社区机器人，不属于 App
 
 **手机会运行模型或我的代码吗？** 不会。一切都在 DSH 宿主上运行，手机只发送提示词和决定，并显示结果。
 
-**需要注册账号吗？** 不需要。直接配对自己的宿主不用账号。登录后才有加密配对保险库、推送中继凭据、订阅和中继权限。
+**需要注册账号吗？** Android 无需登录即可配对，登录后可用加密配对保险库。Android 每份本地宿主列表最多配对 2 台使用官方中继的宿主，自建中继和纯局域网连接不限宿主数量。iOS 保留原有账号和订阅规则。
 
 **配对提示令牌无效怎么办？** 令牌 30 秒过期且只能用一次。重新显示二维码再扫一次。
 
@@ -188,7 +188,7 @@ discord/              维护者运行的社区机器人，不属于 App
 ## 已知限制
 
 - Android 目前都是预发布版。单测、Lint 和签名在 CI 中完成，但还没有通过真机验收。
-- 发布的 APK 不带 Firebase 配置，因此 FCM 远程推送不可用，连接期间的通知不受影响。FCM 还要求宿主公告 `push.fcm.v1`。
+- Android 可选 FCM 后台推送，需要构建时提供配置、手机具备可用的 Google Play 服务且宿主支持。无此条件仍可使用连接期间的本地提醒，通知偏好独立同步。
 - 少数直接来自宿主或协议层的报错会显示英文原文。
 - iOS 的折叠屏与窄屏布局没有在真机上验证；验收只在一台 iPhone 17 上进行。
 - minor 23 运维台、交互终端、多宿主池、通知按钮对账与看板模型修复已有 Vitest/Android JVM 单测覆盖，但**本轮未在物理手机或在线交互式宿主上做端到端验收**。本轮执行环境为 Windows，iOS Swift 源码、`RemoteKitTests` 与 `Localizable.strings` 未用 Xcode 编译，也未在 iOS 上运行。
@@ -203,7 +203,7 @@ discord/              维护者运行的社区机器人，不属于 App
 | 文档 | 语言 | 内容 |
 | --- | --- | --- |
 | [`ios/README.md`](ios/README.md) | 英文 | iOS 构建、签名、配对、启动参数与测量通道 |
-| [`android/README.md`](android/README.md) | 英文 | Android 构建、配对、FCM、Play Billing 与发布 |
+| [`android/README.md`](android/README.md) | 英文 | Android 构建、多宿主配对、通知与发布 |
 | [`docs/protocol-v1.md`](docs/protocol-v1.md) | 中文 | 冻结的线路规格：信封、方法、主题、错误、配对与扩展 |
 | [`docs/FEATURES.md`](docs/FEATURES.md) | 中文 | 功能行为细节 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 中文 | 系统平面、协议内核、安全与服务端 |

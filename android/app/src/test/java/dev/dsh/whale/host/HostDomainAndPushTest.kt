@@ -71,7 +71,7 @@ class HostDomainAndPushTest {
     }
 
     @Test
-    fun `client hello declares push prefs and push fcm capabilities`() {
+    fun `client hello declares push prefs without advertising cloud push`() {
         val client = BridgeClient(
             originProvider = { "wss://example.com" },
             tokenProvider = { null },
@@ -83,9 +83,46 @@ class HostDomainAndPushTest {
         val hello = method.invoke(client, false) as JsonObject
         val caps = (hello["cap"] as JsonArray).map { (it as JsonPrimitive).content }.toSet()
         assertTrue("push.prefs.v1" in caps)
-        assertTrue("push.fcm.v1" in caps)
+        assertFalse("push.fcm.v1" in caps)
         assertEquals(ProtocolV1.PROTO.toString(), hello["proto"]?.let { (it as JsonPrimitive).content })
         client.stop()
+    }
+
+    @Test fun `enabled hello negotiates FCM without disabling preference sync`() {
+        val client = BridgeClient(
+            originProvider = { "wss://example.com" }, tokenProvider = { null },
+            log = dev.dsh.whale.core.EventLog(), scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()),
+            fcmEnabled = true,
+        )
+        val method = BridgeClient::class.java.getDeclaredMethod("clientHelloPayload", Boolean::class.javaPrimitiveType)
+        method.isAccessible = true
+        val hello = method.invoke(client, false) as JsonObject
+        val caps = (hello["cap"] as JsonArray).map { (it as JsonPrimitive).content }
+        assertEquals(1, caps.count { it == "push.fcm.v1" })
+        assertTrue("push.prefs.v1" in caps)
+        client.stop()
+    }
+
+    @Test fun `cloud notifications never fall back to the current host when markers disagree`() {
+        val base = mapOf("s" to "session", "approvalId" to "a1", "st" to "approval")
+        assertNull(PushPresentationPlanner.plan(base + ("hostTag" to "unknown"), singleHostId = "only"))
+        assertNull(PushPresentationPlanner.plan(base + ("hostId" to "forgotten"), singleHostId = "only"))
+        assertNull(PushPresentationPlanner.plan(base + mapOf("hostId" to "h1", "hostTag" to "studio"),
+            isKnownHostId = { it == "h1" }, resolveHostTag = { "h2" }))
+        assertNull(PushPresentationPlanner.plan(base)?.hostId)
+        assertEquals("only", PushPresentationPlanner.plan(base, singleHostId = "only")?.hostId)
+    }
+
+    @Test fun `running rows count parent once and never open orphaned child or wrong host`() {
+        val summary = HostAggregateSummary.build("second", true, "live", listOf(
+            RemoteSession("root", "Root", 10.0, false),
+            RemoteSession("child", "Child", 11.0, true, parentSessionId = "root", origin = "subagent"),
+            RemoteSession("orphan", "Orphan", 12.0, true, parentSessionId = "missing", origin = "subagent"),
+        ), emptyList())
+        val overview = MultiHostAggregator.overview(listOf(summary))
+        assertEquals(1, overview.runningCount)
+        assertEquals(summary, overview.byHost["second"])
+        assertEquals("whale://session/root?hostId=second", overview.runningRows.single().deepLinkUrl)
     }
 
     @Test

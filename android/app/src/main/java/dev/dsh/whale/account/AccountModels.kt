@@ -65,7 +65,7 @@ object AccountStrings {
     const val KEY_SERVICE_CHANGED = "account_notice_service_changed"
     const val NOTICE_SERVICE_CHANGED = "The account service changed. Sign in again."
     const val KEY_HOST_QUOTA = "account_error_host_quota"
-    const val ERROR_HOST_QUOTA = "This plan keeps 1 host. Subscribe to add another Mac to this phone."
+    const val ERROR_HOST_QUOTA = "Official relays support up to two hosts. Use a self-hosted relay or LAN for additional hosts."
 
     val all: Map<String, String> = mapOf(
         KEY_UNAUTHORIZED to ERROR_UNAUTHORIZED,

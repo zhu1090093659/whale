@@ -32,6 +32,7 @@ import dev.dsh.whale.ui.components.ListGroup
 import dev.dsh.whale.ui.components.ListRow
 import dev.dsh.whale.ui.components.MetaTag
 import dev.dsh.whale.ui.components.PageHeader
+import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.RowDivider
 import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.StatusPill
@@ -40,22 +41,22 @@ import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.theme.WhaleTheme
 
 enum class SettingsPage {
-    HOME, CONNECTION, ACCOUNT, PLAN, VAULT, SERVERS;
+    HOME, CONNECTION, ADD_HOST, HOSTS, ACCOUNT, VAULT, SERVERS;
 
     /** Pages drawn by the account route, which must stay composed between them to keep a pending sign-in alive. */
-    val isAccount: Boolean get() = this == ACCOUNT || this == PLAN || this == VAULT || this == SERVERS
+    val isAccount: Boolean get() = this == ACCOUNT || this == VAULT || this == SERVERS
 }
 
 internal data class SettingsHomeState(
     val signedIn: Boolean = false,
     val name: String? = null,
     val email: String? = null,
-    val tier: String? = null,
     val linkLabel: String = "",
     val linkColor: Color = Color.Unspecified,
     val linkBusy: Boolean = false,
     val hosts: List<PairedHost> = emptyList(),
     val activeHostId: String? = null,
+    val hostNames: Map<String, String> = emptyMap(),
     val serverConfigured: Boolean = true,
     val version: String = "",
     val autoCheckUpdates: Boolean = true,
@@ -96,13 +97,15 @@ internal fun SettingsHome(
                             val detail = if (state.signedIn) state.email.takeIf { state.name != null } else stringResource(R.string.settings_sign_in_detail)
                             if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        if (state.signedIn && state.tier != null) MetaTag(state.tier, emphasized = true)
                         Icon(WhaleIcons.Forward, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(17.dp))
                     }
                 }
 
                 ListGroup(
                     title = stringResource(R.string.settings_group_host),
+                    trailing = if (state.hosts.isEmpty()) null else ({
+                        QuietButton(onClick = { onOpen(SettingsPage.HOSTS) }) { Text(stringResource(R.string.host_manage)) }
+                    }),
                     footer = if (state.hosts.size > 1) stringResource(R.string.settings_switch_host_hint) else null,
                 ) {
                     ListRow(
@@ -116,7 +119,7 @@ internal fun SettingsHome(
                         val active = host.id == state.activeHostId
                         RowDivider(49.dp)
                         ListRow(
-                            title = host.alias,
+                            title = state.hostNames[host.id] ?: host.alias,
                             subtitle = host.origin,
                             monoSubtitle = true,
                             icon = WhaleIcons.Host,
@@ -125,8 +128,11 @@ internal fun SettingsHome(
                             trailing = if (active) ({ Icon(WhaleIcons.Check, contentDescription = stringResource(R.string.settings_active_host), tint = colors.accent, modifier = Modifier.size(19.dp)) }) else null,
                         )
                     }
-                    if (state.hosts.isEmpty()) {
-                        RowDivider(49.dp)
+                    RowDivider(49.dp)
+                    if (state.hosts.isNotEmpty()) {
+                        ListRow(stringResource(R.string.host_add), icon = WhaleIcons.Add, iconHue = colors.accent,
+                            chevron = true, onClick = { onOpen(SettingsPage.ADD_HOST) })
+                    } else {
                         ListRow(
                             title = stringResource(R.string.settings_pair_new), subtitle = stringResource(R.string.no_paired_hosts),
                             icon = WhaleIcons.QrCode, iconHue = colors.accent, chevron = true, onClick = { onOpen(SettingsPage.CONNECTION) },
@@ -153,8 +159,6 @@ internal fun SettingsHome(
                 }
 
                 ListGroup(title = stringResource(R.string.settings_group_account)) {
-                    ListRow(stringResource(R.string.settings_plan), icon = WhaleIcons.Plan, value = state.tier, chevron = true, onClick = { onOpen(SettingsPage.PLAN) })
-                    RowDivider(49.dp)
                     ListRow(stringResource(R.string.settings_vault), icon = WhaleIcons.Vault, chevron = true, onClick = { onOpen(SettingsPage.VAULT) })
                     RowDivider(49.dp)
                     ListRow(

@@ -2,7 +2,6 @@ package dev.dsh.whale.account
 
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -14,7 +13,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import dev.dsh.whale.account.billing.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import dev.dsh.whale.core.string
 import dev.dsh.whale.core.WireJson
@@ -422,6 +420,65 @@ class PairingVaultAndHostLedgerTest {
         assertEquals(PairingVault.KeyState.READY, vault2.keyState())
     }
 
+    private fun localLedger(prefs: InMemoryKeyValuePrefs = InMemoryKeyValuePrefs()) = HostLedger(
+        prefs, EncryptedHostSecretVault(InMemoryKeyValuePrefs(), JvmTestCipher()), PrefsPairingOriginStore(prefs),
+    )
+
+    private fun paired(id: String, origin: String, relay: String? = null) =
+        PairedHost(id, id, origin, relay, "device-$id", 1L, 1L, vaultHostId = "vault-$id")
+
+    @Test fun officialRelayLimitIsPerHostAndNotPerAccountOrAddress() {
+        val ledger = localLedger()
+        val first = paired("first", "ws://192.168.1.2:8080", "wss://First.DSH-MARKET.COM.:443")
+        val second = paired("second", "wss://relay.chatwithai.icu")
+        ledger.add(first, "one")
+        ledger.add(second, "two")
+        ledger.add(second, "updated")
+        assertEquals("updated", ledger.token(second.id))
+        ledger.checkPairing(first.origin, first.relayOrigin)
+        for (url in listOf("wss://x.relay.chatwithai.icu", "dsh-market.com", "wss://third.dsh-market.com")) {
+            expectError(HostQuotaException::class.java) { ledger.checkPairing(url, null) }
+            expectError(HostQuotaException::class.java) { ledger.add(paired("third", url), "three") }
+            assertNull(ledger.token("third"))
+        }
+        listOf("wss://dsh-market.com.example", "wss://notdsh-market.com", "ws://192.168.2.3:8080").forEachIndexed { i, url ->
+            ledger.add(paired("private$i", url), "private")
+        }
+        repeat(20) { i -> ledger.add(paired("custom$i", "wss://r$i.example"), "ticket") }
+        assertEquals(25, ledger.hosts.size)
+        val held = ledger.host("custom0")!!
+        expectError(HostQuotaException::class.java) {
+            ledger.add(held.copy(relayOrigin = "wss://new.dsh-market.com"), "rejected")
+        }
+        assertEquals("ticket", ledger.token(held.id))
+        assertEquals(held, ledger.host(held.id))
+        ledger.add(first.copy(relayOrigin = null), "lan")
+        ledger.add(held.copy(relayOrigin = "wss://new.dsh-market.com"), "accepted")
+        assertEquals(2, ledger.hosts.count(HostQuota::usesOfficial))
+    }
+
+    @Test fun vaultSkipsOnlyExcessOfficialEntriesAndLegacyRowsAreNotDeleted() {
+        val prefs = InMemoryKeyValuePrefs()
+        val ledger = localLedger(prefs)
+        val saved = (1..3).map { paired("host$it", "wss://h$it.dsh-market.com") }
+        prefs.putString(HostLedger.HOSTS_KEY, kotlinx.serialization.json.JsonArray(saved.map { it.toJson() }).toString())
+        ledger.setActive("host2")
+        assertTrue(ledger.officialRouteAllowed("host2"))
+        assertFalse(ledger.officialRouteAllowed("host3"))
+        var skipped = 0
+        val restored = ledger.adoptMissing(listOf(
+            PairingEntry("vh4", "ws://192.168.1.3:8000", "four", "dev4", "wss://four.dsh-market.com", savedAtEpochSeconds = 20),
+            PairingEntry("vh5", "wss://five.example", "five", "dev5", savedAtEpochSeconds = 30),
+        )) { skipped++ }
+        assertEquals(1, restored)
+        assertEquals(1, skipped)
+        assertEquals(4, ledger.hosts.size)
+        assertEquals("host2", ledger.activeId)
+        assertEquals("five", ledger.token(ledger.hosts.single { it.vaultHostId == "vh5" }.id))
+        ledger.forget("host1")
+        assertTrue(ledger.officialRouteAllowed("host3"))
+    }
+
     @Test
     fun hostLedgerTokensSecretsActiveAndQuotaAndAdoption() {
         val prefs = InMemoryKeyValuePrefs()
@@ -431,15 +488,12 @@ class PairingVaultAndHostLedgerTest {
         var tick = 1_000L
         val ledger = HostLedger(prefs, secrets, origins, nowEpochSeconds = { tick++ })
 
-        ledger.checkCanAddNewHost(AccountTier.FREE)
         val h1 = PairedHost("h1", "Mac", "ws://192.168.1.5:8099", deviceId = "d1", pairedAtEpochSeconds = 1, lastUsedAtEpochSeconds = 1, vaultHostId = "vh1")
         ledger.add(h1, "secret-bearer-1")
         assertEquals("secret-bearer-1", ledger.token("h1"))
         assertFalse(prefs.getString(HostLedger.HOSTS_KEY).orEmpty().contains("secret-bearer-1"))
         assertFalse(secretPrefs.getString("enc.secret.device-token.h1").orEmpty().contains("secret-bearer-1"))
         assertEquals("ws://192.168.1.5:8099", origins.loadOrigin())
-        expectError(HostQuotaException::class.java) { ledger.checkCanAddNewHost(AccountTier.FREE) }
-        ledger.checkCanAddNewHost(AccountTier.PLUS) // Plus allows more than 1 host
 
         val h2 = PairedHost("h2", "Mac", "wss://two.example.com", deviceId = "d2", pairedAtEpochSeconds = 2, lastUsedAtEpochSeconds = 2)
         ledger.add(h2, "secret-bearer-2")
@@ -634,107 +688,5 @@ class AccountStoreStateTest {
         assertTrue(wrongVault.isFailure)
         assertTrue(AccountApiException.TierRequired.userMessage.contains("Plus"))
         assertTrue(AccountStrings.all.values.all { it.isNotBlank() })
-    }
-}
-
-private class FakePlayGateway(
-    var productsToReturn: List<BillingProduct> = emptyList(),
-    var purchaseOutcome: PurchaseOutcome = PurchaseOutcome.UserCancelled,
-    var loadThrows: Exception? = null,
-    var purchaseThrows: Exception? = null,
-    val acknowledged: MutableList<String> = mutableListOf(),
-    var syncThrows: Exception? = null
-) : BillingGateway {
-    private val updates = kotlinx.coroutines.flow.MutableSharedFlow<dev.dsh.whale.account.billing.PurchaseOutcome>()
-    override suspend fun loadProducts(): List<dev.dsh.whale.account.billing.BillingProduct> {
-        loadThrows?.let { throw it }
-        return productsToReturn
-    }
-    override suspend fun purchase(productId: String, appAccountToken: UUID?): dev.dsh.whale.account.billing.PurchaseOutcome {
-        purchaseThrows?.let { throw it }
-        return purchaseOutcome
-    }
-    override suspend fun sync() { syncThrows?.let { throw it } }
-    override suspend fun currentEntitlementPurchases(): List<dev.dsh.whale.account.billing.StorePurchase> = emptyList()
-    override fun transactionUpdates(): kotlinx.coroutines.flow.Flow<dev.dsh.whale.account.billing.PurchaseOutcome> = updates
-    override suspend fun acknowledgePurchase(purchaseToken: String): Boolean {
-        acknowledged.add(purchaseToken)
-        return true
-    }
-}
-
-class BillingStoreNonFakeTest {
-    @Test
-    fun networkFailureOnVerificationNeverFakesSubscriptionSuccess() = runBlocking {
-        val paid = Entitlement(AccountTier.PLUS, source = "play", expiresAtEpochSeconds = 2_000_000_000L)
-        var serverOnline = true
-        var serverEntitlement = Entitlement(AccountTier.FREE, source = "none")
-        val entSource = BillingEntitlementSource {
-            if (!serverOnline) throw AccountApiException.Unreachable("offline")
-            serverEntitlement
-        }
-        val gateway = FakePlayGateway(
-            productsToReturn = listOf(BillingProduct("dev.dsh.Whale.plus.monthly", AccountTier.PLUS, "Whale Plus", "$2.99", "More hosts", 7)),
-            purchaseOutcome = PurchaseOutcome.Success("dev.dsh.Whale.plus.monthly", "order-1", "play-token-1"),
-        )
-        val verifiedTokens = mutableListOf<String>()
-        val verifier = PlayPurchaseVerifier { productId, token ->
-            verifiedTokens.add(token)
-            if (!serverOnline) throw AccountApiException.Unreachable("offline")
-            serverEntitlement
-        }
-        val store = BillingStore(
-            gateway = gateway,
-            entitlements = entSource,
-            purchaseVerifier = verifier,
-            initialAppAccountToken = UUID.fromString("00000000-0000-4000-8000-000000000099"),
-        )
-        store.loadProducts()
-        assertEquals(1, store.products.value.size)
-        assertNull(store.productsError.value)
-
-        // Server unreachable during verification -> phase Failed, entitlement stays null, never Purchased, never acked.
-        serverOnline = false
-        expectSuspendError(BillingException::class.java) { store.purchase(AccountTier.PLUS) }
-        assertTrue(store.phase.value is BillingStore.Phase.Failed)
-        assertEquals(AccountTier.FREE, store.entitlement.value?.tier ?: AccountTier.FREE)
-        assertTrue(gateway.acknowledged.isEmpty())
-
-        // Server returns free (hasn't credited Play purchase yet) -> Pending, NOT Purchased.
-        serverOnline = true
-        serverEntitlement = Entitlement(AccountTier.FREE)
-        store.purchase(AccountTier.PLUS)
-        assertTrue(store.phase.value is BillingStore.Phase.Pending)
-        assertEquals(AccountTier.FREE, store.tier)
-
-        // Server confirms plus -> Purchased(PLUS) and token acknowledged once.
-        serverEntitlement = paid
-        store.purchase(AccountTier.PLUS)
-        assertEquals(BillingStore.Phase.Purchased(AccountTier.PLUS), store.phase.value)
-        assertEquals(AccountTier.PLUS, store.tier)
-        assertEquals(listOf("play-token-1"), gateway.acknowledged)
-
-        // Unverified outcome fails explicitly.
-        val unverifiedGw = FakePlayGateway(purchaseOutcome = PurchaseOutcome.Unverified("p", "bad signature"))
-        val store2 = BillingStore(unverifiedGw, entitlements = entSource, initialAppAccountToken = UUID.randomUUID())
-        expectSuspendError(BillingException.Unverified::class.java) { store2.purchase(AccountTier.PLUS) }
-        assertTrue(store2.phase.value is BillingStore.Phase.Failed)
-    }
-
-    @Test
-    fun unsignedInAndProductLoadFailureAndPlayUnavailable() = runBlocking {
-        val gw = FakePlayGateway(loadThrows = BillingException.PlayUnavailable("no play"))
-        val store = BillingStore(gw)
-        store.loadProducts()
-        assertTrue(store.products.value.isEmpty())
-        assertNotNull(store.productsError.value)
-        expectSuspendError(BillingException.NotSignedIn::class.java) { store.purchase(AccountTier.PLUS) }
-        assertFalse(store.phase.value is BillingStore.Phase.Purchased)
-
-        val gw2 = FakePlayGateway(purchaseThrows = BillingException.PlayUnavailable("no play services"))
-        val store2 = BillingStore(gw2, initialAppAccountToken = UUID.randomUUID())
-        expectSuspendError(BillingException.PlayUnavailable::class.java) { store2.purchase(AccountTier.PRO) }
-        assertTrue(store2.phase.value is BillingStore.Phase.Failed)
-        assertEquals(AccountTier.FREE, store2.tier)
     }
 }

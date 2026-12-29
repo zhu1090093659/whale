@@ -84,6 +84,21 @@ jobs:
             exit 1
           fi
           printf %s "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+      - name: Configure optional Android push
+        env:
+          FCM_CONFIG: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          node <<'NODE'
+          if (!process.env.FCM_CONFIG) process.exit(0);
+          const bytes = Buffer.from(process.env.FCM_CONFIG, "base64");
+          let config;
+          try { config = JSON.parse(bytes.toString("utf8")); } catch {}
+          if (!Array.isArray(config?.client) || config.private_key ||
+              !config.client.some(c => c?.client_info?.android_client_info?.package_name === "dev.dsh.whale")) {
+            throw new Error("Expected the Firebase Android client configuration for dev.dsh.whale");
+          }
+          require("node:fs").writeFileSync("app/google-services.json", bytes, { mode: 0o600, flag: "wx" });
+          NODE
       - name: Build the signed APK
         env:
           WHALE_VERSION_NAME: ${{ steps.version.outputs.version_name }}
@@ -135,6 +150,6 @@ jobs:
           else
             gh release create "$TAG" "$FILE" "$FILE.sha256" --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$OUT_FILE" --prerelease
           fi
-      - name: Remove the key
+      - name: Remove temporary release configuration
         if: ${{ always() }}
-        run: rm -f "$RUNNER_TEMP/release.keystore"
+        run: rm -f "$RUNNER_TEMP/release.keystore" app/google-services.json

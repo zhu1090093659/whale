@@ -276,19 +276,9 @@ class AccountApiHttpTest {
             expectHttpError(AccountApiException.Suspended::class.java) { authed.relayGrant() }
             server.takeRequest(3, TimeUnit.SECONDS)!!
 
-            // syncPlayPurchase refuses an empty/unconfigured path rather than inventing a route.
-            expectHttpError(AccountApiException.ServiceNotConfigured::class.java) {
-                authed.syncPlayPurchase("", "plus.prod", "pt")
-            }
-            server.enqueue(MockResponse().setResponseCode(200).setBody("{\"entitlement\":{\"tier\":\"pro\"}}"))
-            val playEnt = authed.syncPlayPurchase("/v1/billing/googleplay/sync", "pro.prod", "pt")
-            assertEquals(AccountTier.PRO, playEnt.tier)
-            server.takeRequest(3, TimeUnit.SECONDS)!!
-
-            // Default AccountBillingEntitlements without playSyncPath only reads /v1/me (never hits appstore sync with Play tokens).
+            // Android refreshes the shared account profile without a purchase or store sync.
             server.enqueue(MockResponse().setResponseCode(200).setBody(profileBody("free")))
-            val source = dev.dsh.whale.account.billing.AccountBillingEntitlements(sessionApiProvider = { authed }, playSyncPath = null)
-            val verifiedEnt = source.verifyPurchase("plus.prod", "play-token")
+            val verifiedEnt = authed.fetchEntitlement()
             assertEquals(AccountTier.FREE, verifiedEnt.tier)
             val meReq = server.takeRequest(3, TimeUnit.SECONDS)!!
             assertEquals("GET", meReq.method)

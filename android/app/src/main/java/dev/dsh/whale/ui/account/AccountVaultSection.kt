@@ -71,6 +71,7 @@ import dev.dsh.whale.account.EncryptedHostSecretVault
 import dev.dsh.whale.account.EncryptedVaultKeyStore
 import dev.dsh.whale.account.HostCredentialVault
 import dev.dsh.whale.account.HostLedger
+import dev.dsh.whale.account.HostQuotaException
 import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.account.PairingEntry
 import dev.dsh.whale.account.PairingVault
@@ -156,7 +157,9 @@ internal fun AccountVaultSection(
         ledgerVersion++
         if (adoptMissing) {
             val hadActive = ledger.activeId != null
-            val added = withContext(Dispatchers.IO) { ledger.adoptMissing(report.entries) }
+            var limited = false
+            val added = withContext(Dispatchers.IO) { ledger.adoptMissing(report.entries) { limited = true } }
+            if (limited) vaultError = context.getString(R.string.account_ui_err_host_quota)
             if (added > 0) {
                 ledgerVersion++
                 if (!hadActive) {
@@ -195,7 +198,9 @@ internal fun AccountVaultSection(
             val hadActive = ledger.activeId != null
             val report = withContext(Dispatchers.IO) { vaultToUse.restoreReport() }
             vaultReport = report
-            val added = withContext(Dispatchers.IO) { ledger.adoptMissing(report.entries) }
+            var limited = false
+            val added = withContext(Dispatchers.IO) { ledger.adoptMissing(report.entries) { limited = true } }
+            if (limited) vaultError = context.getString(R.string.account_ui_err_host_quota)
             ledgerVersion++
             if (!hadActive && added > 0) {
                 val active = withContext(Dispatchers.IO) { syncActiveHostCredentials(context, ledger) }
@@ -412,7 +417,7 @@ internal fun AccountVaultSection(
                                             launchVault(onError = { e -> vaultError = resolveAccountError(context, e) }) {
                                                 vaultActionBusy = true
                                                 try {
-                                                    withContext(Dispatchers.IO) { ledger.adoptMissing(listOf(entry)) }
+                                                    withContext(Dispatchers.IO) { ledger.adoptMissing(listOf(entry)) { throw HostQuotaException() } }
                                                     val local = withContext(Dispatchers.IO) {
                                                         ledger.hosts.firstOrNull { h -> h.vaultHostId == entry.hostId && entry.hostId.isNotEmpty() }
                                                             ?: ledger.hosts.firstOrNull { h -> h.origin == entry.origin }

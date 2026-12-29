@@ -5,15 +5,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import dev.dsh.whale.R
 import dev.dsh.whale.account.AccountStrings
-import dev.dsh.whale.account.AccountTier
 import dev.dsh.whale.account.OAuthStrings
 import dev.dsh.whale.account.ServiceAddressException
 import dev.dsh.whale.account.VaultStrings
-import dev.dsh.whale.account.billing.BillingStrings
 
 /**
  * Display-time localization for domain-published English error/notice copy. Domain objects
- * (AccountStrings, BillingStrings, VaultStrings, OAuthStrings) and pure JVM helpers keep their
+ * (AccountStrings, VaultStrings, OAuthStrings) and pure JVM helpers keep their
  * English strings and unit-test semantics; Compose surfaces resolve matching copy via resources.
  */
 private val accountDomainTextResources: Map<String, Int> = mapOf(
@@ -53,13 +51,6 @@ private val accountDomainTextResources: Map<String, Int> = mapOf(
     OAuthStrings.APPLE_MISSING_ID_TOKEN to R.string.account_ui_oauth_apple_missing_id_token,
     OAuthStrings.APPLE_UNAVAILABLE to R.string.account_ui_oauth_apple_unavailable,
 
-    BillingStrings.PRODUCT_UNAVAILABLE to R.string.account_ui_billing_product_unavailable,
-    BillingStrings.UNVERIFIED to R.string.account_ui_billing_unverified,
-    BillingStrings.NOT_SIGNED_IN to R.string.account_ui_billing_not_signed_in,
-    BillingStrings.PLAY_UNAVAILABLE to R.string.account_ui_billing_play_unavailable,
-    BillingStrings.SERVER to R.string.account_ui_billing_server,
-    BillingStrings.SERVER_NOT_CONFIRMED to R.string.account_ui_billing_server_not_confirmed,
-    BillingStrings.LOADING_PRODUCTS_FAILED to R.string.account_ui_billing_loading_products_failed,
 
     VaultStrings.KEY_MISSING to R.string.account_ui_vault_err_key_missing,
     VaultStrings.BAD_KEY_LENGTH to R.string.account_ui_vault_err_bad_key_length,
@@ -80,9 +71,6 @@ private val accountDomainTextResources: Map<String, Int> = mapOf(
     "The request failed. Try again." to R.string.account_ui_err_request_failed_fallback,
     "The server address couldn't be saved." to R.string.account_ui_addr_err_could_not_save,
     "The server address probe failed" to R.string.account_ui_addr_probe_failed,
-    "Your free trial has ended" to R.string.account_ui_plan_trial_ended,
-    "Couldn't load your plan" to R.string.account_ui_plan_could_not_load,
-    "No active subscription" to R.string.account_ui_plan_no_active_sub,
 )
 
 @Composable
@@ -102,10 +90,4 @@ internal fun resolveAccountError(context: Context, error: Throwable): String = w
     is ServiceAddressException.SchemeNotHttps -> context.getString(R.string.account_ui_addr_err_scheme_https, error.scheme)
     is ServiceAddressException.PathNotAllowed -> context.getString(R.string.account_ui_addr_err_no_path, error.path)
     else -> localizedAccountText(context, AccountUiLogic.errorMessage(error)) ?: AccountUiLogic.errorMessage(error)
-}
-
-@Composable
-internal fun accountTierDisplayTitle(tier: AccountTier): String = when (tier) {
-    AccountTier.FREE -> stringResource(R.string.account_ui_free)
-    AccountTier.PLUS, AccountTier.PRO -> tier.title
 }

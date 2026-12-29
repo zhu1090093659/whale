@@ -150,7 +150,7 @@
     <string name="ops_tap_for_30_min_overnight_windows_such_as_22_00_0">Tap for +30 min; overnight windows such as 22:00-07:00 are supported</string>
     <string name="ops_end">End</string>
     <string name="ops_muted_sessions">Muted sessions (</string>
-    <string name="ops_per_host_push_status">Push by host</string>
+    <string name="ops_per_host_push_status">Notification settings by host</string>
     <string name="ops_no_paired_hosts">No paired hosts</string>
     <string name="ops_multi_host_push">Inbox &amp; notifications</string>
     <string name="ops_cross_host_approvals_questions_and_failures_with">Cross-host approvals, questions and failures with host-aware deep links</string>
@@ -341,10 +341,8 @@
     <string name="ops_revoke_device_body">This device will no longer be able to connect to %1$s.</string>
     <string name="ops_revoked_device">Revoked %1$s.</string>
     <string name="ops_unknown_word">unknown</string>
-    <string name="ops_fcm_not_configured_footer">This build has no background push. Foreground alerts and settings sync on supported hosts still work.</string>
+    <string name="ops_notification_delivery_footer">This build has no background push. Foreground alerts and settings sync on supported hosts still work.</string>
     <string name="ops_prefs_synced_footer">Offline hosts use the last synced settings until they reconnect.</string>
-    <string name="ops_fcm_off">Background push off</string>
-    <string name="ops_registered">Push registered</string>
     <string name="ops_idle">Idle</string>
     <string name="ops_pending">pending</string>
     <string name="ops_multi_host_footer">Aggregate approvals/questions across paired hosts; per-host push registration and preferences.</string>
@@ -410,9 +408,8 @@
     <string name="ops_pair_hint">Pair a host in Settings to get started.</string>
     <string name="ops_forget_q">Forget %1$s on this phone?</string>
     <string name="ops_revoke_host_q">Revoke this phone on %1$s?</string>
-    <string name="ops_push_pending">Registration pending</string>
-    <string name="ops_push_failed">Push registration failed</string>
-    <string name="ops_push_unsupported">Push unsupported</string>
+    <string name="ops_push_failed">Settings sync failed</string>
+    <string name="ops_push_unsupported">Settings sync unsupported</string>
     <string name="ops_prefs_pending">Settings pending</string>
     <string name="ops_quiet_hint">Approvals and questions still notify you.</string>
     <string name="ops_quiet_equal">Quiet hours are inactive when the start and end times match.</string>
@@ -429,4 +426,12 @@
     <string name="ops_available_count">%1$d/%2$d available</string>
     <string name="ops_command">Command</string>
     <string name="ops_untitled_session">Untitled · %1$s</string>
+    <string name="ops_notifications_disabled">Notifications are disabled. Allow notifications for Whale in system settings.</string>
+    <string name="ops_fcm_no_services">Google Play services are unavailable on this device. Local alerts still work while connected.</string>
+    <string name="ops_fcm_starting">Starting background push. Local alerts still work while connected.</string>
+    <string name="ops_fcm_token_failed">Background push is temporarily unavailable. Local alerts still work while connected.</string>
+    <string name="ops_fcm_registered">Push registered</string>
+    <string name="ops_fcm_unsupported">Push unsupported by host</string>
+    <string name="ops_fcm_failed">Push registration failed</string>
+    <string name="ops_fcm_pending">Push registration pending</string>
 </resources>

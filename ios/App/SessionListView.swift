@@ -23,6 +23,7 @@ struct SessionListView: View {
   @State private var createdSessionID: String?
   @State private var renaming: RenameSession?
   @State private var archiving: ArchiveTarget?
+  @State private var showingArchived = false
   @State private var menuNotice: AppNotice?
   @State private var showingInbox = false
   @State private var pendingInboxItem: PendingInbox.Item?
@@ -35,10 +36,13 @@ struct SessionListView: View {
     let id: String
     let name: String
     let isRunning: Bool
+    let descendants: Set<String>
+    let store: SessionStore
   }
   @AppStorage("WhaleManualRosterOrder") private var manualOrderRaw = ""
   var body: some View {
     let all = rosterSessions
+    let visible = all.filter { $0.archived != true && (!filters.hideSubagent || !$0.isSubagent) }
     let run = model.sessionRun
     let inbox = RosterInbox.read(model: model, sessions: all, run: run)
     let memo = rosterMemo.resolve(sessions: all, query: rosterQuery, run: run, inbox: inbox)
@@ -81,8 +85,8 @@ struct SessionListView: View {
         {
           RosterControls(
             count: Roster.topLevelRowCount(sections),
-            total: Roster.topLevelSessionCount(all),
-            runningCount: inbox.runningCount,
+            total: Roster.topLevelSessionCount(visible),
+            runningCount: visible.filter { run.isRunning($0.id) }.count,
             runningOnly: runningChip,
             grouping: groupingSelection,
             ordering: orderingSelection,
@@ -94,6 +98,7 @@ struct SessionListView: View {
               showingSearch = true
               searchFocused = true
             },
+            onShowArchived: { showingArchived = true },
             onShowHosts: {
               pickedHost = nil
               showingHostSwitcher = true
@@ -108,7 +113,7 @@ struct SessionListView: View {
       }
       switch RosterRender.body(
         rowCount: flat.count,
-        sessionsEmpty: model.store.sessions.isEmpty,
+        sessionsEmpty: visible.isEmpty,
         link: model.store.link,
         rosterAsked: rosterAsked
       ) {
@@ -233,19 +238,13 @@ struct SessionListView: View {
       .sheet(item: $renaming) { target in
         RenameSessionSheet(target: target)
       }
-      .confirmationDialog(
-        "Archive this session?",
-        isPresented: Binding(
-          get: { archiving != nil },
-          set: { if !$0 { archiving = nil } }
-        ),
-        presenting: archiving
-      ) { target in
-        Button("Archive", role: .destructive) { archive(target) }
-        Button("Cancel", role: .cancel) { archiving = nil }
-      } message: { target in
-        Text(RosterRowMenu.archiveMessage(isRunning: target.isRunning, name: target.name))
+      .sheet(item: $archiving) { target in
+        ArchiveSessionSheet(name: target.name, isRunning: target.isRunning, count: target.descendants.count) { include in
+          archive(target, includeChildren: include)
+        }
+        .presentationDetents([.medium, .large])
       }
+      .sheet(isPresented: $showingArchived) { ArchivedSessionsSheet(store: model.store) }
       .sheet(isPresented: $showingInbox, onDismiss: landPendingInboxItem) {
         PendingInboxSheet { item in
           pendingInboxItem = item
@@ -254,7 +253,7 @@ struct SessionListView: View {
       }
       .sheet(isPresented: $showingHostSwitcher, onDismiss: switchToPickedHost) {
         HostSwitcherSheet { host in
-          pickedHost = HostPick(id: host.id, alias: host.alias)
+          pickedHost = HostPick(id: host.id, alias: model.hostDisplayName(host))
           showingHostSwitcher = false
         }
       }
@@ -397,7 +396,10 @@ struct SessionListView: View {
     case .rename: renaming = RenameSession(id: row.id, current: model.store.titles[row.id] ?? "")
     case .fork:
       Task { await fork(row) }
-    case .archive: archiving = ArchiveTarget(id: row.id, name: row.label, isRunning: row.isRunning)
+    case .archive:
+      let children: [String] = model.store.rosterIsCached ? [] : Roster.subagentDescendants(rosterSessions, of: row.id)
+      archiving = ArchiveTarget(id: row.id, name: row.label, isRunning: row.isRunning,
+                                descendants: Set(children), store: model.store)
     case .copySessionID:
       UIPasteboard.general.string = row.id
       BoardHaptics.notify(succeeded: true)
@@ -417,9 +419,14 @@ struct SessionListView: View {
     await model.store.refreshSessions()
     openSession(childID)
   }
-  private func archive(_ target: ArchiveTarget) {
+  private func archive(_ target: ArchiveTarget, includeChildren: Bool) {
     archiving = nil
-    Task { await reportMenu(await model.store.archiveSession(target.id, stopActivity: target.isRunning)) }
+    Task {
+      guard target.store === model.store else { return }
+      let outcome = await target.store.archiveSession(target.id, stopActivity: target.isRunning,
+        subagentIDs: includeChildren ? target.descendants : [])
+      if target.store === model.store { reportMenu(outcome) }
+    }
   }
   private static func refusal(_ text: String, raw: String?) -> AppNotice {
     AppNotice(kind: .failure, failure: DSFailure(text: text, raw: raw))
@@ -675,7 +682,7 @@ struct SessionListView: View {
             query = ""
             runningOnly = false
             focusRowID = nil
-            setScope { $0.filters = RosterFilters() }
+            setScope { $0.filters = RosterFilters(hideSubagent: true) }
             searchFocused = false
             showingSearch = false
           }
@@ -732,6 +739,66 @@ private struct PairPromptRow: View {
     .accessibilityHint(String(localized: "Opens the pairing screen"))
   }
 }
+private struct ArchiveSessionSheet: View {
+  let name: String
+  let isRunning: Bool
+  let count: Int
+  let confirm: (Bool) -> Void
+  @State private var includeChildren = true
+  var body: some View {
+    DSSheetScaffold(title: "Archive this session?") {
+      Form {
+        Text(RosterRowMenu.archiveMessage(isRunning: isRunning, name: name))
+        if count > 0 {
+          Toggle("Also archive subagent runs (\(count))", isOn: $includeChildren).tint(DSColor.accent)
+            .accessibilityIdentifier("archive-subagents")
+        }
+        Button("Archive", role: .destructive) { confirm(includeChildren) }
+      }
+      .scrollContentBackground(.hidden).dsCanvas()
+    }
+  }
+}
+
+private struct ArchivedSessionsSheet: View {
+  let store: SessionStore
+  @State private var restoring: String?
+  @State private var error: String?
+  private var ids: [String] {
+    let archived = store.sessions.filter { $0.archived == true }.map(\.id)
+    let children = Set(store.sessions.filter(\.isSubagent).map(\.id))
+    var seen = Set<String>()
+    return (archived + (store.workspaces?.archivedSessionIDs ?? [])).filter { !children.contains($0) && seen.insert($0).inserted }
+  }
+  var body: some View {
+    DSSheetScaffold(title: "Archived sessions") {
+      List {
+        if let error { Text(error).foregroundStyle(DSColor.danger) }
+        if ids.isEmpty { Text("No archived sessions").foregroundStyle(DSColor.secondaryLabel) }
+        ForEach(ids, id: \.self) { id in
+          let session = store.sessions.first { $0.id == id }
+          let label = session.map { Roster.label(for: $0, names: store.titles) } ?? store.titles[id] ?? id
+          HStack {
+            Text(label).lineLimit(2)
+            Spacer()
+            Button("Restore") {
+              restoring = id
+              Task {
+                let result = await store.unarchiveSession(id)
+                error = result.report
+                restoring = nil
+              }
+            }
+            .disabled(restoring != nil || !store.link.isLive)
+          }
+        }
+      }
+      .scrollContentBackground(.hidden).dsCanvas()
+      .task { await store.loadWorkspaces() }
+    }
+  }
+}
+
 private struct RosterControls: View {
   let count: Int
   let total: Int
@@ -744,6 +811,7 @@ private struct RosterControls: View {
   let canReorder: Bool
   let menuValue: String
   let onSearch: () -> Void
+  let onShowArchived: () -> Void
   let onShowHosts: () -> Void
   @Environment(AppModel.self) private var model
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -809,7 +877,8 @@ private struct RosterControls: View {
       filters: $filters,
       editMode: $editMode,
       canReorder: canReorder,
-      value: menuValue
+      value: menuValue,
+      onShowArchived: onShowArchived
     )
   }
   private var countText: String {
@@ -830,6 +899,7 @@ private struct RosterMenu: View {
   @Binding var editMode: EditMode
   let canReorder: Bool
   let value: String
+  let onShowArchived: () -> Void
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     Menu {
@@ -850,6 +920,7 @@ private struct RosterMenu: View {
           }
         }
       }
+      Button("Archived sessions", action: onShowArchived)
       Section("Filter") {
         Toggle("Hide blank sessions", isOn: $filters.hideBlank)
         Toggle("Hide subagent sessions", isOn: $filters.hideSubagent)

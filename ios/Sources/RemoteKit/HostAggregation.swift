@@ -181,8 +181,9 @@ public struct HostAggregateSummary: Equatable, Sendable {
     failureText: String? = nil
   ) -> HostAggregateSummary {
     let visible = rawSessions.filter { $0.archived != true }
+    let running = Roster.runningIDs(visible)
     let rows = visible.map {
-      HostSessionSummaryRow(hostID: hostID, sessionID: $0.id, title: $0.title, running: $0.agentRunning, updatedAt: $0.updatedAt)
+      HostSessionSummaryRow(hostID: hostID, sessionID: $0.id, title: $0.title, running: !$0.isSubagent && running.contains($0.id), updatedAt: $0.updatedAt)
     }
     let approvals = rawApprovals.filter { !$0.isSettled && !$0.id.isEmpty && !$0.sessionID.isEmpty }.map {
       HostApprovalSummary(hostID: hostID, approvalID: $0.id, sessionID: $0.sessionID, toolName: $0.toolName, summary: $0.summary, createdAt: $0.createdAt)

@@ -69,6 +69,9 @@ fun SessionsRoute(
     onOpenConnection: () -> Unit = {},
     isTabActive: Boolean = true,
     onConversationOpenChange: (Boolean) -> Unit = {},
+    activeHostName: String? = null,
+    hostAttention: Int = 0,
+    onOpenHosts: () -> Unit = {},
 ) {
     val state by sessionStore.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -317,6 +320,9 @@ fun SessionsRoute(
                         }
                     } else {
                         SessionRosterPane(
+                            activeHostName = activeHostName,
+                            hostAttention = hostAttention,
+                            onOpenHosts = onOpenHosts,
                             sessionStore = sessionStore,
                             state = state,
                             filter = filter,
@@ -336,6 +342,9 @@ fun SessionsRoute(
                 } else {
                     Row(modifier = Modifier.fillMaxSize()) {
                         SessionRosterPane(
+                            activeHostName = activeHostName,
+                            hostAttention = hostAttention,
+                            onOpenHosts = onOpenHosts,
                             sessionStore = sessionStore,
                             state = state,
                             filter = filter,

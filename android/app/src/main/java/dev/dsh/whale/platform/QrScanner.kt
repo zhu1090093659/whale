@@ -1,8 +1,6 @@
 package dev.dsh.whale.platform
 
-import android.annotation.SuppressLint
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -11,37 +9,64 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.common.InputImage
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.ReaderException
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.parse
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 data class QrScanResult(val raw: String, val token: BootstrapToken)
 
-@OptIn(ExperimentalGetImage::class)
-@SuppressLint("UnsafeOptInUsageError")
+/** CameraX supplies YUV_420_888. Read only luminance, including when rows have padding. */
+internal fun decodeQrPlane(buffer: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int): String? {
+    if (width <= 0 || height <= 0 || pixelStride <= 0 || rowStride <= 0) return null
+    val rowBytes = (width - 1L) * pixelStride + 1
+    if (rowBytes > rowStride || (height - 1L) * rowStride + rowBytes > buffer.remaining()) return null
+    val source = buffer.slice()
+    val y = ByteArray(width * height)
+    for (row in 0 until height) {
+        if (pixelStride == 1) {
+            source.position(row * rowStride)
+            source.get(y, row * width, width)
+        } else {
+            for (x in 0 until width) y[row * width + x] = source.get(row * rowStride + x * pixelStride)
+        }
+    }
+    val image = PlanarYUVLuminanceSource(y, width, height, 0, 0, width, height, false)
+    return try {
+        QRCodeReader().decode(BinaryBitmap(HybridBinarizer(image))).text
+    } catch (_: ReaderException) {
+        null // No readable code in this frame. Keep scanning.
+    }
+}
+
 @Composable
 fun QrScanner(onToken: (QrScanResult) -> Unit, onError: (String) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember { PreviewView(context) }
     val accepted = remember { AtomicBoolean(false) }
+    val disposed = remember { AtomicBoolean(false) }
+    val currentToken = rememberUpdatedState(onToken)
+    val main = remember(context) { ContextCompat.getMainExecutor(context) }
     val providerState = remember { mutableStateOf<ProcessCameraProvider?>(null) }
-    val scannerState = remember { mutableStateOf<com.google.mlkit.vision.barcode.BarcodeScanner?>(null) }
     val executor = remember { Executors.newSingleThreadExecutor() }
     LaunchedEffect(Unit) {
         try {
@@ -55,30 +80,29 @@ fun QrScanner(onToken: (QrScanResult) -> Unit, onError: (String) -> Unit, modifi
             }
             val cameraProvider = providerState.value ?: return@LaunchedEffect
             val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
-            val scanner = BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
-            scannerState.value = scanner
             val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
             analysis.setAnalyzer(executor) { proxy ->
-                val media = proxy.image
-                if (media == null || accepted.get()) {
+                try {
+                    if (disposed.get() || accepted.get()) return@setAnalyzer
+                    val plane = proxy.planes.firstOrNull() ?: return@setAnalyzer
+                    val raw = decodeQrPlane(plane.buffer, proxy.width, proxy.height, plane.rowStride, plane.pixelStride)
+                        ?: return@setAnalyzer
+                    val token = BootstrapToken.parse(raw) ?: return@setAnalyzer
+                    if (accepted.compareAndSet(false, true)) main.execute {
+                        if (!disposed.get()) currentToken.value(QrScanResult(raw, token))
+                    }
+                } finally {
                     proxy.close()
-                } else {
-                    scanner.process(InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees))
-                        .addOnSuccessListener { codes ->
-                            val raw = codes.firstNotNullOfOrNull { it.rawValue } ?: return@addOnSuccessListener
-                            val token = BootstrapToken.parse(raw)
-                            if (token != null && accepted.compareAndSet(false, true)) onToken(QrScanResult(raw, token))
-                        }
-                        .addOnFailureListener { onError(it.message ?: "QR scanning failed") }
-                        .addOnCompleteListener { proxy.close() }
                 }
             }
             cameraProvider.unbindAll()
             cameraProvider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (error: Throwable) {
             onError(error.message ?: "the camera could not start")
         }
     }
-    DisposableEffect(Unit) { onDispose { providerState.value?.unbindAll(); scannerState.value?.close(); executor.shutdown() } }
+    DisposableEffect(Unit) { onDispose { disposed.set(true); providerState.value?.unbindAll(); executor.shutdown() } }
     AndroidView(factory = { previewView }, modifier = modifier.fillMaxSize())
 }

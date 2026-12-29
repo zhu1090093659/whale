@@ -8,6 +8,7 @@ import dev.dsh.whale.core.array
 import dev.dsh.whale.core.bool
 import dev.dsh.whale.core.obj
 import dev.dsh.whale.core.string
+import dev.dsh.whale.host.PushPreferencesWire
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -23,6 +24,7 @@ class NotificationCoordinator(
     private val client: BridgeClient,
     private val notifications: NotificationController,
     private val scope: CoroutineScope,
+    private val sync: HostPreferenceSync,
 ) {
     private val visibleSessions = MutableStateFlow<Set<String>>(emptySet())
     @Volatile private var appInForeground = true
@@ -62,7 +64,7 @@ class NotificationCoordinator(
         visibleSessions.update { if (visible) it + sessionId else it - sessionId }
         if (visible) {
             synchronized(lock) { turnJobs.remove(sessionId) }?.cancel()
-            notifications.cancel(NotificationController.turnKey(sessionId))
+            notifications.cancel(NotificationController.turnKey(sessionId, sync.activeHostId))
         }
     }
 
@@ -74,26 +76,31 @@ class NotificationCoordinator(
         }
     }
 
-    private fun isVisible(sessionId: String): Boolean = appInForeground && sessionId in visibleSessions.value
+    internal fun isVisible(sessionId: String): Boolean = appInForeground && sessionId in visibleSessions.value
+
+    private fun shouldNotify(event: String, session: String): Boolean =
+        PushPreferencesWire.shouldDeliverLocally(sync.preferences.value, event, session)
 
     private fun approval(payload: JsonObject) {
         val session = payload.string("sessionId") ?: return
         val id = payload.string("id") ?: return
-        val key = NotificationController.approvalKey(id)
+        val hostId = sync.activeHostId
+        val key = NotificationController.approvalKey(id, hostId)
         if (payload.string("state") == "settled") {
             synchronized(lock) { shownApprovals.remove(key) }
             notifications.cancel(key)
             return
         }
-        if (isVisible(session)) return
+        if (isVisible(session) || !shouldNotify("approval", session)) return
         synchronized(lock) { shownApprovals += key }
-        notifications.showApproval(session, id, payload.string("summary") ?: "A tool needs approval", payload.string("toolName") ?: "DSH")
+        notifications.showApproval(session, id, payload.string("summary") ?: "A tool needs approval", payload.string("toolName") ?: "DSH", hostId = hostId)
     }
 
     private fun questions(payload: JsonObject) {
         val session = payload.string("sessionId") ?: return
         val call = payload.string("callId") ?: return
-        val prefix = "question:$session/$call:"
+        val hostId = sync.activeHostId
+        val prefix = NotificationController.questionNotificationKey(session, call, "", hostId)
         val stamp = synchronized(lock) { ++questionStamp }
         val rows = payload.array("questions")?.mapNotNull { it as? JsonObject }.orEmpty()
         if (payload.string("state") == "settled") {
@@ -114,9 +121,9 @@ class NotificationCoordinator(
             val quickActions = rows.size == 1 && question.bool("multiSelect") != true && options.size <= 2
             synchronized(lock) {
                 questionVersions[key] = stamp
-                if (!isVisible(session)) {
+                if (!isVisible(session) && shouldNotify("question", session)) {
                     shownQuestions += key
-                    notifications.showQuestion(session, call, id, question.string("question").orEmpty(), options, quickActions)
+                    notifications.showQuestion(session, call, id, question.string("question").orEmpty(), options, quickActions, hostId = hostId)
                 }
             }
         }
@@ -124,6 +131,7 @@ class NotificationCoordinator(
 
     private suspend fun reconcileQuestions() = reconcileMutex.withLock {
         if (!client.hostCapabilities.value.contains(ProtocolV1.Capability.QUESTION_LIST)) return@withLock
+        val hostId = sync.activeHostId
         val started = synchronized(lock) { questionStamp to waitingEpoch }
         val answer = try {
             client.request(ProtocolV1.Method.QUESTION_LIST)
@@ -147,11 +155,12 @@ class NotificationCoordinator(
             for (item in questions) {
                 val question = item as? JsonObject ?: return@withLock
                 val id = question.string("id") ?: return@withLock
-                if (!listed.add("question:$session/$call:$id")) return@withLock
+                if (!listed.add(NotificationController.questionNotificationKey(session, call, id, hostId))) return@withLock
             }
             payloads += payload
         }
-        payloads.forEach { replayQuestions(it, started.first, started.second) }
+        if (hostId != sync.activeHostId) return@withLock
+        payloads.forEach { replayQuestions(it, started.first, started.second, hostId) }
         synchronized(lock) {
             if (started.second == waitingEpoch) {
                 val stale = shownQuestions.filter { it !in listed && (questionVersions[it] ?: 0L) <= started.first }
@@ -163,20 +172,20 @@ class NotificationCoordinator(
         }
     }
 
-    private fun replayQuestions(payload: JsonObject, started: Long, epoch: Long) {
+    private fun replayQuestions(payload: JsonObject, started: Long, epoch: Long, hostId: String?) {
         val session = payload.string("sessionId") ?: return
         val call = payload.string("callId") ?: return
         val rows = payload.array("questions")?.mapNotNull { it as? JsonObject }.orEmpty()
         rows.forEach { question ->
             val id = question.string("id") ?: return@forEach
-            val key = "question:$session/$call:$id"
+            val key = NotificationController.questionNotificationKey(session, call, id, hostId)
             val options = question.array("options")?.mapNotNull { (it as? JsonObject)?.string("label") }.orEmpty()
             val quickActions = rows.size == 1 && question.bool("multiSelect") != true && options.size <= 2
             synchronized(lock) {
                 val freshLiveEventWon = (questionVersions[key] ?: 0L) > started
-                if (epoch == waitingEpoch && !freshLiveEventWon && !isVisible(session)) {
+                if (epoch == waitingEpoch && !freshLiveEventWon && !isVisible(session) && shouldNotify("question", session)) {
                     shownQuestions += key
-                    notifications.showQuestion(session, call, id, question.string("question").orEmpty(), options, quickActions)
+                    notifications.showQuestion(session, call, id, question.string("question").orEmpty(), options, quickActions, hostId = hostId)
                 }
             }
         }
@@ -196,13 +205,14 @@ class NotificationCoordinator(
         val session = payload.string("sessionId") ?: return
         synchronized(lock) { turnJobs.remove(session) }?.cancel()
         if (payload.string("kind") != "turn-end" || isVisible(session)) return
+        val hostId = sync.activeHostId
         val failed = payload.string("reason") != "completed"
         lateinit var job: Job
         job = scope.launch {
             delay(1_500)
-            if (!isVisible(session)) {
-                if (failed) notifications.showTurn(session, "Session ended with an error", "Open Whale to inspect the host state")
-                else notifications.showTurn(session, "Session finished", "A DSH session is ready for your review")
+            if (hostId == sync.activeHostId && !isVisible(session) && shouldNotify("turn", session)) {
+                if (failed) notifications.showTurn(session, "Session ended with an error", "Open Whale to inspect the host state", hostId)
+                else notifications.showTurn(session, "Session finished", "A DSH session is ready for your review", hostId)
             }
             synchronized(lock) { if (turnJobs[session] === job) turnJobs.remove(session) }
         }

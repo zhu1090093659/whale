@@ -3,6 +3,8 @@
 Status: 生效中（2026-10-23 收口）。本文件是**契约**：账号 API、SQLite 表结构、StoreKit 产品与权益规则、配对 vault 格式、iOS 侧接缝类型。
 一次变更的取舍理由归 `.agents/notes/`，这里只写双方要对齐的东西。
 
+> 平台范围（2026-12-29）：登录墙、StoreKit 和订阅档位限额适用于 iOS。当前 Android 无需登录即可配对，不接入付费订阅，按构建配置及设备条件可选用 FCM；仅在本地对官方中继限制 2 台，自建中继和纯局域网宿主不限数量，见 [Android 架构 §5](android-architecture.md#5-宿主限额与本地通知)。本地宿主数与云端保险库密文容量、服务端中继授权和流量限制相互独立。§10 的 FCM 用于可选后台推送；§11 的 Play 购买接口只保留服务端兼容契约。
+
 ## 1. 范围与硬约束
 
 - **登录墙**：全 App 强制。未登录进不了 `TabView`，只有一个入口 `SignInView`，以 Sign in with Apple 为主，GitHub 由实例能力决定（服务端公开端点 `GET /v1/auth/providers` 下发，拿不到则按仅 Apple 处理 / fail closed），无游客路径、无邮箱密码。**自救扩展（2026-11-02）**：这是对「只有一个入口」的非静默扩展（仍在墙内，且只在失败后出现）。当存储层失败横幅在场时（`account.failure != nil`，由 `SignInServerRow.isOffered` 判定），登录墙在重试键下方、条款上方提供一条次级自救入口（`signin-server`，链接墨色 + 当前账号服务主机名），点开自救表单（`Remote/App/Account/ServerSheet.swift`），支持修改两个服务地址或一键恢复默认地址（`ServiceAddresses.deployment`）并就地清除失败态；无失败时登录墙保持与原规格逐字一致。决策背景与取舍见决策记录 [服务器地址探测与登录墙自救入口](../.agents/notes/implemented/feature/2026-11-02-server-address-probe-and-wall-escape.md)。
@@ -516,7 +518,7 @@ push_marks(bucket TEXT PRIMARY KEY, at INTEGER NOT NULL);
 
 ## 11. Google Play 订阅（2026-12-24）
 
-Android 使用 Play Billing 客户端发起购买，但**权益只由服务端确认**。purchaseToken 不当作登录凭据，不直接映射本地付费状态；App Store 与 Play 的订阅统一进入 `subscriptions`，再由现有 `RecomputeEntitlement` 产出 `appstore` / `googleplay` / `admin` / `none` 来源。
+旧版 Android 的 Play Billing 兼容接口仍保留，但**权益只由服务端确认**。purchaseToken 不当作登录凭据，不直接映射本地付费状态；App Store 与 Play 的订阅统一进入 `subscriptions`，再由现有 `RecomputeEntitlement` 产出 `appstore` / `googleplay` / `admin` / `none` 来源。
 
 ### 11.1 已登录同步 `POST /v1/billing/googleplay/sync`
 

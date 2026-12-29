@@ -13,7 +13,6 @@
     <string name="settings_sign_in_title">Sign in to Whale</string>
     <string name="settings_sign_in_detail">Sync your plan and paired hosts across phones</string>
     <string name="settings_version">Version</string>
-    <string name="settings_plan">Subscription</string>
     <string name="settings_vault">Pairing vault</string>
     <string name="settings_servers">Server addresses</string>
     <string name="settings_back">Back to settings</string>
@@ -22,4 +21,23 @@
     <string name="settings_not_configured">Not configured</string>
     <string name="settings_connection_and_pairing">Connection and pairing</string>
     <string name="settings_open_source">Privacy policy</string>
+    <string name="host_switch">Switch host</string>
+    <string name="host_add">Add host</string>
+    <string name="host_manage">Manage hosts</string>
+    <string name="host_active_label">Current host: %1$s, %2$s</string>
+    <string name="host_running">%1$d running</string>
+    <string name="host_waiting">%1$d pending</string>
+    <string name="host_issues">%1$d issues</string>
+    <string name="host_inbox_count">%1$d requests and issues</string>
+    <string name="host_name">Host name</string>
+    <string name="host_rename">Rename on this phone</string>
+    <string name="host_pair_hint">Scan the code on another computer or paste the full pairing link with its address. Existing pairings are kept.</string>
+    <string name="host_link_required">Use a full pairing link or QR code that includes the host address.</string>
+    <string name="host_duplicate">This host is already paired. Switch to it from the host list.</string>
+    <string name="host_names_hint">Tap a host for devices and diagnostics. Use More to rename or manage pairing.</string>
+    <string name="host_quota">Official relay: %1$d/%2$d hosts · No limit on your own relay or LAN</string>
+    <string name="host_private_relay">Self-hosted relay (optional)</string>
+    <string name="host_private_relay_hint">For a bare code, enter the host’s own wss:// address. Links and QR codes already include it.</string>
+    <string name="host_invalid_relay">Use a self-hosted wss:// address with a bare code, or leave it empty for a full link.</string>
+    <string name="host_new_address">Pair the new address first. This host’s credential cannot be reused.</string>
 </resources>

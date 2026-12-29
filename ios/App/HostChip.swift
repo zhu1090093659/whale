@@ -28,7 +28,7 @@ struct HostChip: View {
     .accessibilityLabel(chipAccessibilityLabel)
     .accessibilityHint(String(localized: "Shows the devices this phone is paired with")).accessibilityIdentifier("host-chip")
   }
-  private var alias: String { model.activeHost?.alias ?? String(localized: "Devices") }
+  private var alias: String { model.activeHost.map { model.hostDisplayName($0) } ?? String(localized: "Devices") }
   private var chipAccessibilityLabel: String {
     let base = "\(alias), \(NSLocalizedString(link.label, comment: ""))"
     let overview = model.hostOverview

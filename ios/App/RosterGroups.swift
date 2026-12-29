@@ -56,7 +56,7 @@ struct RosterScope: Equatable {
   var grouping: RosterGrouping
   var ordering: RosterOrdering
   var filters: RosterFilters
-  init(grouping: RosterGrouping = .single, ordering: RosterOrdering = .recent, filters: RosterFilters = RosterFilters()) {
+  init(grouping: RosterGrouping = .single, ordering: RosterOrdering = .recent, filters: RosterFilters = RosterFilters(hideSubagent: true)) {
     self.grouping = grouping
     self.ordering = ordering
     self.filters = filters
@@ -69,7 +69,7 @@ struct RosterScope: Equatable {
     return RosterScope(
       grouping: record.grouping.flatMap(RosterGrouping.init(rawValue:)) ?? .single,
       ordering: record.ordering.flatMap(RosterOrdering.init(rawValue:)) ?? .recent,
-      filters: RosterFilters(hideBlank: record.hideBlank ?? false, hideSubagent: record.hideSubagent ?? false)
+      filters: RosterFilters(hideBlank: record.hideBlank ?? false, hideSubagent: record.hideSubagent ?? true)
     )
   }
   func save() {

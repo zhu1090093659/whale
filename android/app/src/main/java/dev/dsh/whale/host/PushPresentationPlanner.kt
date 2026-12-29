@@ -2,31 +2,35 @@ package dev.dsh.whale.host
 
 /** Pure decision for FCM data-only push rendering (kept Android-free for JVM unit tests). */
 sealed interface PushPresentation {
+    val hostId: String?
+    val hostTag: String?
+    val sessionId: String
+
     data class Approval(
-        val sessionId: String,
+        override val sessionId: String,
         val approvalId: String,
         val summary: String,
         val toolName: String,
-        val hostId: String?,
-        val hostTag: String?,
+        override val hostId: String?,
+        override val hostTag: String?,
         val actionsEnabled: Boolean,
     ) : PushPresentation
 
     data class Question(
-        val sessionId: String,
+        override val sessionId: String,
         val callId: String,
         val questionId: String,
         val question: String,
-        val hostId: String?,
-        val hostTag: String?,
+        override val hostId: String?,
+        override val hostTag: String?,
     ) : PushPresentation
 
     data class Turn(
-        val sessionId: String,
+        override val sessionId: String,
         val title: String,
         val text: String,
-        val hostId: String?,
-        val hostTag: String?,
+        override val hostId: String?,
+        override val hostTag: String?,
     ) : PushPresentation
 }
 
@@ -37,11 +41,16 @@ object PushPresentationPlanner {
         notificationBody: String? = null,
         isKnownHostId: (String) -> Boolean = { false },
         resolveHostTag: (String?) -> String? = { null },
+        singleHostId: String? = null,
     ): PushPresentation? {
         val target = HostDeepLinks.pushTarget(data) ?: return null
+        val tagged = target.hostTag?.let(resolveHostTag)
         val hostId = when {
-            target.hostId != null && isKnownHostId(target.hostId) -> target.hostId
-            else -> resolveHostTag(target.hostTag)
+            target.hostId != null && !isKnownHostId(target.hostId) -> return null
+            target.hostId != null && tagged != null && target.hostId != tagged -> return null
+            target.hostId != null -> target.hostId
+            target.hostTag != null -> tagged ?: return null
+            else -> singleHostId
         }
         val event = data["st"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: data["type"]?.trim()?.takeIf { it.isNotEmpty() }

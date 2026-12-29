@@ -314,6 +314,15 @@ struct ScheduleOpsTests {
 
 @Suite("workspace file paths, paging and store") @MainActor
 struct FileBrowserOpsTests {
+  @Test func markdownRequiresTextAndARecognizedExtension() {
+    for name in ["README.MD", "a.markdown", "a.mdown", "a.mkd", "a.mkdn"] {
+      var preview = FilePreviewModel(absolutePath: "/w/" + name, name: name)
+      #expect(preview.isMarkdown)
+      preview.mode = .binary
+      #expect(!preview.isMarkdown)
+    }
+    #expect(!FilePreviewModel(absolutePath: "/w/a.md.txt", name: "a.md.txt").isMarkdown)
+  }
   @Test func pathHelpersAndBreadcrumbs() {
     #expect(WorkspacePath.isAbsolute("/a/b"))
     #expect(WorkspacePath.isAbsolute("C:\\work\\src"))

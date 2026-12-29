@@ -4,12 +4,13 @@ import android.Manifest
 import android.app.Application
 import android.app.NotificationManager
 import androidx.core.app.NotificationManagerCompat
-import dev.dsh.whale.BuildConfig
+import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.core.BridgeClient
 import dev.dsh.whale.core.BridgeSignal
 import dev.dsh.whale.core.EventLog
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.ProtocolV1
+import dev.dsh.whale.core.string
 import dev.dsh.whale.host.HostPushPreferences
 import dev.dsh.whale.host.PushPreferenceTier
 import dev.dsh.whale.host.PushPreferencesWire
@@ -33,15 +34,16 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import dev.dsh.whale.account.PairedHost
 
 private class PrefTransport(initialCaps: Set<String>, live: Boolean = true) : OpsTransport {
     override val capabilities = MutableStateFlow(initialCaps)
     override val link = MutableStateFlow<LinkState>(if (live) LinkState.Live(true) else LinkState.Closed)
     override val signals: Flow<BridgeSignal> = MutableSharedFlow()
     val calls = mutableListOf<String>()
+    val payloads = mutableListOf<JsonObject>()
     override suspend fun requestElement(method: String, payload: JsonObject): JsonElement {
         calls += method
+        payloads += payload
         if (method == PushPreferencesWire.METHOD) return buildJsonObject { put("preferences", payload) }
         return JsonObject(emptyMap())
     }
@@ -100,19 +102,95 @@ class NotificationAndPushSettingsTest {
         assertNotEquals(h1.contentIntent, h2.contentIntent)
     }
 
+    private fun paired(id: String) = PairedHost(id, id, "wss://$id.example", deviceId = "device-$id",
+        pairedAtEpochSeconds = 1, lastUsedAtEpochSeconds = 1)
+
+    @Test fun `standalone and missing Play services never request or forward a push token`() = runTest {
+        val wire = PrefTransport(setOf(ProtocolV1.Capability.PUSH_FCM))
+        for (availability in listOf(FcmAvailability.NOT_CONFIGURED, FcmAvailability.NO_PLAY_SERVICES)) {
+            val registration = FcmPushRegistrar(availability, "dev.dsh.whale", backgroundScope, EventLog(),
+                { listOf(paired("a")) }, { "a" }, { wire }, { error("no ticket expected") })
+            registration.start()
+            registration.onToken("ignored")
+            registration.sync()
+            assertNull(registration.token.value)
+            assertEquals(availability, registration.availability.value)
+            assertTrue(wire.calls.isEmpty())
+        }
+    }
+
+    @Test fun `registers on live capable main and pool hosts once and refreshes rotated tokens`() = runTest {
+        val cap = setOf(ProtocolV1.Capability.PUSH_FCM)
+        val links = mapOf("a" to PrefTransport(cap), "b" to PrefTransport(cap),
+            "old" to PrefTransport(setOf(ProtocolV1.Capability.PUSH_PREFS)), "offline" to PrefTransport(cap, live = false))
+        var requests = 0
+        val registration = FcmPushRegistrar(FcmAvailability.REQUESTING, "dev.dsh.whale", backgroundScope, EventLog(),
+            { links.keys.map(::paired) }, { "a" }, { links[it] }, { requests++; "ticket" })
+        registration.onToken("bad token")
+        assertEquals(FcmAvailability.TOKEN_FAILED, registration.availability.value)
+        registration.onToken("Opaque:Case-Sensitive")
+        registration.sync()
+        registration.sync()
+        assertEquals(1, requests)
+        for (id in listOf("a", "b")) {
+            val wire = links.getValue(id)
+            assertEquals(listOf("push.register"), wire.calls)
+            val body = wire.payloads.single()
+            assertEquals("android", body.string("platform"))
+            assertEquals("Opaque:Case-Sensitive", body.string("deviceToken"))
+            assertEquals("production", body.string("environment"))
+            assertEquals("dev.dsh.whale", body.string("bundle"))
+            assertEquals("ticket", body.string("relayToken"))
+            assertEquals(FcmRegistration.REGISTERED, registration.registrations.value[id])
+        }
+        assertTrue(links.getValue("old").calls.isEmpty())
+        assertTrue(links.getValue("offline").calls.isEmpty())
+        assertEquals(FcmRegistration.UNSUPPORTED, registration.registrations.value["old"])
+        registration.invalidate("b")
+        registration.sync()
+        assertEquals(1, links.getValue("a").calls.size)
+        assertEquals(2, links.getValue("b").calls.size)
+        registration.onToken("rotated")
+        registration.sync()
+        assertEquals("rotated", links.getValue("a").payloads.last().string("deviceToken"))
+        assertEquals("rotated", links.getValue("b").payloads.last().string("deviceToken"))
+    }
+
+    @Test fun `a failed account ticket cannot downgrade registration and a switch discards stale work`() = runTest {
+        val wire = PrefTransport(setOf(ProtocolV1.Capability.PUSH_FCM))
+        var selected = "a"
+        var attempt = 0
+        val registration = FcmPushRegistrar(FcmAvailability.REQUESTING, "dev.dsh.whale", backgroundScope, EventLog(),
+            { listOf(paired(selected)) }, { selected }, { wire }, {
+                when (++attempt) {
+                    1 -> throw java.io.IOException("offline")
+                    2 -> { selected = "b"; "outdated" }
+                    else -> null // signed out, direct push is still permitted
+                }
+            })
+        registration.onToken("sample")
+        registration.sync()
+        assertEquals(FcmRegistration.FAILED, registration.registrations.value["a"])
+        registration.sync()
+        assertTrue(wire.calls.isEmpty())
+        registration.sync()
+        assertEquals(listOf("push.register"), wire.calls)
+        assertFalse(wire.payloads.single().containsKey("relayToken"))
+    }
+
     @Test
-    fun `per host push prefs sync only to capable live hosts and FCM absence degrades honestly`() = runTest {
+    fun `per host push prefs sync only to capable live hosts without registering push tokens`() = runTest {
         val context = RuntimeEnvironment.getApplication()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val dummyClient = BridgeClient(
             originProvider = { "wss://active.example.com" },
             tokenProvider = { null }, log = EventLog(), scope = scope,
         )
-        val registrar = FcmPushRegistrar(context, dummyClient, scope, EventLog(), FcmTokenStore(context))
+        val registrar = HostPreferenceSync(context, dummyClient, scope, EventLog())
         val prefsCap = PushPreferencesWire.CAPABILITY
         val mainT = PrefTransport(setOf(prefsCap))
-        val h1 = PrefTransport(setOf(prefsCap, ProtocolV1.Capability.PUSH_FCM))
-        val h2NoPrefs = PrefTransport(setOf(ProtocolV1.Capability.PUSH_FCM))
+        val h1 = PrefTransport(setOf(prefsCap, ProtocolV1.Capability.USAGE))
+        val h2NoPrefs = PrefTransport(setOf(ProtocolV1.Capability.USAGE))
         val h3Offline = PrefTransport(setOf(prefsCap), live = false)
         val hostA = PairedHost("A", "A", "wss://a", deviceId = "dA", pairedAtEpochSeconds = 1, lastUsedAtEpochSeconds = 1)
         val host1 = PairedHost("1", "One", "wss://one", deviceId = "d1", pairedAtEpochSeconds = 1, lastUsedAtEpochSeconds = 1)
@@ -132,12 +210,10 @@ class NotificationAndPushSettingsTest {
         assertTrue(h1.calls.contains(PushPreferencesWire.METHOD))
         assertFalse(h2NoPrefs.calls.contains(PushPreferencesWire.METHOD))
         assertFalse(h3Offline.calls.contains(PushPreferencesWire.METHOD))
-        assertEquals(true, registrar.hostStates.value["1"]?.preferencesSynced)
-        assertEquals(false, registrar.hostStates.value["2"]?.preferencesSynced)
-        if (!BuildConfig.FCM_CONFIGURED) {
-            assertEquals(HostPushRegistrationStatus.State.UNSUPPORTED, registrar.hostStates.value["1"]?.state)
-            assertEquals("FCM not configured", registrar.hostStates.value["1"]?.detail)
-        }
+        assertEquals(PreferenceStatus.SYNCED, registrar.hostStates.value["1"])
+        assertEquals(PreferenceStatus.UNSUPPORTED, registrar.hostStates.value["2"])
+        assertEquals(PreferenceStatus.OFFLINE, registrar.hostStates.value["3"])
+        assertTrue((mainT.calls + h1.calls).all { it == PushPreferencesWire.METHOD })
         scope.cancel()
     }
 }

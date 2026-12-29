@@ -136,6 +136,8 @@ class BridgeClient(
     private val livenessDropMillis: Long = 30_000,
     private val foregroundProbeDeadlineMillis: Long = 6_000,
     private val foregroundReconnectAwayMillis: Long = 10_000,
+    private val officialRouteAllowed: (() -> Boolean)? = null,
+    fcmEnabled: Boolean = false,
 ) {
     private inner class SocketConnection(
         val generation: Long,
@@ -1075,9 +1077,15 @@ class BridgeClient(
             networkGeneration = netGen,
             nowMs = nowMs,
         )
-        val preferredRecentId = preferredRecentCandidateId(merged)
+        // Apply the same boundary to learned routes, cached successes and discovery as to the configured relay.
+        val permitted = if (officialRouteAllowed == null) merged else {
+            val configured = base.map { it.origin }.filter(RelaySuffixes::isOfficialOrigin).toSet()
+            val allowed = configured.isNotEmpty() && officialRouteAllowed.invoke()
+            merged.filter { !RelaySuffixes.isOfficialOrigin(it.origin) || (allowed && it.origin in configured) }
+        }
+        val preferredRecentId = preferredRecentCandidateId(permitted)
         val peerCaps = learnedPeerCapabilities ?: active?.takeIf { it.helloCompleted }?.peerCapabilities
-        val enriched = merged.filter { !isExpired(it, nowMs) }.map { candidate ->
+        val enriched = permitted.filter { !isExpired(it, nowMs) }.map { candidate ->
             if (candidate.rttMillis == null) {
                 val ewma = routeBook.healthOf(candidate.candidateId)?.rttEwmaMs
                 if (ewma != null) candidate.copy(rttMillis = ewma.toLong()) else candidate
@@ -2173,6 +2181,10 @@ class BridgeClient(
     private fun isExpired(candidate: RouteCandidate, nowMs: Long): Boolean =
         candidate.expiresAt != null && nowMs >= candidate.expiresAt
 
+    private val bridgeHelloCapabilities = if (fcmEnabled) {
+        ProtocolV1.clientCapabilities + ProtocolV1.Capability.PUSH_FCM
+    } else ProtocolV1.clientCapabilities
+
     private fun clientHelloPayload(secureSession: Boolean): JsonObject {
         val base = ProtocolV1.helloPayload(secureSession = secureSession)
         return JsonObject(base + ("cap" to JsonArray(bridgeHelloCapabilities.map { JsonPrimitive(it) })))
@@ -2192,8 +2204,6 @@ class BridgeClient(
             ProtocolV1.Method.PAIR_BEGIN,
             ProtocolV1.Method.PAIR_FINISH,
         )
-        private val bridgeHelloCapabilities: List<String> =
-            (ProtocolV1.clientCapabilities + ProtocolV1.Capability.PUSH_PREFS).distinct()
         private val READ_ONLY_METHODS = setOf(
             ProtocolV1.Method.HELLO,
             ProtocolV1.Method.SESSION_LIST,

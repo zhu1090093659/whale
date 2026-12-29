@@ -233,6 +233,13 @@ class HostRuntimeAndLedgerTest {
         assertNull(registry.resolveSessionDeepLink("whale://session/s3?hostId=does-not-exist"))
         assertNull(registry.resolveSessionDeepLink("whale://session/s3?hostId=h2&hostId=h1"))
 
+        val answer = registry.resolveSessionDeepLink("whale://answer?session=s2&key=s2%2Fc1&hostId=h2")!!
+        assertEquals("h2", answer.hostId)
+        assertEquals("s2/c1", answer.questionKey)
+        assertEquals("s2", answer.sessionId)
+        assertTrue(answer.shouldSwitchHost)
+        assertNull(registry.resolveSessionDeepLink("whale://answer?session=s2&key=s1%2Fc1&hostId=h2"))
+
         val active = registry.resolveSessionDeepLink("whale://session/s4?aid=aa")!!
         assertEquals("h1", active.hostId)
         assertFalse(active.shouldSwitchHost)

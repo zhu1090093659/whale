@@ -13,6 +13,8 @@ struct SettingsView: View {
   @State private var remoteRevokeInFlight = false
   @State private var settingsActionNotice: String?
   @State private var showingConnection = false
+  @State private var showingHostSwitcher = false
+  @State private var pendingHostID: String?
   @State private var showingTeam = false
   @State private var showingLog = false
   @State private var showsStorage = false
@@ -26,6 +28,7 @@ struct SettingsView: View {
   @State private var showingOpsPlugins = false
   @State private var showingOpsDevices = false
   @State private var showingOpsSchedules = false
+  @State private var workspaceTool: WorkspaceTool?
   @State private var preferences = NotificationPreferences.standard
   @State private var now = Date()
   @State private var showingMuted = false
@@ -71,9 +74,16 @@ struct SettingsView: View {
       .onAppear { scrollToFoot(proxy) }
     }
     .sheet(isPresented: $showingConnection) { OriginView() }
+    .sheet(isPresented: $showingHostSwitcher, onDismiss: switchToPickedHost) {
+      HostSwitcherSheet { host in
+        pendingHostID = host.id
+        showingHostSwitcher = false
+      }
+    }
     .sheet(isPresented: $showingOpsDiagnostics) { DiagnosticsHubSheet() }
     .sheet(isPresented: $showingOpsPlugins) { PluginsHubSheet() }
     .sheet(isPresented: $showingOpsDevices) { DevicesHubSheet() }
+    .sheet(item: $workspaceTool) { WorkspaceToolSheet(tool: $0) }
     .sheet(isPresented: $showingOpsSchedules) { ScheduleOpsHubSheet(sessionID: model.store.selectedSessionID) }
     .sheet(isPresented: $showingMuted) { MutedSessionsSheet(rows: mutedRows, muted: mutedBinding, unmuteAll: unmuteAll) }
     .sheet(isPresented: $showingTeam) {
@@ -439,11 +449,22 @@ struct SettingsView: View {
       ? String(localized: "Signed in")
       : String(localized: "Not signed in")
   }
+  private func switchToPickedHost() {
+    guard let id = pendingHostID else { return }
+    pendingHostID = nil
+    guard id != model.activeHost?.id else { return }
+    Task { await model.switchHost(to: id) }
+  }
+
   private var connection: some View {
     Section {
       DSListFold(icon: .network, title: "Connection", runtimeSubtitle: connectionSummary, isOpen: $showsConnectionGroup)
       .accessibilityIdentifier("settings-connection-fold")
       if showsConnectionGroup {
+        Button { showingHostSwitcher = true } label: {
+          DSListRow(icon: .network, title: "Manage devices") { DSListAccessory(kind: .disclosure) }
+        }
+        .accessibilityIdentifier("settings-host-switcher")
         Button {
           showingConnection = true
         } label: {
@@ -480,14 +501,23 @@ struct SettingsView: View {
   }
   private var connectionSummary: String {
     let state = NSLocalizedString(model.store.link.word, comment: "")
-    guard let alias = model.activeHost?.alias else { return state }
+    guard let active = model.activeHost else { return state }
+    let alias = model.hostDisplayName(active)
     return String(format: NSLocalizedString("%@ · %@", comment: ""), alias, state)
   }
   private var operations: some View {
     Section {
-      DSListFold(icon: .cpu, title: "Agent & host operations", runtimeSubtitle: "Diagnostics, plugins, devices & schedules", isOpen: $showsOpsGroup)
+      DSListFold(icon: .cpu, title: "Agent & host operations", runtimeSubtitle: "Workspace tools, schedules and diagnostics", isOpen: $showsOpsGroup)
         .accessibilityIdentifier("settings-ops-fold")
       if showsOpsGroup {
+        ForEach(WorkspaceTool.allCases) { tool in
+          Button { workspaceTool = tool } label: {
+            DSListRow(icon: tool == .files ? .folder : tool == .jobs ? .clock : .terminal, title: tool.title) {
+              DSListAccessory(kind: .disclosure)
+            }
+          }
+          .accessibilityIdentifier("settings-ops-\(tool.rawValue)")
+        }
         Button { showingOpsDiagnostics = true } label: {
           DSListRow(icon: .cpu, title: String(localized: "Diagnostics & readiness"), subtitle: String(localized: "Host domains, gateway latency and endpoints")) { DSListAccessory(kind: .disclosure) }
         }
@@ -594,6 +624,71 @@ private struct MutedSessionsSheet: View {
       set: { on in
         if on { muted.insert(sessionID) } else { muted.remove(sessionID) }
       })
+  }
+}
+
+private enum WorkspaceTool: String, CaseIterable, Identifiable {
+  case files, terminal, jobs
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .files: return String(localized: "Workspace files")
+    case .terminal: return String(localized: "Terminals")
+    case .jobs: return String(localized: "Background jobs")
+    }
+  }
+}
+
+private struct WorkspaceToolSheet: View {
+  @Environment(AppModel.self) private var model
+  let tool: WorkspaceTool
+  @State private var query = ""
+  @State private var jobTarget: JobTarget?
+  private struct JobTarget: Identifiable {
+    let sessionID: String?
+    var id: String { sessionID.map { "session:" + $0 } ?? "unowned" }
+  }
+  private var groups: [RosterSection] {
+    let sessions = model.store.sessions.filter { !$0.isSubagent && $0.archived != true }
+    return Roster.sections(sessions, query: RosterQuery(needle: query, grouping: .workspace, names: model.store.titles))
+  }
+  var body: some View {
+    let groups = self.groups
+    DSSheetScaffold(title: tool.title) {
+      List {
+        if tool == .jobs {
+          Button { jobTarget = JobTarget(sessionID: nil) } label: {
+            DSListRow(icon: .clock, title: String(localized: "Unowned jobs")) { DSListAccessory(kind: .disclosure) }
+          }
+        }
+        if groups.isEmpty { Text("No matching sessions").foregroundStyle(DSColor.secondaryLabel) }
+        ForEach(groups) { group in
+          Section {
+            ForEach(group.rows) { row in
+              if tool == .jobs {
+                Button { jobTarget = JobTarget(sessionID: row.id) } label: {
+                  DSListRow(icon: .chatLines, title: row.label) { DSListAccessory(kind: .disclosure) }
+                }
+              } else {
+                NavigationLink {
+                  if tool == .files { FileBrowserView(sessionID: row.id, rootPath: nil) }
+                  else { TerminalListSheetView(sessionID: row.id) }
+                } label: { DSListRow(icon: .chatLines, title: row.label) }
+              }
+            }
+          } header: {
+            if let title = group.header.title { Text(title).textCase(nil) }
+          }
+        }
+      }
+      .searchable(text: $query, prompt: "Search sessions")
+      .scrollContentBackground(.hidden).dsCanvas()
+      .refreshable { await model.store.refreshSessions() }
+      .task(id: ObjectIdentifier(model.store)) { await model.store.refreshSessions() }
+      .sheet(item: $jobTarget) { target in
+        JobsSheet(scope: target.sessionID == nil ? .unowned : .session, sessionID: target.sessionID)
+      }
+    }
   }
 }
 

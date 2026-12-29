@@ -107,6 +107,9 @@ internal fun SessionRosterPane(
     onSessionArchived: (String) -> Unit,
     focusRowId: String? = null,
     modifier: Modifier = Modifier,
+    activeHostName: String? = null,
+    hostAttention: Int = 0,
+    onOpenHosts: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -163,7 +166,10 @@ internal fun SessionRosterPane(
         Column(Modifier.fillMaxSize()) {
             PageHeader(
                 title = stringResource(R.string.session_sessions_title),
-                status = { LinkChip(state, onClick = onOpenConnection) },
+                status = {
+                    if (activeHostName == null) LinkChip(state, onClick = onOpenConnection)
+                    else HostChip(activeHostName, state, hostAttention, onOpenHosts)
+                },
                 actions = {
                     IconAction(WhaleIcons.Search, stringResource(R.string.session_search_sessions), { searchOpen = !searchOpen })
                     Box {
@@ -443,6 +449,7 @@ private fun RosterOptionsMenu(filter: SessionRosterFilter, expanded: Boolean, on
         )
         MenuDivider()
         MenuCaption(stringResource(R.string.session_show_caption))
+        WhaleMenuItem(stringResource(R.string.session_hide_subagent), { onFilterChange(filter.copy(hideSubagent = !filter.hideSubagent)) }, checked = filter.hideSubagent)
         WhaleMenuItem(stringResource(R.string.session_hide_blank), { onFilterChange(filter.copy(hideBlank = !filter.hideBlank)) }, checked = filter.hideBlank)
         MenuDivider()
         WhaleMenuItem(stringResource(R.string.session_refresh_sessions_cd), { onDismiss(); onRefresh() }, icon = WhaleIcons.Refresh)

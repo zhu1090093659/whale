@@ -66,13 +66,6 @@
             android:name=".platform.LiveSessionService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
-        <service
-            android:name=".platform.WhaleFirebaseMessagingService"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.google.firebase.MESSAGING_EVENT" />
-            </intent-filter>
-        </service>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -87,7 +80,5 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/whale_widget_info" />
         </receiver>
-        <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_stat_notification" />
-        <meta-data android:name="com.google.firebase.messaging.default_notification_color" android:resource="@color/whale_blue" />
     </application>
 </manifest>

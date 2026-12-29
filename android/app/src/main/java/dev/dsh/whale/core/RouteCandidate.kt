@@ -311,10 +311,14 @@ fun canonicalTier(
 object RelaySuffixes {
     val suffixes = listOf(".relay.chatwithai.icu", ".dsh-market.com")
     fun isOfficialRelayHost(host: String): Boolean {
-        val lower = host.lowercase()
-        val suffix = suffixes.firstOrNull { lower.endsWith(it) } ?: return false
-        val id = lower.dropLast(suffix.length)
-        return id.length == 16 && id.all { it in 'a'..'z' || it in '0'..'9' }
+        val name = host.lowercase().trimEnd('.')
+        return suffixes.any { name == it.drop(1) || name.endsWith(it) }
+    }
+
+    fun isOfficialOrigin(origin: String?): Boolean {
+        if (origin.isNullOrBlank()) return false
+        val normalized = runCatching { BridgeClient.normalizeOrigin(origin) }.getOrNull() ?: return false
+        return isOfficialRelayHost(URI.create(normalized).host)
     }
 }
 

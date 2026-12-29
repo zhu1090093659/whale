@@ -270,6 +270,9 @@ public struct FilePreviewModel: Sendable, Equatable {
   public var versionConflict = false
   public var error: String?
   public init(absolutePath: String, name: String) { self.absolutePath = absolutePath; self.name = name }
+  public var isMarkdown: Bool {
+    mode == .text && ["md", "markdown", "mdown", "mkd", "mkdn"].contains((name as NSString).pathExtension.lowercased())
+  }
   public var canLoadMore: Bool { mode == .text && !textBuffer.eof && !textBuffer.stalled && !versionConflict }
 }
 

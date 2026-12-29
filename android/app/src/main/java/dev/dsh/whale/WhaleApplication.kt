@@ -2,31 +2,33 @@ package dev.dsh.whale
 
 import android.app.Activity
 import android.app.Application
-import android.os.Bundle
 import android.content.Context
+import android.os.Bundle
 import dev.dsh.whale.core.BridgeClient
 import dev.dsh.whale.core.EventLog
 import dev.dsh.whale.core.NetworkGenerationMonitor
 import dev.dsh.whale.core.NsdDiscovery
 import dev.dsh.whale.core.RelaySuffixes
 import dev.dsh.whale.core.RouteSelection
-import dev.dsh.whale.core.isLoopbackHost
-import java.net.URI
 import dev.dsh.whale.core.WireJson
 import dev.dsh.whale.core.arrayOrNull
+import dev.dsh.whale.core.isLoopbackHost
 import dev.dsh.whale.core.stringOrNull
+import dev.dsh.whale.platform.FcmAvailability
+import dev.dsh.whale.platform.FcmBackend
+import dev.dsh.whale.platform.NotificationController
+import dev.dsh.whale.security.CredentialStore
+import dev.dsh.whale.security.DeviceIdentity
 import dev.dsh.whale.update.ApkUpdateInstaller
 import dev.dsh.whale.update.GitHubReleaseSource
 import dev.dsh.whale.update.SharedPreferencesUpdatePreferences
 import dev.dsh.whale.update.UpdateController
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
-import dev.dsh.whale.platform.NotificationController
-import dev.dsh.whale.security.CredentialStore
-import dev.dsh.whale.security.DeviceIdentity
+import java.net.URI
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 
 class CoreContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -37,7 +39,6 @@ class CoreContainer(context: Context) {
     val identity = DeviceIdentity()
     val notifications = NotificationController(appContext)
     val widgetSnapshots = dev.dsh.whale.platform.WidgetSnapshotStore(appContext)
-    val fcmTokens = dev.dsh.whale.platform.FcmTokenStore(appContext)
     val updates = UpdateController(
         scope = scope,
         source = GitHubReleaseSource(),
@@ -68,11 +69,6 @@ class CoreContainer(context: Context) {
             .putString(KEY_DIRECT_ORIGINS, JsonArray(normalizedDirect.map { JsonPrimitive(it) }).toString())
             .apply { if (normalizedRelay != null) putString(KEY_RELAY_ORIGIN, normalizedRelay) else remove(KEY_RELAY_ORIGIN) }
             .apply()
-    }
-
-    fun updateRelayRoute(relay: String) {
-        val normalized = runCatching { BridgeClient.normalizeOrigin(relay) }.getOrNull() ?: return
-        preferences.edit().putString(KEY_RELAY_ORIGIN, normalized).apply()
     }
 
     @Synchronized
@@ -106,12 +102,12 @@ class CoreContainer(context: Context) {
         val candidate = dev.dsh.whale.core.RouteCandidate.legacyAuto(normalized)
         val existingDirect = directOrigins
         val existingRelay = relayOrigin
-        if (candidate?.candidateType == dev.dsh.whale.core.CandidateType.RELAY) {
+        if (normalized == existingRelay || candidate?.candidateType == dev.dsh.whale.core.CandidateType.RELAY) {
             updatePairingRoutes(existingDirect.filter { it != normalized }, normalized)
         } else if (normalized in existingDirect) {
             updatePairingRoutes(existingDirect, existingRelay)
         } else {
-            updatePairingRoutes(listOf(normalized), existingRelay?.takeIf { it != normalized })
+            updatePairingRoutes(listOf(normalized), existingRelay)
         }
         origin = normalized
     }
@@ -151,7 +147,11 @@ class CoreContainer(context: Context) {
     private var connectivityServicesStarted = false
     private var discoveryForeground = true
 
+    @Volatile var officialRouteAllowed: () -> Boolean = { true }
+    val fcmState = FcmBackend.initialState(appContext)
     val bridge: BridgeClient = BridgeClient(
+        fcmEnabled = fcmState == FcmAvailability.REQUESTING,
+        officialRouteAllowed = { officialRouteAllowed() },
         originProvider = { origin },
         tokenProvider = { credentials.load()?.deviceToken },
         log = log,
@@ -232,10 +232,10 @@ class CoreContainer(context: Context) {
     }
 
     val images = dev.dsh.whale.platform.RemoteImageStore(bridge, scope)
-    val notificationCoordinator = dev.dsh.whale.platform.NotificationCoordinator(bridge, notifications, scope)
+    val pushSync = dev.dsh.whale.platform.HostPreferenceSync(appContext, bridge, scope, log)
+    val notificationCoordinator = dev.dsh.whale.platform.NotificationCoordinator(bridge, notifications, scope, pushSync)
     val shareDrafts = dev.dsh.whale.platform.ShareDraftStore(appContext)
     val shortcuts = dev.dsh.whale.platform.ShortcutController(appContext)
-    val fcmPush = dev.dsh.whale.platform.FcmPushRegistrar(appContext, bridge, scope, log, fcmTokens)
 
     companion object {
         const val DEFAULT_ORIGIN = "wss://8957f5eb13560cdc.dsh-market.com"
@@ -250,7 +250,6 @@ class WhaleApplication : Application() {
         private set
     lateinit var services: AndroidServices
         private set
-    private var foregroundActivity: Activity? = null
     private var startedActivities = 0
 
     override fun onCreate() {
@@ -259,11 +258,10 @@ class WhaleApplication : Application() {
         core.startConnectivityServices()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
-                foregroundActivity = activity
                 core.updates.onActivityResumed()
             }
-            override fun onActivityPaused(activity: Activity) { if (foregroundActivity === activity) foregroundActivity = null }
-            override fun onActivityDestroyed(activity: Activity) { if (foregroundActivity === activity) foregroundActivity = null }
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) {
                 startedActivities += 1
@@ -282,8 +280,7 @@ class WhaleApplication : Application() {
             }
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
         })
-        services = AndroidServices(this, core) { foregroundActivity }
+        services = AndroidServices(this, core)
         services.start()
-        core.fcmPush.start()
     }
 }

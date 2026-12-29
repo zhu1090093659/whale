@@ -13,7 +13,6 @@
     <string name="settings_sign_in_title">登录 Whale</string>
     <string name="settings_sign_in_detail">在多台手机间同步方案和已配对宿主</string>
     <string name="settings_version">版本</string>
-    <string name="settings_plan">订阅方案</string>
     <string name="settings_vault">配对保险库</string>
     <string name="settings_servers">服务器地址</string>
     <string name="settings_back">返回设置</string>
@@ -22,4 +21,23 @@
     <string name="settings_not_configured">未配置</string>
     <string name="settings_connection_and_pairing">连接与配对</string>
     <string name="settings_open_source">隐私政策</string>
+    <string name="host_switch">切换宿主</string>
+    <string name="host_add">添加宿主</string>
+    <string name="host_manage">宿主管理</string>
+    <string name="host_active_label">当前宿主：%1$s，%2$s</string>
+    <string name="host_running">%1$d 个运行中</string>
+    <string name="host_waiting">%1$d 个待处理</string>
+    <string name="host_issues">%1$d 个异常</string>
+    <string name="host_inbox_count">%1$d 个待办与异常</string>
+    <string name="host_name">宿主名称</string>
+    <string name="host_rename">修改本机显示名称</string>
+    <string name="host_pair_hint">扫描另一台电脑上的配对二维码，或粘贴包含宿主地址的完整配对链接。已配对的宿主会保留。</string>
+    <string name="host_link_required">请使用包含宿主地址的完整配对链接或二维码。</string>
+    <string name="host_duplicate">这台宿主已经配对，可直接从宿主列表切换。</string>
+    <string name="host_names_hint">点按宿主查看设备和诊断，打开更多操作可改名或管理配对。</string>
+    <string name="host_quota">官方中继已用 %1$d/%2$d 台 · 自建中继和局域网不限</string>
+    <string name="host_private_relay">自建中继地址（选填）</string>
+    <string name="host_private_relay_hint">仅手动输入配对码时填写宿主的专属 wss:// 地址。完整链接和二维码自带地址。</string>
+    <string name="host_invalid_relay">请使用宿主专属的自建 wss:// 地址和配对码，或留空地址使用完整链接。</string>
+    <string name="host_new_address">新地址需要重新配对，不能沿用当前宿主的凭据。</string>
 </resources>

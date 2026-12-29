@@ -154,6 +154,22 @@ public enum Roster {
       jobs: []
     ).runningIDs
   }
+  /// Only confirmed subagent edges participate in a cascade; forks and archived branches stay untouched.
+  public static func subagentDescendants(_ sessions: [RemoteSession], of root: String) -> [String] {
+    var children: [String: [String]] = [:]
+    for row in sessions where row.isSubagent && row.archived != true {
+      if let parent = row.parentID { children[parent, default: []].append(row.id) }
+    }
+    var seen: Set<String> = [root]
+    var queue = [root]
+    var index = 0
+    while index < queue.count {
+      for child in children[queue[index]] ?? [] where seen.insert(child).inserted { queue.append(child) }
+      index += 1
+    }
+    return Array(queue.dropFirst())
+  }
+
   public static func sections(
     _ sessions: [RemoteSession],
     query: RosterQuery,
@@ -162,6 +178,21 @@ public enum Roster {
   ) -> [RosterSection] {
     let running = runningIDs(sessions).union(run?.extraRunningIDs ?? [])
     let needle = nonEmpty(query.needle) ?? ""
+    // Project badges onto visible ancestors without changing inbox counts or action targets.
+    var pending = pending
+    if query.filters.hideSubagent, let inbox = pending, !inbox.isEmpty {
+      let parents = Dictionary(sessions.compactMap { row -> (String, String)? in
+        guard row.isSubagent, let parent = row.parentID else { return nil }
+        return (row.id, parent)
+      }, uniquingKeysWith: { first, _ in first })
+      var waiting = inbox.waitingSessionIDs
+      for id in inbox.waitingSessionIDs {
+        var current = id
+        while let parent = parents[current], waiting.insert(parent).inserted { current = parent }
+      }
+      pending = PendingInbox(questions: inbox.questions, approvals: inbox.approvals,
+                             waitingSessionIDs: waiting, runningCount: inbox.runningCount)
+    }
     let kept = filtered(sessions, query: query, needle: needle, running: running)
     let ordered = ordered(
       kept,

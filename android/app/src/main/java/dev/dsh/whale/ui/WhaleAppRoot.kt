@@ -1,12 +1,9 @@
 package dev.dsh.whale.ui
 
-import androidx.compose.foundation.rememberScrollState
-import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
-import dev.dsh.whale.ui.settings.SettingsOpsDestination
-import dev.dsh.whale.ui.settings.SettingsOpsDestinationContent
 import android.app.Activity
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +15,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -45,28 +43,33 @@ import dev.dsh.whale.AndroidServices
 import dev.dsh.whale.BuildConfig
 import dev.dsh.whale.R
 import dev.dsh.whale.account.AccountState
+import dev.dsh.whale.account.HostQuota
+import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.orchestration.TeamMirrorLink
 import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.ui.account.AccountSettingsRoute
-import dev.dsh.whale.ui.account.accountTierDisplayTitle
 import dev.dsh.whale.ui.components.NavEntry
 import dev.dsh.whale.ui.components.NavIcon
 import dev.dsh.whale.ui.components.WhaleBottomBar
 import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.orchestration.BoardRoute
 import dev.dsh.whale.ui.orchestration.SquadsRoute
+import dev.dsh.whale.ui.session.HostSwitcherSheet
 import dev.dsh.whale.ui.session.SessionsRoute
 import dev.dsh.whale.ui.session.linkColor
 import dev.dsh.whale.ui.session.linkLabel
+import dev.dsh.whale.ui.settings.MultiHostOverviewSettingsScreen
 import dev.dsh.whale.ui.settings.SettingsHome
 import dev.dsh.whale.ui.settings.SettingsHomeState
+import dev.dsh.whale.ui.settings.SettingsOpsDestination
+import dev.dsh.whale.ui.settings.SettingsOpsDestinationContent
 import dev.dsh.whale.ui.settings.SettingsPage
 import dev.dsh.whale.ui.team.TeamRoute
+import dev.dsh.whale.ui.theme.WhaleTheme
 import dev.dsh.whale.ui.update.UpdateSheet
 import dev.dsh.whale.update.UpdateDownloadState
 import dev.dsh.whale.update.UpdateUiState
-import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -93,6 +96,9 @@ fun WhaleAppRoot(
         val tab = runCatching { WhaleTab.valueOf(tabName) }.getOrDefault(WhaleTab.SESSIONS)
         var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
         var opsPage by rememberSaveable { mutableStateOf<SettingsOpsDestination?>(null) }
+        var switching by remember { mutableStateOf(false) }
+        var returnToRoster by rememberSaveable { mutableStateOf(false) }
+        var hostParents by rememberSaveable { mutableStateOf(emptyList<SettingsPage>()) }
         val homeScroll = rememberScrollState()
         val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
         val externalUri by deepLinks.collectAsState()
@@ -103,14 +109,49 @@ fun WhaleAppRoot(
         // Tabs whose page currently covers its root. Such a page owns the bottom edge, so the bar steps aside.
         var covered by remember { mutableStateOf<Set<WhaleTab>>(emptySet()) }
         fun cover(which: WhaleTab, open: Boolean) { covered = if (open) covered + which else covered - which }
+        fun openHostShortcut(page: SettingsPage, ops: SettingsOpsDestination? = null) {
+            hostParents = emptyList()
+            returnToRoster = true
+            settingsPage = page
+            opsPage = ops
+            tabName = WhaleTab.SETTINGS.name
+        }
+        fun openHostChild(page: SettingsPage) {
+            hostParents = hostParents + settingsPage
+            settingsPage = page
+        }
+        fun closeSettingsPage() {
+            opsPage = null
+            if (hostParents.isNotEmpty()) {
+                settingsPage = hostParents.last()
+                hostParents = hostParents.dropLast(1)
+            } else {
+                settingsPage = SettingsPage.HOME
+                if (returnToRoster) tabName = WhaleTab.SESSIONS.name
+                returnToRoster = false
+            }
+        }
         LaunchedEffect(tab, settingsPage) {
+            if (tab != WhaleTab.SESSIONS) switching = false
             if (tab != WhaleTab.SETTINGS || settingsPage != SettingsPage.HOME) opsPage = null
+            if (tab != WhaleTab.SETTINGS && returnToRoster) {
+                returnToRoster = false
+                hostParents = emptyList()
+                settingsPage = SettingsPage.HOME
+            }
         }
         LaunchedEffect(settingsPage, opsPage) { cover(WhaleTab.SETTINGS, settingsPage != SettingsPage.HOME || opsPage != null) }
         // Once opened, the account route stays composed: leaving the page mid sign-in must not drop the pending request.
         var accountPage by remember { mutableStateOf<SettingsPage?>(null) }
         LaunchedEffect(settingsPage) { if (settingsPage.isAccount) accountPage = settingsPage }
         val hostRevision by services.hostRevision.collectAsState()
+        val overview by services.hostOverview.collectAsState()
+        val ledgerRevision by services.hosts.revision.collectAsState()
+        val hosts = remember(ledgerRevision) { services.hosts.hosts }
+        val activeHostId = remember(ledgerRevision) { services.hosts.activeId }
+        val hostNames = remember(ledgerRevision) {
+            hosts.associate { it.id to it.displayName(services.hosts.hostTag(it.id)) }
+        }
         val sessionFlow = remember(hostRevision) { services.session.state }
         val boardFlow = remember(hostRevision) { services.board.state }
         val sessionState by sessionFlow.collectAsState()
@@ -191,8 +232,11 @@ fun WhaleAppRoot(
                     sessionStore = services.session,
                     isTabActive = tab == WhaleTab.SESSIONS,
                     shareDrafts = services.core.shareDrafts,
-                    onOpenPairing = { tabName = WhaleTab.SETTINGS.name; settingsPage = SettingsPage.CONNECTION },
-                    onOpenConnection = { tabName = WhaleTab.SETTINGS.name; settingsPage = SettingsPage.CONNECTION },
+                    activeHostName = activeHostId?.let(hostNames::get),
+                    hostAttention = overview.todos.size,
+                    onOpenHosts = { switching = true },
+                    onOpenPairing = { openHostShortcut(SettingsPage.CONNECTION) },
+                    onOpenConnection = { openHostShortcut(SettingsPage.CONNECTION) },
                     onConversationOpenChange = { cover(WhaleTab.SESSIONS, it) },
                     ) }
                 }
@@ -221,16 +265,16 @@ fun WhaleAppRoot(
                     )
                 }
                 Box(if (tab == WhaleTab.SETTINGS) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
-                    BackHandler(enabled = tab == WhaleTab.SETTINGS && settingsPage != SettingsPage.HOME) { settingsPage = SettingsPage.HOME }
+                    BackHandler(enabled = tab == WhaleTab.SETTINGS && settingsPage != SettingsPage.HOME) { closeSettingsPage() }
                     when {
                         tab == WhaleTab.SETTINGS && settingsPage == SettingsPage.HOME && opsPage != null -> {
-                            BackHandler { opsPage = null }
+                            BackHandler { closeSettingsPage() }
                             // Nested tools handle Back first, whether it comes from the system or the toolbar.
                             val page = requireNotNull(opsPage)
                             key(page, hostRevision) {
                                 SettingsOpsDestinationContent(
                                     destination = page,
-                                    onBack = { backDispatcher?.onBackPressed() ?: run { opsPage = null } },
+                                    onBack = { backDispatcher?.onBackPressed() ?: closeSettingsPage() },
                                     modifier = Modifier.navigationBarsPadding().imePadding(),
                                 )
                             }
@@ -238,18 +282,30 @@ fun WhaleAppRoot(
                         settingsPage == SettingsPage.HOME -> SettingsHome(
                             onOpenOps = { opsPage = it },
                             scrollState = homeScroll,
-                            state = settingsHomeState(services, sessionState, updateUi),
+                            state = settingsHomeState(services, sessionState, updateUi, hosts, activeHostId, hostNames),
                             onOpen = { settingsPage = it },
                             onSelectHost = { services.selectHost(it.id) },
                             onOpenPrivacy = { openOAuth(services.serviceAddresses.accountService.trimEnd('/') + "/legal/privacy") },
                             onCheckUpdates = { services.core.updates.openFromSettings() },
                             onToggleAutoUpdate = { services.core.updates.setAutoCheckEnabled(it) },
                         )
+                        settingsPage == SettingsPage.HOSTS -> MultiHostOverviewSettingsScreen(
+                            onBack = ::closeSettingsPage, management = true, onOpenSettings = ::openHostChild,
+                            modifier = Modifier.navigationBarsPadding().imePadding(),
+                        )
+                        settingsPage == SettingsPage.ADD_HOST -> AddHostScreen(
+                            services, onBack = ::closeSettingsPage,
+                            onAdded = {
+                                hostParents = emptyList()
+                                closeSettingsPage()
+                            },
+                        )
                         settingsPage == SettingsPage.CONNECTION -> ConnectionScreen(
                             core = services.core,
-                            onBack = { settingsPage = SettingsPage.HOME },
+                            onBack = ::closeSettingsPage,
+                            onAddHost = { openHostChild(SettingsPage.ADD_HOST) },
+                            officialUsed = hosts.count(HostQuota::usesOfficial),
                             onPaired = { outcome, relay -> services.rememberPairing(outcome, relay) },
-                            onPreparePairing = { relay -> services.preparePairing(relay) },
                             onSwitchOrigin = services::switchOrigin,
                             onUnpaired = services::unpairCurrentHost,
                             pairingHooks = services.pairingAttemptHooks(),
@@ -261,11 +317,10 @@ fun WhaleAppRoot(
                             AccountSettingsRoute(
                                 accountStore = services.account,
                                 serviceAddresses = services.serviceAddresses,
-                                billingStore = services.billing,
                                 vaultBridge = null,
                                 page = shownAccountPage,
                                 onPageChange = { settingsPage = it },
-                                onBack = { settingsPage = SettingsPage.HOME },
+                                onBack = ::closeSettingsPage,
                                 pairingVault = services.pairingVault,
                                 hostLedger = services.hosts,
                                 activityProvider = { context as? Activity },
@@ -313,6 +368,17 @@ fun WhaleAppRoot(
             }
         }
 
+        if (switching && tab == WhaleTab.SESSIONS && hosts.isNotEmpty()) {
+            HostSwitcherSheet(
+                hosts = hosts, activeId = activeHostId, overview = overview,
+                onSelect = { services.selectHost(it) },
+                onAdd = { openHostShortcut(SettingsPage.ADD_HOST) },
+                onInbox = { openHostShortcut(SettingsPage.HOME, SettingsOpsDestination.OVERVIEW) },
+                onManage = { openHostShortcut(SettingsPage.HOSTS) },
+                onDismiss = { switching = false },
+            )
+        }
+
         if (updateUi.dialogVisible) {
             UpdateSheet(
                 controller = services.core.updates,
@@ -344,21 +410,22 @@ internal fun CompactFrame(
 }
 
 @Composable
-private fun settingsHomeState(services: AndroidServices, session: SessionState, update: UpdateUiState): SettingsHomeState {
+private fun settingsHomeState(
+    services: AndroidServices, session: SessionState, update: UpdateUiState,
+    hosts: List<PairedHost>, activeHostId: String?, hostNames: Map<String, String>,
+): SettingsHomeState {
     val account by services.account.state.collectAsState()
-    val entitlement by services.account.entitlement.collectAsState()
     val user = (account as? AccountState.SignedIn)?.session?.user
     return SettingsHomeState(
         signedIn = user != null,
         name = user?.displayName?.takeIf { it.isNotBlank() },
         email = user?.email?.takeIf { it.isNotBlank() },
-        tier = if (user == null) null else entitlement?.tier?.let { accountTierDisplayTitle(it) },
         linkLabel = linkLabel(session),
         linkColor = linkColor(session),
         linkBusy = session.link == LinkState.Connecting || session.link is LinkState.Retrying,
-        // The ledger is not observable; switching or pairing bumps hostRevision, which recomposes this page.
-        hosts = services.hosts.hosts,
-        activeHostId = services.hosts.activeId,
+        hosts = hosts,
+        activeHostId = activeHostId,
+        hostNames = hostNames,
         serverConfigured = account !is AccountState.NotConfigured,
         version = BuildConfig.VERSION_NAME,
         autoCheckUpdates = update.autoCheckEnabled,

@@ -150,7 +150,7 @@
     <string name="ops_tap_for_30_min_overnight_windows_such_as_22_00_0">点按可 +30 分钟；支持 22:00-07:00 这类跨夜时段</string>
     <string name="ops_end">结束</string>
     <string name="ops_muted_sessions">已静音会话（</string>
-    <string name="ops_per_host_push_status">宿主推送状态</string>
+    <string name="ops_per_host_push_status">各宿主通知设置</string>
     <string name="ops_no_paired_hosts">没有已配对宿主</string>
     <string name="ops_multi_host_push">消息与通知</string>
     <string name="ops_cross_host_approvals_questions_and_failures_with">跨宿主审批、提问与故障，支持按宿主跳转的深链</string>
@@ -341,10 +341,8 @@
     <string name="ops_revoke_device_body">该设备将无法再连接到 %1$s。</string>
     <string name="ops_revoked_device">已吊销 %1$s。</string>
     <string name="ops_unknown_word">未知</string>
-    <string name="ops_fcm_not_configured_footer">此版本不支持后台推送。前台提醒仍可用，设置也会同步到支持的宿主。</string>
+    <string name="ops_notification_delivery_footer">此版本不支持后台推送。前台提醒仍可用，设置也会同步到支持的宿主。</string>
     <string name="ops_prefs_synced_footer">离线宿主在重新连接前会使用上次同步的设置。</string>
-    <string name="ops_fcm_off">后台推送未启用</string>
-    <string name="ops_registered">推送已启用</string>
     <string name="ops_idle">空闲</string>
     <string name="ops_pending">等待中</string>
     <string name="ops_multi_host_footer">汇总已配对宿主的审批/提问；按宿主管理推送注册与偏好。</string>
@@ -410,9 +408,8 @@
     <string name="ops_pair_hint">请先在设置中配对宿主。</string>
     <string name="ops_forget_q">在本机忘记“%1$s”？</string>
     <string name="ops_revoke_host_q">从“%1$s”吊销本机？</string>
-    <string name="ops_push_pending">等待注册</string>
-    <string name="ops_push_failed">推送注册失败</string>
-    <string name="ops_push_unsupported">宿主不支持推送</string>
+    <string name="ops_push_failed">设置同步失败</string>
+    <string name="ops_push_unsupported">宿主不支持设置同步</string>
     <string name="ops_prefs_pending">设置待同步</string>
     <string name="ops_quiet_hint">审批和提问仍会提醒。</string>
     <string name="ops_quiet_equal">开始与结束时间相同，免打扰不会生效。</string>
@@ -429,4 +426,12 @@
     <string name="ops_available_count">%1$d/%2$d 可用</string>
     <string name="ops_command">命令</string>
     <string name="ops_untitled_session">未命名会话 · %1$s</string>
+    <string name="ops_notifications_disabled">系统通知已关闭。可在系统设置中允许 Whale 发送通知。</string>
+    <string name="ops_fcm_no_services">此设备无法使用 Google Play 服务。保持连接时仍可收到本地提醒。</string>
+    <string name="ops_fcm_starting">正在启用后台推送。连接期间的本地提醒不受影响。</string>
+    <string name="ops_fcm_token_failed">暂时无法启用后台推送。保持连接时仍可收到本地提醒。</string>
+    <string name="ops_fcm_registered">后台推送已登记</string>
+    <string name="ops_fcm_unsupported">宿主不支持后台推送</string>
+    <string name="ops_fcm_failed">推送登记失败</string>
+    <string name="ops_fcm_pending">等待推送登记</string>
 </resources>

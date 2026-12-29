@@ -107,6 +107,24 @@ import Testing
     _ = await store2.archiveSession("s1", stopActivity: true)
     #expect(await loud.calls.first?.payload == .object(["sessionId": .string("s1"), "stopActivity": .bool(true)]))
   }
+  @Test("archive only touches confirmed descendants and reports missing confirmations") func archiveChildren() async {
+    let wire = AdminWire([:])
+    let rows: [JSONValue] = [
+      DeltaBodies.row("s1", updatedAt: 100),
+      .object(["id": .string("child"), "parentSessionId": .string("s1"), "origin": .string("subagent"), "updatedAt": .int(90)]),
+      .object(["id": .string("later"), "parentSessionId": .string("s1"), "origin": .string("subagent"), "updatedAt": .int(80)])
+    ]
+    let store = makeStore(admin: wire, roster: ListQueueWire([rows, [rows[2]]]))
+    await store.armLinkForAutomation(.live(paired: true), capabilities: [ProtocolV1.sessionAdminCapability])
+    await store.refreshSessions()
+    let outcome = await store.archiveSession("s1", stopActivity: true, subagentIDs: ["child", "gone"])
+    #expect(outcome == .partiallyArchived(1))
+    let calls = await wire.calls
+    #expect(calls.count == 2)
+    #expect(calls.last?.payload == .object(["sessionId": .string("child"), "stopActivity": .bool(true)]))
+    #expect(store.sessions.map(\.id) == ["later"])
+  }
+
   @Test("archiving takes the row and its pin off this phone before the reads come back") func archiveIsLocalFirst() async {
     let registry = MutableWorkspaceWire([.object(["workspaces": .array([]), "archivedSessionIds": .array([]), "pinnedSessionIds": .array([.string("s1")])]),.object(["workspaces": .array([]), "archivedSessionIds": .array([.string("s1")]), "pinnedSessionIds": .array([])])])
     let store = makeStore(admin: AdminWire([:]), workspaces: registry, roster: ListQueueWire([[DeltaBodies.row("s1", updatedAt: 100), DeltaBodies.row("s2", updatedAt: 50)], [DeltaBodies.row("s2", updatedAt: 50)]]))

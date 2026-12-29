@@ -26,8 +26,15 @@ public enum SessionCreateOutcome: Sendable, Equatable {
 }
 
 public enum SessionAdminOutcome: Sendable, Equatable {
-  case done, refused(String)
-  public var report: String? { if case .refused(let text) = self { return text }; return nil }
+  case done, refused(String), partiallyArchived(Int)
+  public var report: String? {
+    switch self {
+    case .done: return nil
+    case .refused(let text): return text
+    case .partiallyArchived(let count):
+      return String(format: NSLocalizedString("Session archived. %lld subagent archives could not be confirmed.", comment: ""), count)
+    }
+  }
 }
 
 public protocol PendingCardAnswerTransport: Sendable { func request(_ method: String, payload: JSONValue) async throws -> JSONValue }
@@ -2641,19 +2648,35 @@ public final class SessionStore {
     }
   }
   @discardableResult
-  public func archiveSession(_ sessionID: String, stopActivity: Bool = false) async -> SessionAdminOutcome {
-    await runAdmin("archive") {
-      _ = try await adminWire.archiveSession(sessionID: sessionID, stopActivity: stopActivity)
-      log.write("ACTION", "session.archive \(sessionID.suffix(8)) stopActivity=\(stopActivity)")
-      sessions.removeAll { $0.id == sessionID }
-      if let reg = workspaces {
-        workspaces = WorkspaceList(
-          workspaces: reg.workspaces,
-          archivedSessionIDs: reg.archivedSessionIDs.contains(sessionID) ? reg.archivedSessionIDs : reg.archivedSessionIDs + [sessionID],
-          pinnedSessionIDs: reg.pinnedSessionIDs.filter { $0 != sessionID })
+  public func archiveSession(_ sessionID: String, stopActivity: Bool = false, subagentIDs: Set<String> = []) async -> SessionAdminOutcome {
+    let generation = followGeneration
+    let children: [String] = rosterIsCached || subagentIDs.isEmpty ? []
+      : Roster.subagentDescendants(sessions, of: sessionID).filter { subagentIDs.contains($0) }
+    @MainActor func archiveOne(_ id: String) async -> SessionAdminOutcome {
+      await runAdmin("archive") {
+        _ = try await adminWire.archiveSession(sessionID: id, stopActivity: stopActivity)
+        log.write("ACTION", "session.archive \(id.suffix(8)) stopActivity=\(stopActivity)")
       }
-      await refreshSessions(); await refreshWorkspaces()
     }
+    let parent = await archiveOne(sessionID)
+    guard parent == .done else { return parent }
+    var archived = [sessionID]
+    for child in children {
+      guard !Task.isCancelled, link.isLive, generation == followGeneration else { break }
+      if await archiveOne(child) == .done { archived.append(child) }
+    }
+    let ids = Set(archived)
+    sessions.removeAll { ids.contains($0.id) }
+    if let reg = workspaces {
+      let held = Set(reg.archivedSessionIDs)
+      workspaces = WorkspaceList(
+        workspaces: reg.workspaces,
+        archivedSessionIDs: reg.archivedSessionIDs + archived.filter { !held.contains($0) },
+        pinnedSessionIDs: reg.pinnedSessionIDs.filter { !ids.contains($0) })
+    }
+    await refreshSessions(); await refreshWorkspaces()
+    let missed = subagentIDs.count - (archived.count - 1)
+    return missed == 0 ? .done : .partiallyArchived(missed)
   }
   @discardableResult
   public func unarchiveSession(_ sessionID: String) async -> SessionAdminOutcome {

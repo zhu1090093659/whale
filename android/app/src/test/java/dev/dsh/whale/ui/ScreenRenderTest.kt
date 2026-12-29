@@ -1,63 +1,64 @@
 package dev.dsh.whale.ui
 
-import dev.dsh.whale.ui.ops.JobOpsScreen
-import dev.dsh.whale.ui.ops.FileOpsScreen
-import dev.dsh.whale.ops.JobOpsStore
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import dev.dsh.whale.host.HostPushPreferences
-import dev.dsh.whale.host.PushQuietHours
-import dev.dsh.whale.ops.FakeOpsTransport
-import dev.dsh.whale.ops.FileOpsStore
-import dev.dsh.whale.ops.DiagnosticsOpsStore
-import dev.dsh.whale.ops.OpsMethod
-import dev.dsh.whale.ui.ops.FileOpsSheet
-import dev.dsh.whale.ui.ops.TerminalOpsScreen
-import dev.dsh.whale.ui.ops.DiagnosticsOpsScreen
-import dev.dsh.whale.ui.ops.OpsPageFrame
-import dev.dsh.whale.ui.ops.ScopeHeader
-import dev.dsh.whale.ui.settings.NotificationOptions
-import dev.dsh.whale.ui.session.ThreadsSheet
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import dev.dsh.whale.CoreContainer
+import dev.dsh.whale.PairingAttemptHooks
+import dev.dsh.whale.PairingAttemptTest
 import dev.dsh.whale.account.AccountSession
 import dev.dsh.whale.account.AccountStore
 import dev.dsh.whale.account.AccountVault
+import dev.dsh.whale.account.HostQuota
 import dev.dsh.whale.account.PairedHost
-import dev.dsh.whale.account.ServiceAddresses
 import dev.dsh.whale.account.ServiceAddressStore
 import dev.dsh.whale.account.ServiceAddressVault
+import dev.dsh.whale.account.ServiceAddresses
+import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.LinkState
+import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.core.WireJson
+import dev.dsh.whale.host.HostAggregateSummary
+import dev.dsh.whale.host.HostPushPreferences
+import dev.dsh.whale.host.MultiHostAggregator
+import dev.dsh.whale.host.PushQuietHours
+import dev.dsh.whale.ops.DiagnosticsOpsStore
+import dev.dsh.whale.ops.FakeOpsTransport
+import dev.dsh.whale.ops.FileOpsStore
+import dev.dsh.whale.ops.JobOpsStore
+import dev.dsh.whale.ops.OpsMethod
 import dev.dsh.whale.orchestration.AgentDirectoryStore
 import dev.dsh.whale.orchestration.AgentDirectoryTransport
 import dev.dsh.whale.orchestration.BoardCommand
@@ -71,30 +72,60 @@ import dev.dsh.whale.orchestration.BoardTask
 import dev.dsh.whale.orchestration.BoardTransport
 import dev.dsh.whale.orchestration.SquadsStore
 import dev.dsh.whale.orchestration.SquadsTransport
-import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.session.FakeSessionBridge
 import dev.dsh.whale.session.SessionStore
 import dev.dsh.whale.session.model.ApprovalPrompt
 import dev.dsh.whale.session.model.ComposerSupport
 import dev.dsh.whale.session.model.HistoryStatus
-import dev.dsh.whale.session.model.ModelChoice
 import dev.dsh.whale.session.model.ModelCatalog
+import dev.dsh.whale.session.model.ModelChoice
 import dev.dsh.whale.session.model.ModelProviderGroup
 import dev.dsh.whale.session.model.ModelReasoning
 import dev.dsh.whale.session.model.ModelSelection
 import dev.dsh.whale.session.model.PermissionCurrent
 import dev.dsh.whale.session.model.QuestionOption
 import dev.dsh.whale.session.model.QuestionRequest
+import dev.dsh.whale.session.model.ReasoningEffort
 import dev.dsh.whale.session.model.RemoteQuestion
 import dev.dsh.whale.session.model.RemoteSession
-import dev.dsh.whale.session.model.ReasoningEffort
+import dev.dsh.whale.session.model.SessionPermissions
+import dev.dsh.whale.session.model.ToolCallInput
+import dev.dsh.whale.session.model.ToolPresenters
+import dev.dsh.whale.session.model.TranscriptItem
+import dev.dsh.whale.session.model.UsageTotals
+import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.team.TeamHubAccount
 import dev.dsh.whale.team.TeamHubCredentialVault
 import dev.dsh.whale.team.TeamHubStore
 import dev.dsh.whale.team.TeamHubTokens
 import dev.dsh.whale.ui.account.AccountSettingsRoute
+import dev.dsh.whale.ui.components.EmptyState
+import dev.dsh.whale.ui.components.NavEntry
+import dev.dsh.whale.ui.components.WhaleBottomBar
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.ops.DiagnosticsOpsScreen
+import dev.dsh.whale.ui.ops.FileOpsScreen
+import dev.dsh.whale.ui.ops.FileOpsSheet
+import dev.dsh.whale.ui.ops.JobOpsScreen
+import dev.dsh.whale.ui.ops.OpsPageFrame
+import dev.dsh.whale.ui.ops.ScopeHeader
+import dev.dsh.whale.ui.ops.TerminalOpsScreen
+import dev.dsh.whale.ui.orchestration.BoardRoute
+import dev.dsh.whale.ui.orchestration.SquadsRoute
+import dev.dsh.whale.ui.session.ContextBlockMode
+import dev.dsh.whale.ui.session.HostSwitcherSheet
+import dev.dsh.whale.ui.session.ModelSheet
 import dev.dsh.whale.ui.session.NewSessionSheet
+import dev.dsh.whale.ui.session.SessionDetailPane
+import dev.dsh.whale.ui.session.SessionRosterFilter
+import dev.dsh.whale.ui.session.SessionRosterPane
+import dev.dsh.whale.ui.session.ThreadsSheet
+import dev.dsh.whale.ui.settings.NotificationOptions
+import dev.dsh.whale.ui.settings.SettingsHome
+import dev.dsh.whale.ui.settings.SettingsHomeState
 import dev.dsh.whale.ui.settings.SettingsPage
+import dev.dsh.whale.ui.team.TeamRoute
+import dev.dsh.whale.ui.theme.WhaleTheme
 import dev.dsh.whale.ui.update.UpdateSheet
 import dev.dsh.whale.update.ApkInstalling
 import dev.dsh.whale.update.AppRelease
@@ -106,27 +137,6 @@ import dev.dsh.whale.update.UpdateOffer
 import dev.dsh.whale.update.UpdatePreferences
 import dev.dsh.whale.update.UpdateReleaseSource
 import dev.dsh.whale.update.UpdateUiState
-import dev.dsh.whale.ui.team.TeamRoute
-import dev.dsh.whale.session.model.SessionPermissions
-import dev.dsh.whale.session.model.ToolCallInput
-import dev.dsh.whale.session.model.ToolPresenters
-import dev.dsh.whale.session.model.TranscriptItem
-import dev.dsh.whale.session.model.UsageTotals
-import dev.dsh.whale.session.store.SessionState
-import dev.dsh.whale.ui.components.EmptyState
-import dev.dsh.whale.ui.components.NavEntry
-import dev.dsh.whale.ui.components.WhaleBottomBar
-import dev.dsh.whale.ui.components.WhaleIcons
-import dev.dsh.whale.ui.orchestration.BoardRoute
-import dev.dsh.whale.ui.orchestration.SquadsRoute
-import dev.dsh.whale.ui.session.ContextBlockMode
-import dev.dsh.whale.ui.session.ModelSheet
-import dev.dsh.whale.ui.session.SessionDetailPane
-import dev.dsh.whale.ui.session.SessionRosterFilter
-import dev.dsh.whale.ui.session.SessionRosterPane
-import dev.dsh.whale.ui.settings.SettingsHome
-import dev.dsh.whale.ui.settings.SettingsHomeState
-import dev.dsh.whale.ui.theme.WhaleTheme
 import java.io.File
 import java.security.Provider
 import java.security.Security
@@ -242,6 +252,37 @@ class ScreenRenderTest(private val dark: Boolean) {
 
     private fun showRoster(state: SessionState) = page(0) {
         SessionRosterPane(sessionStore, state, SessionRosterFilter(), {}, null, {}, {}, {}, {}, { _, _ -> }, {})
+    }
+
+    @Test fun hostSwitcherActionsAndCurrentHost() {
+        val hosts = listOf("工作站", "MacBook Pro", "Linux").mapIndexed { i, name ->
+            PairedHost("h$i", name, "wss://h$i.example", deviceId = "d$i", pairedAtEpochSeconds = 1, lastUsedAtEpochSeconds = 1)
+        }
+        val summaries = hosts.mapIndexed { i, host ->
+            HostAggregateSummary.build(host.id, i != 2, if (i == 2) "offline" else "live",
+                if (i == 2) emptyList() else roster.sessions, if (i == 0) roster.approvals else emptyList())
+        }
+        val overview = MultiHostAggregator.overview(summaries)
+        var open by mutableStateOf(false)
+        var current by mutableStateOf(hosts.first())
+        val actions = mutableListOf<String>()
+        page(0) {
+            SessionRosterPane(sessionStore, roster, SessionRosterFilter(), {}, null, {}, {}, {}, {}, { _, _ -> }, {},
+                activeHostName = current.alias, hostAttention = overview.todos.size, onOpenHosts = { open = true })
+            if (open) HostSwitcherSheet(hosts, current.id, overview,
+                onSelect = { id -> current = hosts.first { it.id == id }; actions.add(id) },
+                onAdd = { actions.add("add") }, onInbox = { actions.add("inbox") },
+                onManage = { actions.add("manage") }, onDismiss = { open = false })
+        }
+        shoot("host-home")
+        fun show() { tap("当前宿主：${current.alias}，在线"); awaitText("切换宿主") }
+        show(); awaitText("1 个待处理"); shoot("host-switcher")
+        tapText("MacBook Pro"); rule.waitForIdle()
+        assertEquals("h1", current.id)
+        show(); tapText("多宿主收件箱")
+        show(); tapText("宿主管理")
+        show(); tapText("添加宿主")
+        rule.runOnIdle { assertEquals(listOf("h1", "inbox", "manage", "add"), actions) }
     }
 
     @Test fun sessionList() { showRoster(roster); shoot("sessions") }
@@ -727,7 +768,7 @@ class ScreenRenderTest(private val dark: Boolean) {
         page(4) {
             SettingsHome(
                 SettingsHomeState(
-                    signedIn = true, name = "林一", email = "lin@example.com", tier = "Plus", linkLabel = "在线", linkColor = WhaleTheme.colors.success,
+                    signedIn = true, name = "林一", email = "lin@example.com", linkLabel = "在线", linkColor = WhaleTheme.colors.success,
                     hosts = listOf(host, host.copy(id = "h2", alias = "公司工作站", origin = "wss://relay.example.com/h2")), activeHostId = "h1", version = "0.1.0-debug",
                 ),
                 {}, {}, {},
@@ -824,6 +865,36 @@ Signing certificate SHA-256: `AAAA`""")
         shoot("settings-update")
     }
 
+    @Test fun addSelfHostedWhenOfficialSlotsAreFull() {
+        val hosts = (1..2).map { PairedHost("h$it", "Host $it", "wss://h$it.dsh-market.com",
+            deviceId = "d$it", pairedAtEpochSeconds = 1, lastUsedAtEpochSeconds = 1) }
+        val fake = PairingAttemptTest.FakePairingHost()
+        val hooks = object : PairingAttemptHooks by fake.hooks {
+            override suspend fun preparePairing(parsed: BootstrapToken) {
+                HostQuota.check(hosts, null, parsed.origin, parsed.relayOrigin)
+            }
+        }
+        var added = false
+        page(4, bar = false) {
+            PairingCard(hooks, hosts, onFailure = {}, onSuccess = { added = true })
+        }
+        awaitText("官方中继已用 2/2")
+        tapText("改为手动输入令牌")
+        awaitText("自建中继地址")
+        shoot("host-add")
+        val fields = rule.onAllNodes(hasSetTextAction())
+        fun submit() { rule.onNode(hasText("配对这台手机") and hasClickAction()).performClick() }
+        fields[0].performTextReplacement("wss://third.dsh-market.com/ios/v1?token=ticket")
+        submit(); awaitText("官方中继最多支持 2 台宿主")
+        assertEquals(0, fake.pairCalls)
+        fields[0].performTextReplacement("ticket")
+        fields[1].performTextReplacement("wss://studio.example")
+        submit()
+        rule.waitUntil(5_000) { added }
+        assertEquals("wss://studio.example", fake.relayOrigin)
+        assertEquals(1, fake.pairCalls)
+    }
+
     @Test fun pairing() {
         // Pairing reads the Android key store at start-up; nothing is stored in it here, so any key store will do.
         val keyStore = object : Provider("AndroidKeyStore", 1.0, "test") {
@@ -831,6 +902,13 @@ Signing certificate SHA-256: `AAAA`""")
         }
         Security.addProvider(keyStore)
         val core = try { CoreContainer(rule.activity) } finally { Security.removeProvider(keyStore.name) }
+        // Rebinding the main socket must preserve the explicit relay type even with no official suffix.
+        val saved = core.snapshotRoutes()
+        core.updatePairingRoutes(emptyList(), "wss://studio.example")
+        core.setExplicitRoute("wss://studio.example")
+        assertEquals("wss://studio.example", core.relayOrigin)
+        assertTrue(core.directOrigins.isEmpty())
+        core.restoreRoutes(saved)
         page(4, bar = false) { ConnectionScreen(core, {}) }
         awaitText("扫描二维码"); shoot("pairing")
     }
@@ -847,10 +925,10 @@ Signing certificate SHA-256: `AAAA`""")
         })
         var shown by mutableStateOf(SettingsPage.ACCOUNT)
         page(4, bar = false) {
-            AccountSettingsRoute(account, addresses, null, null, { null }, {}, shown, {}, {})
+            AccountSettingsRoute(account, addresses, null, { null }, {}, shown, {}, {})
         }
         shoot("account")
-        rule.runOnIdle { shown = SettingsPage.PLAN }; shoot("plan")
+        rule.runOnIdle { shown = SettingsPage.SERVERS }; shoot("servers")
         rule.runOnIdle { shown = SettingsPage.VAULT }; shoot("vault")
     }
 

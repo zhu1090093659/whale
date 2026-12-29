@@ -13,7 +13,6 @@ import dev.dsh.whale.account.PairingVault
 import dev.dsh.whale.account.PairingVaultException
 import dev.dsh.whale.account.ServiceAddressException
 import dev.dsh.whale.account.UserFacingError
-import dev.dsh.whale.account.billing.BillingException
 
 internal object AccountUiLogic {
     private val dateTimeFormatter: DateTimeFormatter =
@@ -83,7 +82,6 @@ internal object AccountUiLogic {
         is PairingVaultException -> error.userMessage
         is GitHubSignInFailure -> error.userMessage
         is AppleSignInFailure -> error.userMessage
-        is BillingException -> error.userMessage
         else -> error.message?.takeIf { it.isNotBlank() } ?: "The request failed. Try again."
     }
 

@@ -468,6 +468,14 @@ final class AppModel {
     _ = ledgerRevision
     return ledger.active
   }
+  func hostDisplayName(_ host: PairedHost) -> String {
+    _ = ledgerRevision
+    let fallback = PairedHost.defaultAlias(forOrigin: host.origin)
+    if !host.alias.isEmpty, host.alias != fallback { return host.alias }
+    if let tag = ledger.hostTag(for: host.id)?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty { return tag }
+    return fallback
+  }
+
   var hostLimit: Int? { HostQuota.limit(for: account.entitlement?.tier ?? .free) }
   var canAddAnotherHost: Bool {
     _ = ledgerRevision
@@ -1251,7 +1259,7 @@ final class AppModel {
     var all = hostSummaries.values.filter { $0.hostID != activeID }
     if activeHost != nil { all.append(activeHostSummary) }
     var aliases: [String: String] = [:]
-    for host in hosts { aliases[host.id] = host.alias }
+    for host in hosts { aliases[host.id] = hostDisplayName(host) }
     return MultiHostAggregator.overview(
       summaries: Array(all), aliases: aliases, preferredOrder: hosts.map(\.id))
   }

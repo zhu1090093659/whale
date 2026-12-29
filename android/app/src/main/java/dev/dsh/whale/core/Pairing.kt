@@ -25,7 +25,7 @@ data class BootstrapToken(
     val hostIdentity: String? = null,
 ) {
     val directOrigins: List<String>
-        get() = candidates.filter { it.tier < 3 }.map { it.origin }
+        get() = candidates.filter { it.tier < 3 && !RelaySuffixes.isOfficialOrigin(it.origin) }.map { it.origin }
 
     companion object {}
 }
@@ -77,7 +77,7 @@ fun BootstrapToken.Companion.parse(raw: String): BootstrapToken? {
                 (element as? kotlinx.serialization.json.JsonObject)?.let(RouteCandidate::fromJson)
             }.orEmpty()
             val legacyMapped = listOfNotNull(
-                usableDial?.let(RouteCandidate::legacyAuto),
+                usableDial?.takeUnless { it == relay || structured.any { c -> c.origin == it && c.tier == 3 } }?.let(RouteCandidate::legacyAuto),
                 relay?.let(RouteCandidate::legacyRelay),
             )
             val ordered = RouteSelection.select(
@@ -95,7 +95,8 @@ fun BootstrapToken.Companion.parse(raw: String): BootstrapToken? {
             } catch (_: Exception) {
                 return null
             }
-            return BootstrapToken(token, preferred, relay, ordered, keyPair.first, keyPair.second)
+            val fallback = relay ?: ordered.firstOrNull { it.tier == 3 || RelaySuffixes.isOfficialOrigin(it.origin) }?.origin
+            return BootstrapToken(token, preferred, fallback, ordered, keyPair.first, keyPair.second)
         }
     } catch (_: Exception) {
         // A hand-entered token or URL is not JSON.

@@ -103,7 +103,7 @@ On bridges that advertise minor 23 capabilities, Whale adds host operations over
 ### Platform Integrations
 
 - **iOS**: Live Activities and Dynamic Island, WidgetKit widgets, Control Center controls, Siri and App Shortcuts, a share extension, and APNs.
-- **Android**: ongoing session notifications with card actions, Glance widgets, app shortcuts, share drafts, CameraX and ML Kit QR pairing, optional FCM, and Google Play Billing.
+- **Android**: ongoing session notifications with card actions, Glance widgets, app shortcuts, share drafts and offline CameraX/ZXing QR pairing. No Google Play services or in-app purchases are required.
 
 ### Pairing, Hosts and Security
 
@@ -174,7 +174,7 @@ discord/              Community bot run by the maintainers; not part of the app
 
 **Does the phone run a model or my code?** No. Everything runs on the DSH host. The phone sends prompts and decisions and shows the results.
 
-**Do I need an account?** No. Pairing directly with your own host works without one. Sign-in adds the encrypted pairing vault, push relay credentials, subscriptions and relay access.
+**Do I need an account?** Android can pair without signing in. Sign in to use the encrypted pairing vault. Android allows up to two hosts on official relays per local host list, with no host-count limit for self-hosted relays or LAN-only connections. iOS retains its account and subscription rules.
 
 **Pairing says the token is invalid. What now?** Tokens expire after 30 seconds and work once. Show a new code and scan it again.
 
@@ -187,7 +187,7 @@ discord/              Community bot run by the maintainers; not part of the app
 ## Known Limitations
 
 - Android builds are pre-releases. Unit tests, lint and signing run in CI, but the app has not passed acceptance on a physical device.
-- The published APK carries no Firebase configuration, so FCM remote push is off; notifications while connected still work. FCM also needs a host that announces `push.fcm.v1`.
+- Android supports optional FCM background push when the build is configured, Google Play services are available on the phone, and the host supports it. Otherwise local alerts work while connected. Notification preferences sync independently.
 - A few errors that come straight from the host or the protocol layer appear in English.
 - Foldable and narrow-screen iOS layouts have not been verified on hardware; acceptance runs on one iPhone 17.
 - The minor 23 operations console, interactive terminals, multi-host pool, notification-button reconciliation and board model fixes have unit/Vitest coverage and Android JVM test coverage, but **have not been accepted on a physical phone or against a live interactive host in this round**. In the Windows environment used for this pass, iOS Swift sources, `RemoteKitTests` and `Localizable.strings` were not compiled by Xcode or run on iOS.
@@ -202,7 +202,7 @@ Documents under `docs/`, `Server/` and `discord/` and the decision records are i
 | Document | Language | Contents |
 | --- | --- | --- |
 | [`ios/README.md`](ios/README.md) | English | iOS build, signing, pairing, launch arguments and measurement lanes |
-| [`android/README.md`](android/README.md) | English | Android build, pairing, FCM, Play Billing and releases |
+| [`android/README.md`](android/README.md) | English | Android build, multi-host pairing, notifications and releases |
 | [`docs/protocol-v1.md`](docs/protocol-v1.md) | Chinese | Frozen wire specification: envelopes, methods, topics, errors, pairing and extensions |
 | [`docs/FEATURES.md`](docs/FEATURES.md) | Chinese | Feature behavior in detail |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Chinese | System planes, protocol core, security and services |

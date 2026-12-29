@@ -5,6 +5,7 @@ import dev.dsh.whale.session.model.JobStatus
 import dev.dsh.whale.session.model.JobView
 import dev.dsh.whale.session.model.QuestionRequest
 import dev.dsh.whale.session.model.RemoteSession
+import dev.dsh.whale.session.model.Roster
 
 data class HostSessionSummaryRow(
     val hostId: String,
@@ -86,8 +87,11 @@ data class HostAggregateSummary(
             lastUpdatedAtMs: Long? = System.currentTimeMillis(),
             failureText: String? = null,
         ): HostAggregateSummary {
-            val rows = rawSessions.filter { it.archived != true }.map {
-                HostSessionSummaryRow(hostId, it.id, it.title, it.agentRunning, it.updatedAt)
+            val visible = rawSessions.filter { it.archived != true }
+            // Keep background runs under the same parent as the session roster, including nested runs.
+            val running = Roster.runningIDs(visible)
+            val rows = visible.map {
+                HostSessionSummaryRow(hostId, it.id, it.title, !it.isSubagent && it.id in running, it.updatedAt)
             }
             val approvals = rawApprovals.filter { !it.isSettled && it.id.isNotEmpty() && it.sessionID.isNotEmpty() }.map {
                 HostApprovalSummary(hostId, it.id, it.sessionID, it.toolName, it.summary, it.createdAt)
@@ -144,6 +148,7 @@ data class MultiHostOverview(
     val failureCount: Int,
     val todos: List<HostTodoItem>,
     val runningRows: List<HostSessionSummaryRow>,
+    val byHost: Map<String, HostAggregateSummary> = emptyMap(),
 )
 
 object MultiHostAggregator {
@@ -209,6 +214,7 @@ object MultiHostAggregator {
             failureCount = ordered.sumOf { it.failureCount },
             todos = sorted,
             runningRows = runningRows,
+            byHost = byId,
         )
     }
 }

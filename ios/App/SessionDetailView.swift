@@ -145,6 +145,8 @@ struct SessionDetailView: View {
   @State private var showingThreads = false
   @State private var showingTopicThreads = false
   @State private var showingJobs = false
+  @State private var showingWorkspaceFiles = false
+  @State private var showingTerminals = false
   @State private var showingUsage = false
   @State private var pendingThreadOpen: String?
   @State private var pendingTopicThreadOpen: String?
@@ -323,7 +325,7 @@ struct SessionDetailView: View {
   }
   private var pageIsPresenting: Bool { waitingSheet != nil || anotherSheetIsPresenting }
   private var anotherSheetIsPresenting: Bool {
-    sheet != nil || showingPairing || showingThreads || showingTopicThreads || showingJobs || showingUsage || showingTurns || showingQueue || showingGlobalSearch
+    sheet != nil || showingPairing || showingThreads || showingTopicThreads || showingJobs || showingWorkspaceFiles || showingTerminals || showingUsage || showingTurns || showingQueue || showingGlobalSearch
   }
   private var approvalsOnThisPage: [SessionStore.ApprovalPrompt] {
     model.store.pendingApprovalPrompts.filter { $0.sessionID == sessionID }
@@ -476,6 +478,12 @@ struct SessionDetailView: View {
         showingTopicThreads = false
       }
     }
+    .sheet(isPresented: $showingWorkspaceFiles) {
+      DSSheetScaffold(title: "Workspace files") { FileBrowserView(sessionID: sessionID, rootPath: nil) }
+    }
+    .sheet(isPresented: $showingTerminals) {
+      DSSheetScaffold(title: "Terminals") { TerminalListSheetView(sessionID: sessionID) }
+    }
     .sheet(isPresented: $showingJobs) { JobsSheet(scope: .session, sessionID: sessionID) }
     .sheet(isPresented: $showingQueue) { SessionQueueSheet(sessionID: sessionID) }
     .sheet(isPresented: $showingGlobalSearch, onDismiss: openPendingSearchSession) {
@@ -569,6 +577,12 @@ struct SessionDetailView: View {
           showingTopicThreads = true
         } label: {
           Label { Text(topicThreadsMenuTitle) } icon: { DSGlyph(.gitFork, size: 15) }
+        }
+        Button { showingWorkspaceFiles = true } label: {
+          Label { Text("Workspace files") } icon: { DSGlyph(.folder, size: 15) }
+        }
+        Button { showingTerminals = true } label: {
+          Label { Text("Terminals") } icon: { DSGlyph(.terminal, size: 15) }
         }
         if !model.jobs.availability.isUnavailable {
           Button {

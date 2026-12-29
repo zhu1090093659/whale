@@ -1,7 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-val fcmConfigured = file("google-services.json").exists()
-
 // CI passes the release key and build number through the environment; a local build has neither and stays unsigned.
 fun env(name: String): String? = providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
 val releaseKeystore = env("WHALE_KEYSTORE_FILE")
@@ -14,9 +12,17 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-if (fcmConfigured) apply(plugin = "com.google.gms.google-services")
+// No Firebase classes, components or configuration resources in a standalone APK.
+val withFcm = file("google-services.json").isFile
+if (withFcm) apply(plugin = "com.google.gms.google-services")
 
 android {
+    sourceSets.getByName("main").java.srcDir(if (withFcm) "src/fcm/java" else "src/local/java")
+    if (withFcm) {
+        for (variant in listOf("debug", "release")) {
+            sourceSets.getByName(variant).manifest.srcFile("src/fcm/AndroidManifest.xml")
+        }
+    }
     namespace = "dev.dsh.whale"
     compileSdk = 35
 
@@ -27,7 +33,6 @@ android {
         versionCode = env("WHALE_VERSION_CODE")?.toInt() ?: 1
         versionName = env("WHALE_VERSION_NAME") ?: "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("boolean", "FCM_CONFIGURED", fcmConfigured.toString())
         vectorDrawables.useSupportLibrary = true
     }
 
@@ -95,9 +100,13 @@ dependencies {
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
+    // Keep Biometric on the same AppCompat baseline without relying on transitive store SDKs.
+    constraints {
+        implementation("androidx.appcompat:appcompat:1.6.1")
+        implementation("androidx.fragment:fragment:1.3.6")
+    }
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.browser:browser:1.8.0")
-    implementation("com.android.billingclient:billing:7.1.1")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.glance:glance-appwidget:1.1.1")
     implementation("androidx.glance:glance-material3:1.1.1")
@@ -105,10 +114,13 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.4.1")
     implementation("androidx.camera:camera-lifecycle:1.4.1")
     implementation("androidx.camera:camera-view:1.4.1")
-    implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("com.google.zxing:core:3.5.3")
-    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
-    implementation("com.google.firebase:firebase-messaging")
+    if (withFcm) {
+        implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+        implementation("com.google.firebase:firebase-messaging")
+        implementation("com.google.android.gms:play-services-base:18.5.0")
+        implementation("com.google.android.gms:play-services-tasks:18.2.0")
+    }
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")

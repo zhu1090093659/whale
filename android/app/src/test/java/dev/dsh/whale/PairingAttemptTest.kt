@@ -1,8 +1,12 @@
 package dev.dsh.whale
 
+import dev.dsh.whale.account.HostQuotaException
+import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.PairingOutcome
+import dev.dsh.whale.core.RouteSelection
+import dev.dsh.whale.core.parse
 import dev.dsh.whale.security.DeviceCredential
 import dev.dsh.whale.security.DeviceSignerKind
 import java.io.IOException
@@ -24,7 +28,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PairingAttemptTest {
-    private class FakePairingHost {
+    internal class FakePairingHost {
         var origin = "ws://192.168.1.10:8080"
         var directOrigins = listOf("ws://192.168.1.10:8080", "ws://wan-a.example:8080")
         var relayOrigin: String? = "wss://relay-a.example"
@@ -85,7 +89,7 @@ class PairingAttemptTest {
                 liveLink = LinkState.Live(targetLivePaired)
                 return LinkState.Live(targetLivePaired)
             }
-            override suspend fun preparePairing(relayOrigin: String?) { events.add("prepare") }
+            override suspend fun preparePairing(parsed: BootstrapToken) { events.add("prepare") }
             override suspend fun pair(rawToken: String): PairingOutcome {
                 pairCalls += 1
                 bootstrapTokensAtPair.add(bootstrapToken)
@@ -126,6 +130,37 @@ class PairingAttemptTest {
             dev.dsh.whale.core.RouteCandidate.legacyRelay("wss://relay-b.example")!!,
         ),
     )
+
+    @Test fun overQuotaRejectsBeforePublishingTicketOrDialling() = runTest {
+        val h = FakePairingHost()
+        val hooks = object : PairingAttemptHooks by h.hooks {
+            override suspend fun preparePairing(parsed: BootstrapToken) { throw HostQuotaException() }
+        }
+        val before = h.snapshotValue()
+        assertTrue(runCatching { runPairingAttempt("ticket", parsedB, "paired", hooks) }.exceptionOrNull() is HostQuotaException)
+        assertEquals(before, h.snapshotValue())
+        assertEquals(listOf("snapshot"), h.events)
+    }
+
+    @Test fun privateRelayIsScopedToBareTicketAndSurvivesCandidateSelection() {
+        val bare = BootstrapToken("ticket")
+        val relay = "wss://host.private.example"
+        val privateToken = bare.withPrivateRelay(relay)!!
+        val held = listOf(PairedHost("old", "old", relay, relay, "dev", 0, 0))
+        assertEquals(AddHostIssue.MISSING_ADDRESS, additionalHostIssue(bare, held))
+        assertEquals(AddHostIssue.ALREADY_PAIRED, additionalHostIssue(privateToken, held))
+        assertNull(additionalHostIssue(parsedB, held))
+        assertNull(parsedB.withPrivateRelay(relay))
+        for (bad in listOf("ws://public.example", "wss://other.dsh-market.com", "$relay/path", "$relay?t=v", "wss://x@y.example")) {
+            assertNull(bare.withPrivateRelay(bad))
+        }
+        val qr = BootstrapToken.parse("""{"token":"ticket","url":"$relay/ios/v1","origin":"$relay"}""")!!
+        assertEquals(relay, qr.relayOrigin)
+        assertEquals(3, qr.candidates.single().tier)
+        val routes = RouteSelection.legacyCandidates(listOf(relay), privateToken.relayOrigin, privateToken.origin)
+        assertEquals(3, routes.single().tier)
+        assertEquals(relay, routes.single().origin)
+    }
 
     private fun assertBackOnHostA(h: FakePairingHost) {
         assertEquals("ws://192.168.1.10:8080", h.origin)

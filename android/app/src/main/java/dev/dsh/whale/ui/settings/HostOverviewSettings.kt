@@ -31,7 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import dev.dsh.whale.BuildConfig
+import androidx.core.app.NotificationManagerCompat
 import dev.dsh.whale.MainActivity
 import dev.dsh.whale.R
 import dev.dsh.whale.WhaleApplication
@@ -42,9 +42,11 @@ import dev.dsh.whale.host.HostTodoItem
 import dev.dsh.whale.host.PushPreferenceTier
 import dev.dsh.whale.host.PushPreferencesWire
 import dev.dsh.whale.ops.DiagnosticsOpsStore
-import dev.dsh.whale.platform.HostPushRegistrationStatus
-import dev.dsh.whale.platform.PushRegistrationState
+import dev.dsh.whale.platform.FcmAvailability
+import dev.dsh.whale.platform.FcmRegistration
+import dev.dsh.whale.platform.PreferenceStatus
 import dev.dsh.whale.ui.components.EmptyState
+import dev.dsh.whale.ui.components.IconAction
 import dev.dsh.whale.ui.components.ListGroup
 import dev.dsh.whale.ui.components.ListRow
 import dev.dsh.whale.ui.components.MenuCaption
@@ -56,6 +58,7 @@ import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.SwitchRow
 import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.components.WhaleMenuItem
+import dev.dsh.whale.ui.components.WhaleTextField
 import dev.dsh.whale.ui.ops.ClockDialog
 import dev.dsh.whale.ui.ops.DiagnosticsOpsScreen
 import dev.dsh.whale.ui.ops.OpsErrorBanner
@@ -74,7 +77,12 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun MultiHostOverviewSettingsScreen(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    management: Boolean = false,
+    onOpenSettings: (SettingsPage) -> Unit = {},
+) {
     val context = LocalContext.current
     val services = (context.applicationContext as? WhaleApplication)?.services
     val scope = rememberCoroutineScope()
@@ -84,6 +92,7 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
     val hosts = remember(revision) { services?.hosts?.hosts.orEmpty() }
     val activeId = remember(revision) { services?.hosts?.activeId }
 
+    var renameTarget by remember { mutableStateOf<PairedHost?>(null) }
     var forgetTarget by remember { mutableStateOf<PairedHost?>(null) }
     var revokePhoneTarget by remember { mutableStateOf<PairedHost?>(null) }
     var healthHost by remember { mutableStateOf<PairedHost?>(null) }
@@ -109,8 +118,11 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
     }
 
     OpsPageFrame(
-        title = stringResource(R.string.ops_multi_host_inbox), onBack = onBack, modifier = modifier,
+        title = stringResource(if (management) R.string.host_manage else R.string.ops_multi_host_inbox), onBack = onBack, modifier = modifier,
         actions = {
+            if (management) IconAction(WhaleIcons.Add, stringResource(R.string.host_add), {
+                onOpenSettings(if (hosts.isEmpty()) SettingsPage.CONNECTION else SettingsPage.ADD_HOST)
+            })
             OpsRefresh(services != null && !refreshing) {
                 val svc = services ?: return@OpsRefresh
                 refreshing = true
@@ -138,7 +150,10 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
         Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            SectionCard {
+            if (management) SectionCard {
+                ListRow(stringResource(R.string.settings_connection_and_pairing), icon = WhaleIcons.Link,
+                    chevron = true, onClick = { onOpenSettings(SettingsPage.CONNECTION) })
+            } else SectionCard {
                 Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                     listOf(
                         "${summary.liveHostCount}/${summary.hostCount}" to R.string.ops_online_hosts,
@@ -157,7 +172,7 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
                     }
                 }
             }
-            ListGroup(title = stringResource(R.string.ops_inbox_items)) {
+            if (!management) ListGroup(title = stringResource(R.string.ops_inbox_items)) {
                 if (summary.todos.isEmpty()) {
                     ListRow(stringResource(R.string.ops_no_pending_approvals_questions_or_host_failures),
                         icon = WhaleIcons.Check, iconHue = colors.success)
@@ -187,22 +202,41 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
                     )
                 }
             }
-            ListGroup(title = stringResource(R.string.settings_group_host), footer = stringResource(R.string.ops_multi_host_intro)) {
+            if (!management && summary.runningRows.isNotEmpty()) {
+                ListGroup(title = stringResource(R.string.ops_running)) {
+                    summary.runningRows.forEachIndexed { index, row ->
+                        if (index > 0) RowDivider(49.dp)
+                        val url = row.deepLinkUrl
+                        val host = hosts.firstOrNull { it.id == row.hostId }
+                        ListRow(title = row.title.ifBlank { row.sessionId }, icon = WhaleIcons.Jobs, iconHue = colors.accent,
+                            subtitle = host?.displayName(summary.byHost[row.hostId]?.hostTag), chevron = url != null,
+                            onClick = if (url == null) null else ({
+                                val activity = context.findActivity() as? MainActivity
+                                if (activity != null) activity.openDeepLinkString(url)
+                                else scope.launch { services.openSessionOnHost(row.hostId, row.sessionId) }
+                            }))
+                    }
+                }
+            }
+
+            ListGroup(title = stringResource(R.string.settings_group_host),
+                footer = stringResource(if (management) R.string.host_names_hint else R.string.ops_multi_host_intro)) {
                 hosts.forEachIndexed { index, host ->
                     if (index > 0) RowDivider(49.dp)
                     val isActive = host.id == activeId
                     val online = if (isActive) (active.link as? LinkState.Live)?.paired == true else pool[host.id]?.isLive == true
                     val push = pushStates[host.id]
-                    val tag = services.hosts.hostTag(host.id)?.takeIf { it.isNotBlank() && it != host.alias }
+                    val name = host.displayName(services.hosts.hostTag(host.id))
                     ListRow(
-                        title = tag ?: host.alias, icon = WhaleIcons.Host, iconHue = if (isActive) colors.accent else null,
-                        subtitle = listOfNotNull(host.alias.takeIf { tag != null },
+                        title = name, icon = WhaleIcons.Host, iconHue = if (isActive) colors.accent else null,
+                        subtitle = listOfNotNull(host.origin.takeIf { management || host.alias != name },
                             stringResource(if (online) R.string.ops_online else R.string.ops_offline), pushLabel(push)).joinToString(" · "),
                         onClick = { healthHost = host },
                         trailing = {
                             if (isActive) MetaTag(stringResource(R.string.ops_current), emphasized = true)
                             OpsMenu { dismiss ->
                                 MenuCaption(host.origin)
+                                WhaleMenuItem(stringResource(R.string.host_rename), { dismiss(); renameTarget = host }, icon = WhaleIcons.Edit)
                                 if (!isActive) WhaleMenuItem(stringResource(R.string.ops_switch_to_this_host), {
                                     dismiss(); services.selectHost(host.id)
                                 }, icon = WhaleIcons.Switch)
@@ -221,6 +255,23 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
                 }
             }
         }
+    }
+
+    renameTarget?.let { host ->
+        var name by remember(host.id) { mutableStateOf(host.displayName(services?.hosts?.hostTag(host.id))) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text(stringResource(R.string.host_rename)) },
+            text = { WhaleTextField(name, { name = it.take(64) }, singleLine = true,
+                label = { Text(stringResource(R.string.host_name)) }, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank(), onClick = {
+                    services?.hosts?.rename(host.id, name.trim())
+                    renameTarget = null
+                }) { Text(stringResource(R.string.ops_save)) }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text(stringResource(R.string.ops_cancel)) } },
+        )
     }
 
     forgetTarget?.let { target ->
@@ -268,13 +319,11 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
 }
 
 @Composable
-private fun pushLabel(status: HostPushRegistrationStatus?): String = stringResource(when {
-    !BuildConfig.FCM_CONFIGURED || status?.detail == "FCM not configured" -> R.string.ops_fcm_off
-    status?.state == HostPushRegistrationStatus.State.UNSUPPORTED -> R.string.ops_push_unsupported
-    status?.state == HostPushRegistrationStatus.State.REGISTERED -> R.string.ops_registered
-    status?.state == HostPushRegistrationStatus.State.OFFLINE -> R.string.ops_offline
-    status?.state == HostPushRegistrationStatus.State.FAILED -> R.string.ops_push_failed
-    else -> R.string.ops_push_pending
+private fun pushLabel(status: PreferenceStatus?): String = stringResource(when (status) {
+    PreferenceStatus.SYNCED -> R.string.ops_prefs_ok
+    PreferenceStatus.UNSUPPORTED -> R.string.ops_push_unsupported
+    PreferenceStatus.FAILED -> R.string.ops_push_failed
+    PreferenceStatus.OFFLINE, null -> R.string.ops_prefs_pending
 })
 
 @Composable
@@ -287,7 +336,9 @@ internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifie
         }
         val prefs by services.pushPreferences.collectAsState()
         val pushStates by services.hostPushStatuses.collectAsState()
-        val mainState by services.core.fcmPush.state.collectAsState()
+        val cloud by services.fcmPush.availability.collectAsState()
+        val registrations by services.fcmPush.registrations.collectAsState()
+        val notificationsAllowed = NotificationManagerCompat.from(LocalContext.current).areNotificationsEnabled()
         val session by services.session.state.collectAsState()
         val pool by services.hostRuntime.poolSummaries.collectAsState()
         val revision by services.hosts.revision.collectAsState()
@@ -298,30 +349,35 @@ internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifie
                 session.sessions.forEach { put(it.id, session.titles[it.id] ?: it.title) }
             }
         }
-        val unavailable = !BuildConfig.FCM_CONFIGURED || mainState is PushRegistrationState.FirebaseNotConfigured
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             NotificationOptions(prefs, titles, services::setPushPreferences)
             ListGroup(title = stringResource(R.string.ops_per_host_push_status),
-                footer = stringResource(if (unavailable) R.string.ops_fcm_not_configured_footer else R.string.ops_prefs_synced_footer),
+                footer = stringResource(when {
+                    !notificationsAllowed -> R.string.ops_notifications_disabled
+                    cloud == FcmAvailability.NO_PLAY_SERVICES -> R.string.ops_fcm_no_services
+                    cloud == FcmAvailability.REQUESTING -> R.string.ops_fcm_starting
+                    cloud == FcmAvailability.TOKEN_FAILED -> R.string.ops_fcm_token_failed
+                    cloud == FcmAvailability.READY -> R.string.ops_prefs_synced_footer
+                    else -> R.string.ops_notification_delivery_footer
+                }),
             ) {
                 if (hosts.isEmpty()) ListRow(title = stringResource(R.string.ops_no_paired_hosts), enabled = false)
                 hosts.forEachIndexed { index, host ->
                     if (index > 0) RowDivider(49.dp)
                     val status = pushStates[host.id]
                     val active = host.id == services.hosts.activeId
-                    val delivery = when {
-                        unavailable -> stringResource(R.string.ops_fcm_off)
-                        !active || status != null -> pushLabel(status)
-                        mainState is PushRegistrationState.Registered -> stringResource(R.string.ops_registered)
-                        mainState is PushRegistrationState.HostNotCapable -> stringResource(R.string.ops_push_unsupported)
-                        mainState is PushRegistrationState.Failed -> stringResource(R.string.ops_push_failed)
-                        else -> stringResource(R.string.ops_push_pending)
-                    }
-                    val sync = stringResource(if (status?.preferencesSynced == true) R.string.ops_prefs_ok else R.string.ops_prefs_pending)
-                    ListRow(title = host.alias, icon = WhaleIcons.Host,
-                        subtitle = "$delivery · $sync",
+                    val online = if (active) session.isLiveAndPaired else pool[host.id]?.isLive == true
+                    val delivery = if (cloud == FcmAvailability.READY && notificationsAllowed) stringResource(when {
+                        !online -> R.string.ops_offline
+                        registrations[host.id] == FcmRegistration.REGISTERED -> R.string.ops_fcm_registered
+                        registrations[host.id] == FcmRegistration.UNSUPPORTED -> R.string.ops_fcm_unsupported
+                        registrations[host.id] == FcmRegistration.FAILED -> R.string.ops_fcm_failed
+                        else -> R.string.ops_fcm_pending
+                    }) else null
+                    ListRow(title = host.displayName(services.hosts.hostTag(host.id)), icon = WhaleIcons.Host,
+                        subtitle = listOfNotNull(delivery, pushLabel(status)).joinToString(" · "),
                         trailing = { if (active) MetaTag(stringResource(R.string.ops_current), emphasized = true) })
                 }
             }

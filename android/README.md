@@ -36,10 +36,10 @@ Rendered with sample data by the UI test suite, not captured on a phone.
 - **Task board**: five swipeable columns, task detail that opens for reading with a separate edit mode, schedules, subtasks and labels.
 - **Agents**: squads, members, runs and presets, plus new sessions from a preset.
 - **Team**: Team Hub inbox, issues, comments and mentions over its own cloud connection.
-- **Settings**: paired hosts, multi-host inbox and push/readiness pages, account, subscription, encrypted pairing vault and server addresses.
+- **Settings**: paired hosts, multi-host inbox and push/readiness pages, account, encrypted pairing vault and server addresses.
 - **Operations console (minor 23)**: jobs output/kill, schedules, read-only files, interactive terminals and diagnostics/plugins/devices, gated by host capabilities.
 - **Composer and board upgrades**: host message queue view/edit, global search, `@` file references, staged file attachments and serial optimistic board updates with explicit model-selection failure reporting.
-- **System integration**: ongoing notifications with card actions, Glance widgets, app shortcuts, shared drafts, QR pairing, optional FCM and Google Play Billing.
+- **System integration**: ongoing notifications with card actions, Glance widgets, app shortcuts, shared drafts, and offline CameraX/ZXing QR pairing.
 
 ## Install
 
@@ -80,10 +80,10 @@ session/              Roster, transcript, composer, cards, outbox, deep links, d
 ops/                  Job output, schedule, file browser, terminal ANSI buffer, diagnostics and queue/search models
 host/                 Multi-host pool/runtime registry, hostTag deep links, push preferences and notification settlers
 orchestration/        Board, schedules, squads, agent presets and unified work items
-account/              Account/OAuth, host ledger, pairing vault, FCM tickets and Play Billing
+account/              Account/OAuth, host ledger, relay limits and pairing vault
 team/                 Team Hub HTTP, credentials, cursor and live channel
 update/               GitHub Releases check, cross-version notes, APK download/verification and install hand-off
-platform/             Notifications, FCM, sharing, QR, widgets, images and sandboxed ui.v1
+platform/             Local notifications, preference sync, sharing, QR, widgets, images and sandboxed ui.v1
 ui/                   Compose routes for all five app tabs
 ui/theme/             Color, type and shape tokens; Material 3 roles are mapped from them
 ui/components/        Shared buttons, fields, grouped lists, notices, sheets and the icon registry
@@ -94,17 +94,17 @@ All active-host DSH bridge traffic uses the main `BridgeClient` WebSocket. Team 
 
 ## Configuration
 
-### Firebase and FCM
+### Host routes and notifications
 
-Place your Firebase configuration at `android/app/google-services.json`. The file is gitignored, and the Google Services plugin is applied only when it exists, so builds without it still compile and report remote push as unconfigured. Releases published by CI are built without it.
+- Tap the current host on Sessions to switch, add or rename a host, or open the cross-host inbox. When pairing another host, scan its code or paste its complete link. For a bare token on your own relay, enter the **host-specific** `wss://` origin as well. The host must already be connected to that relay. Never paste an account or Team Hub URL in this field.
+- Two hosts per local list may use official relays (`dsh-market.com` or `relay.chatwithai.icu`, including subdomains). A LAN address with an official fallback uses one slot. A self-hosted relay or a LAN-only route uses none. Old excess records are retained; only the first two official routes are eligible. Bulk restore skips excess official entries without deleting their cloud copies. The server’s separate encrypted-vault capacity and relay authorization rules still apply.
+- Android has no Play Billing or ML Kit dependency. Account login, encrypted pairing backup, host limits and offline scanning are independent of Google services.
 
-Remote FCM also needs a host that announces `push.fcm.v1` (Protocol v1 §40). The relay path in Whale Server additionally needs the `FCM_*` variables documented in [`Server/go/README.md`](../Server/go/README.md).
+### Optional background push
 
-### Google Play Billing
+A normal build without `app/google-services.json` contains no Firebase or Play services SDK. With the Firebase **Android client** configuration for `dev.dsh.whale` at that path, Gradle includes the messaging service. A device without working Google Play services still uses local notifications; no Google account or subscription is required. Do not use a service-account key in the app.
 
-The application ID is `dev.dsh.whale`; the default subscription product IDs are `dev.dsh.whale.plus.monthly` and `dev.dsh.whale.pro.monthly`. Configure matching products in Play Console or change `AndroidServices.playCatalog`. Purchase tokens are verified only by Whale Server through `/v1/billing/googleplay/sync`; a successful Play callback alone never grants entitlement.
-
-Server configuration, Pub/Sub OIDC notifications and trial-offer allowlists are specified in [`docs/account-and-subscription.md`](../docs/account-and-subscription.md) §11.
+FCM also needs notification permission, a paired host that advertises `push.fcm.v1` and a configured delivery path (direct or through the [account service](../Server/go/README.md)). The app sends `push.register` on each eligible main or secondary connection and refreshes it on token changes. Settings reports registration separately from `push.prefs` sync. Registration does not guarantee background delivery. Without FCM, alerts require a live connection.
 
 ## Releases
 
@@ -115,6 +115,8 @@ The run number becomes the `versionCode`, so renaming the workflow file would re
 `versionName` is bumped automatically by [`tools/release-version.mjs`](tools/release-version.mjs) (`plan`): it reads non-draft GitHub releases with `android-v` tags, ignores iOS or other tags, takes the highest semantic version and bumps its patch number (`0.1.0` → `0.1.1`). A manual run from **Actions → Run workflow** accepts `version_bump` = `patch` (default), `minor` or `major`. The computed version is passed as `WHALE_VERSION_NAME` and checked against the APK manifest after `assembleRelease`. Re-running the same workflow run reuses its existing `android-v<version>-build.<run>` tag and version instead of bumping again, and refreshes the APK, SHA-256 and notes. Local builds without `WHALE_VERSION_NAME` keep the default `0.1.0` in `app/build.gradle.kts`.
 
 Release notes come from GitHub's `generate-notes` API (falling back to `git log` between releases), followed by a verification footer carrying the APK SHA-256 line and signing certificate digest. CI runs `node --test tools/release-version.test.mjs` alongside Gradle tests.
+
+Optional: set the repository secret `ANDROID_GOOGLE_SERVICES_JSON_BASE64` to the base64-encoded Firebase Android client configuration. Only the release job restores this file. If omitted, CI builds the standalone APK.
 
 Signing reads three repository secrets; the release job stops with an error when they are missing:
 
@@ -147,8 +149,8 @@ To sign locally, set `WHALE_KEYSTORE_FILE`, `WHALE_KEYSTORE_PASSWORD` and `WHALE
 - **Foreground pool and single-socket invariant**: `HostRuntimeRegistry` / `HostAggregationStore` keeps at most one secondary socket per non-active host. Non-active summaries come from `OpsTransport` reads (`session.list`, `approval.list`, `question.list`, `jobs.list`, `host.readiness`). `MainActivity.onStart/onStop` and `setForeground` pause automatic refresh timers in the background; secondary sockets are kept on a best-effort basis, never guaranteed alive while backgrounded.
 - **Host-switch risk (important)**: unlike iOS, which adopts a live pool socket into the new main store, Android `selectHost` retires the target pool link *before* rebuilding main stores so the same host never has two sockets. Between retiring the target pool socket and pairing the new main socket (and between closing the old active main socket and the pool connecting a replacement for it), the bridge sees `pairedClients == 0` and immediately withdraws its claimed open approvals. Dial failure or staying unpaired lengthens that window. This window is established from source inspection and **has not been tested on a live host or physical phone**. Open approval sheets re-read `approval.list` after switch instead of trusting stale cards.
 - **`hostId` deep links**: external `whale://session` links with `hostId`/`hostTag` are resolved and switched to the right host in `routeExternalDeepLink`/`MainActivity`, stripping local-only `hostId`/`hostTag` query items before handing the clean session/`aid` link to `SessionStore`. Unknown or ambiguous `hostTag` mappings fail closed rather than opening a same-named session on the wrong machine. `HostLedger` persists `WhaleHostTags` and cleans mappings on forget.
-- **Per-host FCM registration and `push.prefs`**: `FcmPushRegistrar` keeps the main-link registration and also syncs `push.register` and `push.prefs` over already-live pool links (never opening extra sockets just for push), debounced 350 ms. `push.prefs` follows the bridge `push-prefs.ts` limits (512 muted sessions, ≤ 200 chars each without control characters, `quietHours`, valid IANA `timeZone`). `BridgeClient` advertises `push.prefs.v1` in its `hello.cap` and route `localCapabilities` (added alongside `ProtocolV1.clientCapabilities`). Without `google-services.json` the status is explicitly `UNSUPPORTED / FCM not configured`, and Settings states that only foreground connections and local notifications work.
-- **Exact-`aid` notification routing and settlement**: `contentIntent` uses `whale://session/<id>?aid=<aid>&hostId=<localId>`, and notification tags / `PendingIntent` request codes are scoped by `hostId`. FCM taps with `st == "approval"` route to the approval surface rather than a generic turn view. Allow/Reject buttons are rendered only when an exact `approvalId`/`aid` is present and not conflicting. `NotificationActionReceiver` + `HostNotificationSettlers` use the active host's main transport or a **live** non-active pool transport (never a temporary socket), reconcile via `approval.list` (still sending only the exact id when an old bridge lacks `approval.list`) and call `approval.resolve` once; question actions verify via `question.list` first. Timeout or disconnect records `Uncertain` and never retries blindly.
+- **Per-host notification preferences**: `HostPreferenceSync` sends `push.prefs` only to paired live hosts advertising `push.prefs.v1`, with a 350 ms debounce. Preferences include muted sessions, quiet hours and the time zone. Main and secondary connections apply the same local decision and mute rules.
+- **Exact-`aid` notification routing and settlement**: `contentIntent` uses `whale://session/<id>?aid=<aid>&hostId=<localId>`, and notification tags / `PendingIntent` request codes are scoped by `hostId`. Allow/Reject buttons are rendered only when an exact `approvalId`/`aid` is present and not conflicting. `NotificationActionReceiver` + `HostNotificationSettlers` use the active host's main transport or a **live** non-active pool transport (never a temporary socket), reconcile via `approval.list` (still sending only the exact id when an old bridge lacks `approval.list`) and call `approval.resolve` once; question actions verify via `question.list` first. Timeout or disconnect records `Uncertain` and never retries blindly.
 - **Readiness preflight and Forget vs Revoke**: `host.readiness` prechecks long-run intents/sends (live link and required domain availability block; push unavailability warns; old hosts without `host.ops.v1` degrade with a notice). Settings → Multi-host inbox also lists `devices.list` and `devices.revoke`. **Forget on this phone only** clears local pairing, pool link and Vault sync bookkeeping (deleting the cloud vault copy and recording deletion so ciphertext does not resurrect) without calling `devices.revoke`; **Revoke this phone on host** sends `devices.revoke` once, only over a live paired link, and cleans local pairing only after `revoked:true` confirmation. In Diagnostics (`performDiagnosticsRevoke`), `revoked:false`, timeout/failure return `NOT_REVOKED` without cleanup (cancellation is rethrown); confirmed self-revoke runs `forgetPairedHost(activeId, deleteCloudVault = true)` (HostLedger + Vault) and exits the diagnostics page, while revoking another device only refreshes `devices.list`. Both are explicitly documented in Settings as distinct actions.
 
 ## Agent Operations Console
@@ -163,9 +165,9 @@ When the bridge advertises minor 23 capabilities, Whale exposes host and session
 
 ## Known Limitations
 
-- The app has not passed acceptance on a physical device. Unit tests, lint and signing run in CI; pairing, reconnection, notifications, FCM, Play Billing and wide layouts still need device testing. Locally on Windows in this final pass, `assembleDebug` and `testDebugUnitTest` succeeded (**75 suites / 496 tests / 0 failures / 0 errors / 0 skipped**) with `-Dkotlin.compiler.execution.strategy=in-process` and a test-JVM-only `JAVA_TOOL_OPTIONS=-Djdk.net.hosts.file=<temp> -Djava.net.preferIPv4Stack=true` whose temp hosts file maps `localhost` and this machine hostname `RTX5090` to `127.0.0.1`. Plain runs without that override failed 38 pre-existing routing/rendezvous tests because this machine network/TUN resolves test or local hostnames to non-loopback public IPs rejected by cleartext/rendezvous guards. No test or production code was changed to mask that environment issue.
-- The minor 23 operations, interactive terminals, multi-host pool, `push.prefs`, aid notification buttons and readiness/revoke flows have JVM and Robolectric unit tests only — no physical shell/PTY session, live multi-host switch, real APNs/FCM delivery or real host `schedule` domain has been verified. On default web profiles without `schedule` mounted, schedule methods correctly report `schedule-unavailable`.
-- Push routing metadata (`hostTag`, `approvalId`, `questionKey`, `category`) is sent by the bridge on direct APNs/FCM and in its `/v1/push/relay` body, and `Server/go` forwards it via its whitelist. The deployed account-relay version and end-to-end APNs/FCM delivery through it are **not** verified here; if a delivered notification lacks an exact `approvalId`, approval buttons still refuse safely and only banner navigation works.
+- The app has not passed acceptance on a physical device. Unit tests, lint and signing run in CI; pairing, reconnection, notifications and wide layouts still need device testing. Locally on Windows in this final pass, `assembleDebug` and `testDebugUnitTest` succeeded (**75 suites / 496 tests / 0 failures / 0 errors / 0 skipped**) with `-Dkotlin.compiler.execution.strategy=in-process` and a test-JVM-only `JAVA_TOOL_OPTIONS=-Djdk.net.hosts.file=<temp> -Djava.net.preferIPv4Stack=true` whose temp hosts file maps `localhost` and this machine hostname `RTX5090` to `127.0.0.1`. Plain runs without that override failed 38 pre-existing routing/rendezvous tests because this machine network/TUN resolves test or local hostnames to non-loopback public IPs rejected by cleartext/rendezvous guards. No test or production code was changed to mask that environment issue.
+- The minor 23 operations, interactive terminals, multi-host pool, `push.prefs`, aid notification buttons and readiness/revoke flows have JVM and Robolectric unit tests only — no physical shell/PTY session, live multi-host switch or real host `schedule` domain has been verified. On default web profiles without `schedule` mounted, schedule methods correctly report `schedule-unavailable`.
+- A local notification is not proof of a completed action. When an exact `approvalId` is unavailable the app offers navigation only, not approval buttons.
 - The release APK is shrunk with R8 and has been verified to build and sign, not to run through every flow.
 - A few errors that come straight from the host or the protocol layer appear in English.
 

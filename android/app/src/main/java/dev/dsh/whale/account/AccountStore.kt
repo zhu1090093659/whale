@@ -289,6 +289,9 @@ class AccountStore(
         }
         return try {
             val ticket = client.session(token).registerPushDevice(registration)
+            if (sessionToken != token || client !== currentApi) {
+                return PushRelayOutcome.Failed(AccountStrings.ERROR_TRANSPORT)
+            }
             _pushRelay.value = ticket
             pushRelayRegistration = registration
             log?.write("PUSH", "relay device registered; expiresAtEpochMs=" + ticket.expiresAtEpochMs)
@@ -303,8 +306,8 @@ class AccountStore(
     }
 
     /**
-     * Returns an account relayToken for an Android FCM token via POST /v1/push/devices for
-     * platform FcmPushRegistrar.setRelayTokenProvider. Only a missing account session returns null;
+     * Optional Android FCM backend: obtain a push ticket, independent of relay grants and subscriptions.
+     * Only a missing account session returns null;
      * registration/network failures THROW AccountApiException so the platform never overwrites a
      * previously held relayToken or falls back to direct-only registration on a transient error.
      */
@@ -429,6 +432,8 @@ class AccountStore(
         } catch (e: Exception) {
             log?.write("ACCOUNT", "session could not be stored")
         }
+        _pushRelay.value = null
+        pushRelayRegistration = null
         _state.value = AccountState.SignedIn(newSession)
         _entitlement.value = bootstrap.entitlement
         _identities.value = bootstrap.identities

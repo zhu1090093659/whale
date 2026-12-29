@@ -364,25 +364,6 @@ class AccountAPI(
 
     suspend fun fetchEntitlement(): Entitlement = me().entitlement
 
-    /** Only used with an explicit server-supported path (never called with an invented route). */
-    suspend fun syncPlayPurchase(path: String, productId: String, purchaseToken: String): Entitlement {
-        if (path.isBlank() || !path.startsWith("/")) throw AccountApiException.ServiceNotConfigured
-        val body = buildJsonObject {
-            put("productId", productId)
-            put("purchaseToken", purchaseToken)
-        }
-        val response = send("POST", url(path), body)
-        expect(response, 200)
-        return Entitlement.fromJson(wireObject(parseWireObject(response.body), "entitlement"))
-    }
-
-    suspend fun syncAppStoreTransaction(signedTransactionInfo: String): Entitlement {
-        val body = buildJsonObject { put("signedTransactionInfo", signedTransactionInfo) }
-        val response = send("POST", url("/v1/billing/appstore/sync"), body)
-        expect(response, 200)
-        return Entitlement.fromJson(wireObject(parseWireObject(response.body), "entitlement"))
-    }
-
     suspend fun signOut() {
         expect(send("POST", url("/v1/auth/signout"), buildJsonObject {}), 204)
     }
