@@ -1,5 +1,6 @@
 package dev.dsh.whale.session
 
+import dev.dsh.whale.session.model.Roster
 import android.content.Context
 import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.BridgeClient
@@ -1835,22 +1836,38 @@ class SessionStore(
         refreshWorkspaces()
     }
 
-    suspend fun archiveSession(sessionId: String, stopActivity: Boolean = false): SessionAdminOutcome =
-        runAdmin("archive") {
-            wire.archive(sessionId, stopActivity)
-            _state.update { s ->
-                val reg = s.workspaces
-                s.copy(
-                    sessions = s.sessions.filterNot { it.id == sessionId },
-                    workspaces = reg?.copy(
-                        archivedSessionIDs = if (sessionId in reg.archivedSessionIDs) reg.archivedSessionIDs else reg.archivedSessionIDs + sessionId,
-                        pinnedSessionIDs = reg.pinnedSessionIDs.filterNot { it == sessionId },
-                    ),
-                )
-            }
-            refreshSessions()
-            refreshWorkspaces()
+    /** The bridge has one-session writes only. Never stop new, unconfirmed descendants or retry an ambiguous write. */
+    suspend fun archiveSession(
+        sessionId: String,
+        stopActivity: Boolean = false,
+        subagentIds: Set<String> = emptySet(),
+    ): SessionAdminOutcome {
+        val before = _state.value
+        val children = if (before.rosterIsCached || subagentIds.isEmpty()) emptySet()
+            else Roster.subagentDescendants(before.sessions, sessionId).intersect(subagentIds)
+        val parent = runAdmin("archive") { wire.archive(sessionId, stopActivity) }
+        if (!parent.isDone) return parent
+        val archived = linkedSetOf(sessionId)
+        for (id in children) {
+            if (_state.value.liveEpoch != before.liveEpoch || !_state.value.isLive) break
+            val outcome = runAdmin("archive") { wire.archive(id, stopActivity) }
+            if (outcome.isDone) archived.add(id)
         }
+        _state.update { s ->
+            val reg = s.workspaces
+            s.copy(
+                sessions = s.sessions.filterNot { it.id in archived },
+                workspaces = reg?.copy(
+                    archivedSessionIDs = (reg.archivedSessionIDs + archived).distinct(),
+                    pinnedSessionIDs = reg.pinnedSessionIDs.filterNot { it in archived },
+                ),
+            )
+        }
+        refreshSessions()
+        refreshWorkspaces()
+        val unconfirmed = subagentIds.size - (archived.size - 1)
+        return if (unconfirmed == 0) SessionAdminOutcome.Done else SessionAdminOutcome.PartiallyArchived(unconfirmed)
+    }
 
     suspend fun unarchiveSession(sessionId: String): SessionAdminOutcome =
         runAdmin("unarchive") {

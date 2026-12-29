@@ -1,5 +1,25 @@
 package dev.dsh.whale.ui
 
+import dev.dsh.whale.ui.ops.JobOpsScreen
+import dev.dsh.whale.ui.ops.FileOpsScreen
+import dev.dsh.whale.ops.JobOpsStore
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import dev.dsh.whale.host.HostPushPreferences
+import dev.dsh.whale.host.PushQuietHours
+import dev.dsh.whale.ops.FakeOpsTransport
+import dev.dsh.whale.ops.FileOpsStore
+import dev.dsh.whale.ops.DiagnosticsOpsStore
+import dev.dsh.whale.ops.OpsMethod
+import dev.dsh.whale.ui.ops.FileOpsSheet
+import dev.dsh.whale.ui.ops.TerminalOpsScreen
+import dev.dsh.whale.ui.ops.DiagnosticsOpsScreen
+import dev.dsh.whale.ui.ops.OpsPageFrame
+import dev.dsh.whale.ui.settings.NotificationOptions
+import dev.dsh.whale.ui.session.ThreadsSheet
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -548,6 +568,134 @@ class ScreenRenderTest(private val dark: Boolean) {
     @Test fun squadDetail() { showAgents(); tapText("发布小队"); awaitText("主控"); shoot("squad") }
 
     // ---------- Settings ----------
+
+    @Test fun opsFilesBackFromRootExitsPickerWithoutReopeningDirectory() {
+        val transport = FakeOpsTransport()
+        transport.handler = { method, _ -> when (method) {
+            OpsMethod.SESSION_LIST -> json("""{"sessions":[{"id":"a","title":"手机端","cwd":"/repo"}]}""")
+            OpsMethod.FILES_LIST -> json("""{"path":".","entries":[{"name":"docs","type":"directory"}]}""")
+            else -> json("{}")
+        } }
+        val store = FileOpsStore(transport)
+        var exited = false
+        page(4, bar = false) { FileOpsScreen(store, onBack = { exited = true }) }
+        awaitText("repo"); tapText("repo"); awaitText("docs")
+        tap("返回"); awaitText("搜索工作区或会话"); tap("返回")
+        rule.runOnIdle { assertTrue(exited) }
+    }
+
+    @Test fun opsJobsCanStartUnassignedThenSelectSessionWithoutStaleResults() {
+        val transport = FakeOpsTransport()
+        transport.handler = { method, payload -> when (method) {
+            OpsMethod.SESSION_LIST -> json("""{"sessions":[{"id":"a","title":"功能规划","cwd":"/whale"}]}""")
+            OpsMethod.JOBS_LIST -> if (payload["sessionId"] == null) {
+                json("""{"scope":"unowned","jobs":[{"id":"other","label":"检查服务","status":"completed"}]}""")
+            } else json("""{"scope":"session","sessionId":"a","jobs":[{"id":"build","label":"构建应用","kind":"command","status":"running"}]}""")
+            else -> json("{}")
+        } }
+        val store = JobOpsStore(transport)
+        try {
+            page(4, bar = false) { JobOpsScreen(store, onBack = {}) }
+            awaitText("whale"); assertEquals(0, transport.callCount(OpsMethod.JOBS_LIST))
+            tapText("未关联会话"); awaitText("检查服务")
+            tapText("会话任务"); awaitText("whale"); tapText("whale"); awaitText("构建应用")
+            assertTrue(rule.onAllNodes(hasText("检查服务")).fetchSemanticsNodes().isEmpty())
+            shoot("ops-jobs")
+        } finally { store.close() }
+    }
+
+
+    @Test fun opsFileReaderSwitchesBetweenMarkdownAndSource() {
+        val transport = FakeOpsTransport()
+        val markdown = listOf(
+            "# Whale 仓库指南", "", "**Whale** 是移动端遥控客户端。支持查看工作区文件，管理会话与后台任务。", "",
+            "## 开发环境", "", "- Android · Kotlin + Jetpack Compose", "- iOS · SwiftUI", "",
+            "| 模块 | 说明 |", "| --- | --- |", "| `app` | 手机端界面 |", "| `core` | 协议与连接 |", "",
+            "> 工作区文件为只读预览。", "", "```sh", "./gradlew testDebugUnitTest", "```",
+        ).joinToString("\n")
+        transport.handler = { method, _ -> when (method) {
+            OpsMethod.FILES_LIST -> json("""{"path":".","entries":[{"name":"docs","type":"directory"},{"name":"README.MD","type":"file","size":1680}]}""")
+            OpsMethod.FILES_READ -> buildJsonObject {
+                put("absolutePath", "/project/README.MD"); put("version", "v1"); put("offset", 1)
+                put("text", markdown); put("lines", markdown.lines().size); put("eof", true)
+            }
+            else -> json("{}")
+        } }
+        val store = FileOpsStore(transport)
+        page(0, bar = false) { FileOpsSheet(store, "s1", "/project") {} }
+        awaitText("README.MD"); shoot("ops-files")
+        tapText("README.MD"); awaitText("Whale 仓库指南")
+        assertTrue(rule.onAllNodes(hasText("# Whale", substring = true)).fetchSemanticsNodes().isEmpty())
+        shoot("ops-markdown")
+        tapText("源码"); awaitText("# Whale")
+        tapText("预览"); awaitText("Whale 仓库指南")
+        tap("返回"); awaitText("docs")
+        assertEquals(1, transport.callCount(OpsMethod.FILES_READ))
+    }
+
+    @Test fun opsChooseWorkspaceAndSession() {
+        val transport = FakeOpsTransport()
+        transport.handler = { method, _ -> when (method) {
+            OpsMethod.SESSION_LIST -> json("""{"sessions":[
+                {"id":"a","title":"优化手机端操作","cwd":"C:\\work\\whale"},
+                {"id":"b","title":"整理测试方案","cwd":"C:\\work\\whale"},
+                {"id":"c","origin":"subagent","parentSessionId":"a","title":"后台运行","cwd":"C:\\work\\whale"},
+                {"id":"d","title":"修复按钮","cwd":"/work/console"}]}""")
+            else -> JsonArray(emptyList())
+        } }
+        page(4, bar = false) { TerminalOpsScreen(transport) {} }
+        awaitText("whale"); tapText("whale"); awaitText("整理测试方案")
+        assertTrue(rule.onAllNodes(hasText("后台运行")).fetchSemanticsNodes().isEmpty())
+        shoot("ops-workspaces")
+        tapText("整理测试方案"); awaitText("新建终端")
+        assertEquals("b", transport.callsFor(OpsMethod.TERMINAL_LIST).single()["sessionId"].toString().trim('"'))
+    }
+
+    @Test fun opsDiagnosticsShowReadableLabelsAndExpandableDetails() {
+        val transport = FakeOpsTransport()
+        transport.handler = { method, _ -> when (method) {
+            OpsMethod.HOST_READINESS -> json("""{"ready":true,"domains":{"session":{"available":true},"files":{"available":true},
+                "fileReferences":{"available":true},"jobs":{"available":true,"kill":true},"plugins":{"available":false},"terminal":{"available":true}}}""")
+            OpsMethod.DIAGNOSTICS_LINK -> json("""{"hostTag":"Desktop","paired":true,"gateway":{"ok":true,"latencyMs":9},"endpoints":{"jobsFollow":true}}""")
+            else -> json("{}")
+        } }
+        val store = DiagnosticsOpsStore(transport)
+        page(4, bar = false) { DiagnosticsOpsScreen(store, onBack = {}) }
+        awaitText("文件引用"); shoot("ops-diagnostics")
+        assertTrue(rule.onAllNodes(hasText("jobsFollow")).fetchSemanticsNodes().isEmpty())
+        tapText("技术详情"); awaitText("jobsFollow")
+    }
+
+    @Test fun opsNotificationPreferences() {
+        var prefs by mutableStateOf(HostPushPreferences(quietHours = PushQuietHours(enabled = true), mutedSessionIds = setOf("a")))
+        page(4, bar = false) {
+            OpsPageFrame("通知设置", onBack = {}) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    NotificationOptions(prefs, mapOf("a" to "整理测试方案")) { prefs = it }
+                }
+            }
+        }
+        awaitText("次日 07:00"); shoot("ops-notifications")
+        tapText("取消静音"); rule.runOnIdle { assertTrue(prefs.mutedSessionIds.isEmpty()) }
+        tapText("开始"); awaitText("确认"); tapText("取消")
+        rule.runOnIdle { assertEquals(1320, prefs.quietHours.startMinute) }
+    }
+
+    @Test fun opsRosterOnlyRunsCanOpenInParentSheet() {
+        val state = roster.copy(selectedSessionId = "s1", sessions = roster.sessions.map {
+            if (it.id == "s3") it.copy(origin = "subagent", agentRunning = true) else it
+        })
+        var opened = ""
+        page(0, bar = false) {
+            SessionRosterPane(sessionStore, state, SessionRosterFilter(), {}, null, {}, {}, {}, {}, { _, _ -> }, {})
+            ThreadsSheet(state.subagentRuns("s1"), { opened = it }, {})
+        }
+        awaitText("核对依赖许可证")
+        assertEquals(1, rule.onAllNodes(hasText("核对依赖许可证")).fetchSemanticsNodes().size)
+        shoot("ops-subagents"); tapText("核对依赖许可证")
+        rule.runOnIdle { assertEquals("s3", opened) }
+    }
+
 
     @Test fun settings() {
         val host = PairedHost("h1", "书房电脑", "ws://192.168.1.20:8099", deviceId = "d1", pairedAtEpochSeconds = 1, lastUsedAtEpochSeconds = 1)

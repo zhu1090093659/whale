@@ -98,7 +98,7 @@ data class SessionRosterFilter(
     val grouping: RosterGrouping = RosterGrouping.WORKSPACE_TREE,
     val ordering: RosterOrdering = RosterOrdering.RECENT,
     val hideBlank: Boolean = false,
-    val hideSubagent: Boolean = false,
+    val hideSubagent: Boolean = true,
     val manualOrder: List<String> = emptyList(),
     val collapsedSections: Set<String> = emptySet(),
     val collapsedParents: Set<String> = emptySet(),
@@ -142,8 +142,13 @@ data class RosterListSnapshot(
 )
 
 fun buildRosterSnapshot(state: SessionState, filter: SessionRosterFilter): RosterListSnapshot {
-    val inbox = state.pendingInbox()
-    val rawSections = state.rosterSections(filter.toQuery)
+    val run = state.sessionRun()
+    val inbox = state.pendingInbox(run).let { raw ->
+        if (!filter.hideSubagent) raw else {
+            raw.copy(runningCount = state.sessions.count { !it.isSubagent && it.archived != true && run.isRunning(it.id) })
+        }
+    }
+    val rawSections = state.rosterSections(filter.toQuery, run, inbox)
     val groups = rawSections.mapNotNull { section ->
         val matching = if (filter.waitingOnly) waitingTreeRows(section.rows) else section.rows
         if (matching.isEmpty()) return@mapNotNull null
@@ -163,7 +168,7 @@ fun buildRosterSnapshot(state: SessionState, filter: SessionRosterFilter): Roste
         )
     }
     val flat = groups.flatMap { it.rows }
-    val sessionsEmpty = state.sessions.isEmpty()
+    val sessionsEmpty = state.sessions.none { !filter.hideSubagent || !it.isSubagent }
     val empty = if (groups.isEmpty()) {
         RosterRender.empty(sessionsEmpty = sessionsEmpty, isLive = state.isLive, rosterAsked = state.rosterAsked || state.rosterLoading)
     } else {
@@ -234,7 +239,7 @@ fun moveRosterRow(
 }
 
 fun archivedSessions(state: SessionState): List<dev.dsh.whale.session.model.RemoteSession> =
-    state.sessions.filter { it.archived == true }.sortedByDescending { it.updatedAt }
+    state.sessions.filter { it.archived == true && !it.isSubagent }.sortedByDescending { it.updatedAt }
 
 // ---------- Slash commands ----------
 

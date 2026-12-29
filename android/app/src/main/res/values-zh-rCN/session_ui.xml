@@ -146,7 +146,7 @@
     <string name="session_actions_cd">会话操作</string>
     <string name="session_question_no_longer_waiting">这个问题已不在此会话中等待回答。</string>
     <string name="session_back_to_sessions">返回会话列表</string>
-    <string name="session_subagent_runs">子代理运行</string>
+    <string name="session_subagent_runs">子代理</string>
     <string name="session_background_jobs">后台任务</string>
     <string name="session_menu_cd">会话菜单</string>
     <string name="session_topic_threads">话题线程</string>
@@ -259,9 +259,9 @@
     <string name="session_trend_month">本月 · %1$s</string>
     <string name="session_usage_empty_title">暂无用量数据</string>
     <string name="session_usage_empty_detail">此会话尚未上报令牌用量。</string>
-    <string name="session_subagent_runs_description">此会话创建的子代理运行记录。打开某个运行的会话，或从发起它的工具调用处展开其线程。</string>
-    <string name="session_no_subagent_runs_title">此会话中没有子代理运行记录</string>
-    <string name="session_no_subagent_runs_detail">这里尚未派生过子代理，或宿主未发送生成此列表所需的关联信息。</string>
+    <string name="session_subagent_runs_description">共 %1$d 个 · %2$d 个运行中</string>
+    <string name="session_no_subagent_runs_title">暂无子代理</string>
+    <string name="session_no_subagent_runs_detail">当前会话派出的子代理会显示在这里。</string>
     <string name="session_topic_thread_disabled_banner">此处未开启创建话题线程。%1$s</string>
     <string name="session_summary_optional_label">摘要（可选）</string>
     <string name="session_forking">衍生中…</string>
@@ -389,8 +389,8 @@
     <string name="session_tool_no_output">没有输出</string>
     <string name="session_archive_running_action">归档…（会停止此运行）</string>
     <string name="session_copy_session_id">复制会话 ID</string>
-    <string name="session_archive_message_running">%1$s 正在运行。归档会先停止本次运行，再把会话从列表移除。可在桌面端取消归档；此手机不提供撤销。</string>
-    <string name="session_archive_message_idle">%1$s 将从列表中移除。会话仍由宿主保留，可在桌面端取消归档；此手机不提供撤销。</string>
+    <string name="session_archive_message_running">归档会先停止“%1$s”的运行。可在桌面端恢复会话。</string>
+    <string name="session_archive_message_idle">“%1$s”将从首页移除，可在桌面端恢复。</string>
     <string name="session_name_required">会话需要一个名称</string>
     <string name="session_link_syncing">同步中</string>
     <string name="session_filter_all">全部</string>

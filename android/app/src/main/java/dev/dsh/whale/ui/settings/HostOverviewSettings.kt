@@ -1,11 +1,11 @@
 package dev.dsh.whale.ui.settings
 
 import android.app.Activity
-import dev.dsh.whale.R
-import androidx.compose.ui.res.stringResource
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,12 +13,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,24 +27,44 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.BuildConfig
 import dev.dsh.whale.MainActivity
+import dev.dsh.whale.R
 import dev.dsh.whale.WhaleApplication
 import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.core.LinkState
-import dev.dsh.whale.host.HostReadinessGate
+import dev.dsh.whale.host.HostPushPreferences
+import dev.dsh.whale.host.HostTodoItem
 import dev.dsh.whale.host.PushPreferenceTier
 import dev.dsh.whale.host.PushPreferencesWire
-import dev.dsh.whale.ops.DeviceSummary
 import dev.dsh.whale.ops.DiagnosticsOpsStore
+import dev.dsh.whale.platform.HostPushRegistrationStatus
 import dev.dsh.whale.platform.PushRegistrationState
+import dev.dsh.whale.ui.components.EmptyState
 import dev.dsh.whale.ui.components.ListGroup
 import dev.dsh.whale.ui.components.ListRow
+import dev.dsh.whale.ui.components.MenuCaption
+import dev.dsh.whale.ui.components.MenuDivider
+import dev.dsh.whale.ui.components.MetaTag
+import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.RowDivider
+import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.SwitchRow
 import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleMenuItem
+import dev.dsh.whale.ui.ops.ClockDialog
+import dev.dsh.whale.ui.ops.DiagnosticsOpsScreen
+import dev.dsh.whale.ui.ops.OpsErrorBanner
+import dev.dsh.whale.ui.ops.OpsMenu
 import dev.dsh.whale.ui.ops.OpsPageFrame
+import dev.dsh.whale.ui.ops.OpsRefresh
+import dev.dsh.whale.ui.ops.SessionChoiceSheet
+import dev.dsh.whale.ui.ops.formatMinute
+import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.launch
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -69,118 +88,136 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
     var revokePhoneTarget by remember { mutableStateOf<PairedHost?>(null) }
     var healthHost by remember { mutableStateOf<PairedHost?>(null) }
 
-    val healthHostValue = healthHost
-    if (healthHostValue != null) {
-        HostReadinessAndDevicesContent(
-            host = healthHostValue,
-            onBack = { healthHost = null },
-            modifier = modifier,
-        )
+    val scroll = rememberScrollState()
+    var refreshing by remember { mutableStateOf(false) }
+    healthHost?.let { host ->
+        BackHandler { healthHost = null }
+        val transport = remember(host.id) { services?.transportForHost(host.id) }
+        val link = transport?.link?.collectAsState()?.value
+        if (transport == null || link !is LinkState.Live || !link.paired) {
+            OpsPageFrame(host.alias, { healthHost = null }, modifier) {
+                EmptyState(stringResource(R.string.ops_offline), stringResource(R.string.ops_link_not_live), icon = WhaleIcons.Offline)
+            }
+        } else {
+            val store = remember(transport) { DiagnosticsOpsStore(transport) }
+            Box(modifier) {
+                DiagnosticsOpsScreen(store, onBack = { healthHost = null }, hostName = host.alias,
+                    onSelfRevokeCleanup = { services?.forgetPairedHost(host.id, deleteCloudVault = true) })
+            }
+        }
         return
     }
 
     OpsPageFrame(
-        title = stringResource(R.string.ops_multi_host_inbox),
-        onBack = onBack,
-        modifier = modifier,
+        title = stringResource(R.string.ops_multi_host_inbox), onBack = onBack, modifier = modifier,
         actions = {
-            TextButton(onClick = {
-                val svc = services ?: return@TextButton
+            OpsRefresh(services != null && !refreshing) {
+                val svc = services ?: return@OpsRefresh
+                refreshing = true
                 scope.launch {
-                    if (activeId != null) svc.refreshHostSummary(activeId)
-                    svc.hostRuntime.refreshAllNonActive()
+                    try {
+                        if (activeId != null) svc.refreshHostSummary(activeId)
+                        svc.hostRuntime.refreshAllNonActive()
+                    } finally { refreshing = false }
                 }
-            }) { Text(stringResource(R.string.ops_refresh)) }
+            }
         },
     ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+        val summary = overview
+        if (services == null || summary == null) {
+            OpsErrorBanner(stringResource(R.string.ops_multi_host_services_unavailable))
+            return@OpsPageFrame
+        }
+        if (hosts.isEmpty()) {
+            EmptyState(stringResource(R.string.ops_no_paired_hosts), stringResource(R.string.ops_pair_hint), icon = WhaleIcons.Host)
+            return@OpsPageFrame
+        }
+        val colors = WhaleTheme.colors
+        val active by services.session.state.collectAsState()
+        val pool by services.hostRuntime.poolSummaries.collectAsState()
+        Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(
-                stringResource(R.string.ops_multi_host_intro),
-
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            val summary = overview
-            if (services == null || summary == null) {
-                Text(stringResource(R.string.ops_multi_host_services_unavailable))
-            } else {
-                Text(
-                    stringResource(R.string.ops_hosts_summary, summary.hostCount, summary.liveHostCount, summary.runningCount, summary.waitingCount),
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                hosts.forEach { host ->
-                    val isActive = host.id == activeId
-                    val hostSummary = services.hostRuntime.poolSummaries.value[host.id]
-                    ListGroup(
-                        title = host.alias + if (isActive) " " + stringResource(R.string.ops_active_suffix) else "",
-                        footer = stringResource(R.string.ops_link_footer, if (isActive) stringResource(R.string.ops_main_store) else hostSummary?.linkWord ?: stringResource(R.string.ops_connecting)) +
-                            (services.hosts.hostTag(host.id)?.let { " · " + stringResource(R.string.ops_tag, it) } ?: ""),
-                    ) {
-                        ListRow(
-                            title = host.origin,
-                            monoSubtitle = true,
-                            icon = WhaleIcons.Host,
-                            value = if (isActive) "main" else hostSummary?.statusLine,
-                        )
-                        val push = pushStates[host.id]
-                        RowDivider(16.dp)
-                        ListRow(
-                            title = stringResource(R.string.ops_push_registration),
-                            subtitle = push?.detail,
-                            value = push?.let { it.state.name + if (it.preferencesSynced) " · " + stringResource(R.string.ops_prefs_ok) else "" } ?: "—",
-                        )
-                        val hostTodos = summary.todos.filter { it.hostId == host.id }
-                        if (hostTodos.isEmpty()) {
-                            RowDivider(16.dp)
-                            ListRow(title = stringResource(R.string.ops_no_pending_approvals_questions_or_host_failures), enabled = false)
-                        } else {
-                            hostTodos.forEach { todo ->
-                                RowDivider(49.dp)
-                                ListRow(
-                                    title = todo.title.take(120).ifBlank { todo.targetId },
-                                    subtitle = "${todo.kind.wire} · ${todo.detail.take(80)}",
-                                    icon = WhaleIcons.Todos,
-                                    chevron = todo.deepLinkUrl != null,
-                                    onClick = if (todo.deepLinkUrl != null) ({
-                                        val url = todo.deepLinkUrl!!
-                                        val activity = context.findActivity() as? MainActivity
-                                        if (activity != null) activity.openDeepLinkString(url)
-                                        else scope.launch {
-                                            services.openSessionOnHost(
-                                                todo.hostId,
-                                                todo.sessionId.orEmpty(),
-                                                todo.approvalId,
-                                                todo.questionKey,
-                                            )
-                                        }
-                                    }) else null,
-                                )
-                            }
+            SectionCard {
+                Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    listOf(
+                        "${summary.liveHostCount}/${summary.hostCount}" to R.string.ops_online_hosts,
+                        summary.runningCount.toString() to R.string.ops_running,
+                        summary.waitingCount.toString() to R.string.ops_waiting,
+                        summary.failureCount.toString() to R.string.ops_failures,
+                    ).forEach { (value, label) ->
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(value, style = MaterialTheme.typography.titleLarge, color = when {
+                                label == R.string.ops_failures && summary.failureCount > 0 -> colors.danger
+                                label == R.string.ops_waiting && summary.waitingCount > 0 -> colors.accent
+                                else -> colors.text
+                            })
+                            Text(stringResource(label), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
                         }
-                        if (!isActive) {
-                            RowDivider(16.dp)
-                            ListRow(title = stringResource(R.string.ops_switch_to_this_host), icon = WhaleIcons.Switch, onClick = { services.selectHost(host.id) })
-                        }
-                        RowDivider(16.dp)
-                        ListRow(title = stringResource(R.string.ops_refresh_summary), icon = WhaleIcons.Refresh, onClick = {
-                            scope.launch { services.refreshHostSummary(host.id) }
-                        })
-                        RowDivider(16.dp)
-                        ListRow(title = stringResource(R.string.ops_readiness_devices), icon = WhaleIcons.Permission, chevron = true, onClick = { healthHost = host })
-                        RowDivider(16.dp)
-                        ListRow(
-                            title = stringResource(R.string.ops_forget_on_this_phone_only), subtitle = stringResource(R.string.ops_local_token_removal_only_does_not_revoke_device_),
-                            danger = true, icon = WhaleIcons.Unlink, onClick = { forgetTarget = host },
-                        )
-                        RowDivider(16.dp)
-                        ListRow(
-                            title = stringResource(R.string.ops_revoke_this_phone_on_host), subtitle = stringResource(R.string.ops_sends_devices_revoke_to_the_host_once_and_remove),
-                            danger = true, icon = WhaleIcons.Permission, onClick = { revokePhoneTarget = host },
-                        )
                     }
+                }
+            }
+            ListGroup(title = stringResource(R.string.ops_inbox_items)) {
+                if (summary.todos.isEmpty()) {
+                    ListRow(stringResource(R.string.ops_no_pending_approvals_questions_or_host_failures),
+                        icon = WhaleIcons.Check, iconHue = colors.success)
+                }
+                summary.todos.forEachIndexed { index, todo ->
+                    if (index > 0) RowDivider(49.dp)
+                    val url = todo.deepLinkUrl
+                    val kind = stringResource(when (todo.kind) {
+                        HostTodoItem.Kind.APPROVAL -> R.string.ops_approval
+                        HostTodoItem.Kind.QUESTION -> R.string.ops_question
+                        HostTodoItem.Kind.FAILED_JOB -> R.string.ops_job_failed
+                        HostTodoItem.Kind.HOST_FAILURE -> R.string.ops_offline
+                    })
+                    val failed = todo.kind == HostTodoItem.Kind.FAILED_JOB || todo.kind == HostTodoItem.Kind.HOST_FAILURE
+                    ListRow(
+                        title = todo.title.take(120).ifBlank { todo.targetId },
+                        subtitle = listOfNotNull(kind, todo.detail.takeIf { todo.kind == HostTodoItem.Kind.APPROVAL }, todo.hostAlias).joinToString(" · "),
+                        icon = if (failed) WhaleIcons.Warning else WhaleIcons.Todos,
+                        iconHue = if (failed) colors.warning else colors.accent, chevron = url != null,
+                        onClick = if (url == null) null else ({
+                            val activity = context.findActivity() as? MainActivity
+                            if (activity != null) activity.openDeepLinkString(url)
+                            else scope.launch {
+                                services.openSessionOnHost(todo.hostId, todo.sessionId.orEmpty(), todo.approvalId, todo.questionKey)
+                            }
+                        }),
+                    )
+                }
+            }
+            ListGroup(title = stringResource(R.string.settings_group_host), footer = stringResource(R.string.ops_multi_host_intro)) {
+                hosts.forEachIndexed { index, host ->
+                    if (index > 0) RowDivider(49.dp)
+                    val isActive = host.id == activeId
+                    val online = if (isActive) (active.link as? LinkState.Live)?.paired == true else pool[host.id]?.isLive == true
+                    val push = pushStates[host.id]
+                    val tag = services.hosts.hostTag(host.id)?.takeIf { it.isNotBlank() && it != host.alias }
+                    ListRow(
+                        title = tag ?: host.alias, icon = WhaleIcons.Host, iconHue = if (isActive) colors.accent else null,
+                        subtitle = listOfNotNull(host.alias.takeIf { tag != null },
+                            stringResource(if (online) R.string.ops_online else R.string.ops_offline), pushLabel(push)).joinToString(" · "),
+                        onClick = { healthHost = host },
+                        trailing = {
+                            if (isActive) MetaTag(stringResource(R.string.ops_current), emphasized = true)
+                            OpsMenu { dismiss ->
+                                MenuCaption(host.origin)
+                                if (!isActive) WhaleMenuItem(stringResource(R.string.ops_switch_to_this_host), {
+                                    dismiss(); services.selectHost(host.id)
+                                }, icon = WhaleIcons.Switch)
+                                WhaleMenuItem(stringResource(R.string.ops_host_diagnostics_devices), { dismiss(); healthHost = host }, icon = WhaleIcons.Permission)
+                                WhaleMenuItem(stringResource(R.string.ops_refresh_summary), {
+                                    dismiss(); scope.launch { services.refreshHostSummary(host.id) }
+                                }, icon = WhaleIcons.Refresh)
+                                MenuDivider()
+                                WhaleMenuItem(stringResource(R.string.ops_forget_on_this_phone_only), { dismiss(); forgetTarget = host },
+                                    danger = true, icon = WhaleIcons.Unlink)
+                                WhaleMenuItem(stringResource(R.string.ops_revoke_this_phone_on_host), { dismiss(); revokePhoneTarget = host },
+                                    danger = true, icon = WhaleIcons.Permission)
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -189,13 +226,13 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
     forgetTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { forgetTarget = null },
-            title = { Text(stringResource(R.string.ops_unpair) + target.alias + "?") },
+            title = { Text(stringResource(R.string.ops_forget_q, target.alias)) },
             text = { Text(stringResource(R.string.ops_removes_the_local_token_and_pool_link_from_this_)) },
             confirmButton = {
                 TextButton(onClick = {
                     services?.forgetPairedHost(target.id)
                     forgetTarget = null
-                }) { Text(stringResource(R.string.ops_unpair_2)) }
+                }) { Text(stringResource(R.string.ops_forget_on_this_phone_only), color = WhaleTheme.colors.danger) }
             },
             dismissButton = { TextButton(onClick = { forgetTarget = null }) { Text(stringResource(R.string.ops_cancel)) } },
         )
@@ -205,239 +242,160 @@ internal fun MultiHostOverviewSettingsScreen(onBack: () -> Unit, modifier: Modif
     val notSentWord = stringResource(R.string.ops_not_sent)
     revokePhoneTarget?.let { target ->
         var revokeError by remember(target.id) { mutableStateOf<String?>(null) }
+        var revoking by remember(target.id) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { revokePhoneTarget = null },
-            title = { Text(stringResource(R.string.ops_revoke_this_phone_on) + target.alias + "?") },
+            onDismissRequest = { if (!revoking) revokePhoneTarget = null },
+            title = { Text(stringResource(R.string.ops_revoke_host_q, target.alias)) },
             text = { Text(stringResource(R.string.ops_revoke_phone_body, target.deviceId) + (revokeError ?: "")) },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = !revoking, onClick = {
+                    revoking = true
                     scope.launch {
                         val result = services?.revokeDeviceOnHost(target.id, target.deviceId) ?: (false to unavailableWord)
                         if (result.first) {
                             services?.forgetPairedHost(target.id, deleteCloudVault = true)
                             revokePhoneTarget = null
                         } else {
+                            revoking = false
                             revokeError = context.getString(R.string.ops_revoke_failed, result.second ?: notSentWord)
                         }
                     }
-                }) { Text(stringResource(R.string.ops_revoke_remotely)) }
+                }) { Text(stringResource(R.string.ops_revoke_remotely), color = WhaleTheme.colors.danger) }
             },
-            dismissButton = { TextButton(onClick = { revokePhoneTarget = null }) { Text(stringResource(R.string.ops_cancel)) } },
+            dismissButton = { TextButton(enabled = !revoking, onClick = { revokePhoneTarget = null }) { Text(stringResource(R.string.ops_cancel)) } },
         )
     }
 }
 
 @Composable
-private fun HostReadinessAndDevicesContent(host: PairedHost, onBack: () -> Unit, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val services = (context.applicationContext as? WhaleApplication)?.services
-    val scope = rememberCoroutineScope()
-    var loading by remember { mutableStateOf(true) }
-    val checkingWord = stringResource(R.string.ops_checking)
-    var readinessText by remember { mutableStateOf(checkingWord) }
-    var readinessDetail by remember { mutableStateOf<List<String>>(emptyList()) }
-    var devices by remember { mutableStateOf<List<DeviceSummary>>(emptyList()) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var revokeTarget by remember { mutableStateOf<DeviceSummary?>(null) }
-
-    suspend fun loadAll() {
-        val svc = services ?: run { loading = false; return }
-        val transport = svc.transportForHost(host.id)
-        if (transport == null || transport.link.value !is LinkState.Live) {
-            loading = false
-            readinessText = context.getString(R.string.ops_link_not_live)
-            return
-        }
-        val report = HostReadinessGate.check(transport, linkIsLive = true)
-        readinessText = report.summary
-        readinessDetail = report.blockers.map { context.getString(R.string.ops_blocker, it) } + report.warnings.map { context.getString(R.string.ops_note, it) }
-        val ops = DiagnosticsOpsStore(transport)
-        ops.loadDevices()
-        devices = ops.state.value.devices
-        loading = false
-    }
-
-    LaunchedEffect(host.id) { loadAll() }
-
-    OpsPageFrame(title = stringResource(R.string.ops_readiness_and_devices, host.alias), onBack = onBack, modifier = modifier) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            ListGroup(title = stringResource(R.string.ops_host_readiness)) {
-                ListRow(title = if (loading) checkingWord else readinessText, subtitle = message, icon = WhaleIcons.Check)
-                readinessDetail.forEach { row -> RowDivider(16.dp); ListRow(title = row) }
-            }
-            ListGroup(title = stringResource(R.string.ops_paired_devices), footer = stringResource(R.string.ops_revocation_footer)) {
-                if (devices.isEmpty()) ListRow(title = stringResource(R.string.ops_no_devices_listed_or_devices_list_unsupported), enabled = false)
-                devices.forEach { device ->
-                    RowDivider(16.dp)
-                    ListRow(
-                        title = device.deviceId + if (device.isCurrent) " " + stringResource(R.string.ops_this_device_suffix) else "",
-                        subtitle = device.fingerprint.take(16),
-                        value = device.pushPlatform,
-                    )
-                    TextButton(onClick = { revokeTarget = device }, modifier = Modifier.padding(start = 16.dp)) {
-                        Text(stringResource(R.string.ops_revoke), color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
-        }
-    }
-
-    val unavailableWord = stringResource(R.string.ops_unavailable_word)
-    val unknownWord = stringResource(R.string.ops_unknown_word)
-    revokeTarget?.let { device ->
-        AlertDialog(
-            onDismissRequest = { revokeTarget = null },
-            title = { Text(stringResource(R.string.ops_revoke_2) + device.deviceId + "?") },
-            text = { Text(if (device.isCurrent) stringResource(R.string.ops_revoke_this_phone_on_body, host.alias) else stringResource(R.string.ops_revoke_device_body, host.alias)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    revokeTarget = null
-                    scope.launch {
-                        val result = services?.revokeDeviceOnHost(host.id, device.deviceId) ?: (false to unavailableWord)
-                        message = if (result.first) context.getString(R.string.ops_revoked_device, device.deviceId) else context.getString(R.string.ops_revoke_failed, result.second ?: unknownWord)
-                        if (result.first) {
-                            if (device.isCurrent) {
-                                services?.forgetPairedHost(host.id, deleteCloudVault = true)
-                                onBack()
-                            } else loadAll()
-                        }
-                    }
-                }) { Text(stringResource(R.string.ops_revoke)) }
-            },
-            dismissButton = { TextButton(onClick = { revokeTarget = null }) { Text(stringResource(R.string.ops_cancel)) } },
-        )
-    }
-}
+private fun pushLabel(status: HostPushRegistrationStatus?): String = stringResource(when {
+    !BuildConfig.FCM_CONFIGURED || status?.detail == "FCM not configured" -> R.string.ops_fcm_off
+    status?.state == HostPushRegistrationStatus.State.UNSUPPORTED -> R.string.ops_push_unsupported
+    status?.state == HostPushRegistrationStatus.State.REGISTERED -> R.string.ops_registered
+    status?.state == HostPushRegistrationStatus.State.OFFLINE -> R.string.ops_offline
+    status?.state == HostPushRegistrationStatus.State.FAILED -> R.string.ops_push_failed
+    else -> R.string.ops_push_pending
+})
 
 @Composable
 internal fun PushPreferencesSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val services = (context.applicationContext as? WhaleApplication)?.services
-    val prefs = services?.pushPreferences?.collectAsState()
-    val pushStates = services?.hostPushStatuses?.collectAsState()
-    val mainPushState = services?.core?.fcmPush?.state?.collectAsState()
-    val hosts = services?.hosts?.hosts.orEmpty()
-    var newMutedId by remember { mutableStateOf("") }
-
-    val currentPrefs = prefs?.value
+    val services = (LocalContext.current.applicationContext as? WhaleApplication)?.services
     OpsPageFrame(title = stringResource(R.string.ops_push_notification_prefs), onBack = onBack, modifier = modifier) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+        if (services == null) {
+            OpsErrorBanner(stringResource(R.string.ops_multi_host_services_unavailable))
+            return@OpsPageFrame
+        }
+        val prefs by services.pushPreferences.collectAsState()
+        val pushStates by services.hostPushStatuses.collectAsState()
+        val mainState by services.core.fcmPush.state.collectAsState()
+        val session by services.session.state.collectAsState()
+        val pool by services.hostRuntime.poolSummaries.collectAsState()
+        val revision by services.hosts.revision.collectAsState()
+        val hosts = remember(revision) { services.hosts.hosts }
+        val titles = remember(session.sessions, session.titles, pool) {
+            buildMap {
+                pool.values.forEach { host -> host.sessions.forEach { put(it.sessionId, it.title) } }
+                session.sessions.forEach { put(it.id, session.titles[it.id] ?: it.title) }
+            }
+        }
+        val unavailable = !BuildConfig.FCM_CONFIGURED || mainState is PushRegistrationState.FirebaseNotConfigured
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            val fcmNotConfigured = !BuildConfig.FCM_CONFIGURED || mainPushState?.value is PushRegistrationState.FirebaseNotConfigured
-            ListGroup(
-                title = stringResource(R.string.ops_delivery_mode),
-                footer = if (fcmNotConfigured)
-                    stringResource(R.string.ops_fcm_not_configured_footer)
-                else stringResource(R.string.ops_prefs_synced_footer)
+            NotificationOptions(prefs, titles, services::setPushPreferences)
+            ListGroup(title = stringResource(R.string.ops_per_host_push_status),
+                footer = stringResource(if (unavailable) R.string.ops_fcm_not_configured_footer else R.string.ops_prefs_synced_footer),
             ) {
-                val mainState = mainPushState?.value
-                ListRow(
-                    title = stringResource(R.string.ops_remote_push_status),
-                    value = when {
-                        fcmNotConfigured -> stringResource(R.string.ops_fcm_off)
-                        mainState is PushRegistrationState.Registered -> stringResource(R.string.ops_registered)
-                        else -> mainState?.javaClass?.simpleName ?: stringResource(R.string.ops_idle)
-                    },
-                    icon = WhaleIcons.Info,
-                )
-            }
-
-            if (currentPrefs != null && services != null) {
-                ListGroup(title = stringResource(R.string.ops_notification_tier)) {
-                    ListRow(
-                        title = stringResource(R.string.ops_all_session_notifications),
-                        trailing = { if (currentPrefs.tier == PushPreferenceTier.ALL) Text("✓") },
-                        onClick = { services?.setPushPreferences(currentPrefs.copy(tier = PushPreferenceTier.ALL)) },
-                    )
-                    RowDivider(16.dp)
-                    ListRow(
-                        title = stringResource(R.string.ops_decisions_only),
-                        subtitle = stringResource(R.string.ops_only_approvals_and_questions_bypass_filtering),
-                        trailing = { if (currentPrefs.tier == PushPreferenceTier.DECISIONS) Text("✓") },
-                        onClick = { services?.setPushPreferences(currentPrefs.copy(tier = PushPreferenceTier.DECISIONS)) },
-                    )
-                }
-
-                ListGroup(title = stringResource(R.string.ops_quiet_hours_non_decision_events)) {
-                    SwitchRow(
-                        title = stringResource(R.string.ops_enable_quiet_hours),
-                        checked = currentPrefs.quietHours.enabled,
-                        onCheckedChange = { enabled ->
-                            services?.setPushPreferences(currentPrefs.copy(quietHours = currentPrefs.quietHours.copy(enabled = enabled)))
-                        },
-                    )
-                    RowDivider(16.dp)
-                    ListRow(
-                        title = stringResource(R.string.ops_start),
-                        value = formatMinute(currentPrefs.quietHours.startMinute),
-                        subtitle = stringResource(R.string.ops_tap_for_30_min_overnight_windows_such_as_22_00_0),
-                        onClick = {
-                            val next = (currentPrefs.quietHours.startMinute + 30) % 1440
-                            services?.setPushPreferences(currentPrefs.copy(quietHours = currentPrefs.quietHours.copy(startMinute = next)))
-                        },
-                    )
-                    RowDivider(16.dp)
-                    ListRow(
-                        title = stringResource(R.string.ops_end),
-                        value = formatMinute(currentPrefs.quietHours.endMinute),
-                        onClick = {
-                            val next = (currentPrefs.quietHours.endMinute + 30) % 1440
-                            services?.setPushPreferences(currentPrefs.copy(quietHours = currentPrefs.quietHours.copy(endMinute = next)))
-                        },
-                    )
-                }
-
-                ListGroup(title = stringResource(R.string.ops_muted_sessions) + currentPrefs.mutedSessionIds.size + "/512)") {
-                    currentPrefs.mutedSessionIds.sorted().take(50).forEach { sid ->
-                        RowDivider(16.dp)
-                        ListRow(
-                            title = sid,
-                            trailing = {
-                                TextButton(onClick = {
-                                    services?.setPushPreferences(currentPrefs.copy(mutedSessionIds = currentPrefs.mutedSessionIds - sid))
-                                }) { Text(stringResource(R.string.ops_remove)) }
-                            },
-                        )
-                    }
-                    RowDivider(16.dp)
-                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = newMutedId,
-                            onValueChange = { newMutedId = it.take(200) },
-                            modifier = Modifier.weight(1f),
-                            label = { Text(stringResource(R.string.ops_session_id_to_mute)) },
-                            singleLine = true,
-                        )
-                        TextButton(onClick = {
-                            val cleaned = PushPreferencesWire.cleanMutedSessions(currentPrefs.mutedSessionIds + newMutedId)
-                            if (cleaned.isNotEmpty()) services?.setPushPreferences(currentPrefs.copy(mutedSessionIds = cleaned.toSet()))
-                            newMutedId = ""
-                        }) { Text(stringResource(R.string.ops_add)) }
-                    }
-                }
-            }
-
-            ListGroup(title = stringResource(R.string.ops_per_host_push_status)) {
                 if (hosts.isEmpty()) ListRow(title = stringResource(R.string.ops_no_paired_hosts), enabled = false)
-                hosts.forEach { host ->
-                    val status = pushStates?.value?.get(host.id)
-                    RowDivider(16.dp)
-                    ListRow(
-                        title = host.alias + if (host.id == services?.hosts?.activeId) " " + stringResource(R.string.ops_active_suffix) else "",
-                        subtitle = status?.detail,
-                        value = status?.let { s ->
-                            s.state.name.lowercase() + if (s.preferencesSynced) " · " + stringResource(R.string.ops_prefs_ok) else ""
-                        } ?: stringResource(R.string.ops_pending),
-                    )
+                hosts.forEachIndexed { index, host ->
+                    if (index > 0) RowDivider(49.dp)
+                    val status = pushStates[host.id]
+                    val active = host.id == services.hosts.activeId
+                    val delivery = when {
+                        unavailable -> stringResource(R.string.ops_fcm_off)
+                        !active || status != null -> pushLabel(status)
+                        mainState is PushRegistrationState.Registered -> stringResource(R.string.ops_registered)
+                        mainState is PushRegistrationState.HostNotCapable -> stringResource(R.string.ops_push_unsupported)
+                        mainState is PushRegistrationState.Failed -> stringResource(R.string.ops_push_failed)
+                        else -> stringResource(R.string.ops_push_pending)
+                    }
+                    val sync = stringResource(if (status?.preferencesSynced == true) R.string.ops_prefs_ok else R.string.ops_prefs_pending)
+                    ListRow(title = host.alias, icon = WhaleIcons.Host,
+                        subtitle = "$delivery · $sync",
+                        trailing = { if (active) MetaTag(stringResource(R.string.ops_current), emphasized = true) })
                 }
             }
         }
     }
 }
 
-private fun formatMinute(minute: Int): String = "%02d:%02d".format(minute / 60, minute % 60)
+@Composable
+internal fun NotificationOptions(prefs: HostPushPreferences, titles: Map<String, String>, onChange: (HostPushPreferences) -> Unit) {
+    val quiet = prefs.quietHours
+    var editStart by remember { mutableStateOf<Boolean?>(null) }
+    var chooseSession by remember { mutableStateOf(false) }
+    var visibleCount by remember { mutableStateOf(8) }
+    val muted = prefs.mutedSessionIds
+    val colors = WhaleTheme.colors
+    ListGroup(title = stringResource(R.string.ops_notification_tier)) {
+        PushPreferenceTier.entries.forEachIndexed { index, tier ->
+            if (index > 0) RowDivider()
+            val selected = prefs.tier == tier
+            ListRow(
+                title = stringResource(if (tier == PushPreferenceTier.ALL) R.string.ops_all_session_notifications else R.string.ops_decisions_only),
+                onClick = { if (!selected) onChange(prefs.copy(tier = tier)) },
+                modifier = Modifier.semantics { this.selected = selected },
+                trailing = { if (selected) Icon(WhaleIcons.Check, null, tint = colors.accent) },
+            )
+        }
+    }
+    val quietHint = when {
+        quiet.enabled && quiet.startMinute == quiet.endMinute -> R.string.ops_quiet_equal
+        else -> R.string.ops_quiet_hint
+    }
+    ListGroup(title = stringResource(R.string.ops_quiet_hours_non_decision_events), footer = stringResource(quietHint)) {
+        SwitchRow(stringResource(R.string.ops_enable_quiet_hours), quiet.enabled,
+            onCheckedChange = { onChange(prefs.copy(quietHours = quiet.copy(enabled = it))) },
+            icon = WhaleIcons.Queued,
+        )
+        if (quiet.enabled) {
+            RowDivider(49.dp)
+            ListRow(stringResource(R.string.ops_start), value = formatMinute(quiet.startMinute), chevron = true, onClick = { editStart = true })
+            RowDivider()
+            ListRow(stringResource(R.string.ops_end), chevron = true, onClick = { editStart = false },
+                value = if (quiet.endMinute < quiet.startMinute) stringResource(R.string.ops_next_day, formatMinute(quiet.endMinute))
+                    else formatMinute(quiet.endMinute))
+        }
+    }
+    editStart?.let { start ->
+        ClockDialog(if (start) quiet.startMinute else quiet.endMinute, { editStart = null }) { minute ->
+            editStart = null
+            onChange(prefs.copy(quietHours = if (start) quiet.copy(startMinute = minute) else quiet.copy(endMinute = minute)))
+        }
+    }
+    ListGroup(title = stringResource(R.string.ops_muted_count, muted.size), footer = stringResource(R.string.ops_mute_hint)) {
+        val full = muted.size >= PushPreferencesWire.MAX_MUTED_SESSIONS
+        ListRow(stringResource(if (full) R.string.ops_mute_limit else R.string.ops_mute_session), enabled = !full,
+            onClick = { chooseSession = true }, icon = WhaleIcons.Add, iconHue = colors.accent, chevron = !full)
+        muted.sorted().take(visibleCount).forEach { id ->
+            RowDivider(49.dp)
+            ListRow(titles[id]?.takeIf { it.isNotBlank() } ?: id, icon = WhaleIcons.Session,
+                trailing = {
+                    QuietButton(onClick = { onChange(prefs.copy(mutedSessionIds = muted - id)) }) {
+                        Text(stringResource(R.string.ops_unmute))
+                    }
+                })
+        }
+        if (muted.size > visibleCount) {
+            RowDivider(49.dp)
+            ListRow(stringResource(R.string.ops_load_more), icon = WhaleIcons.Down, onClick = { visibleCount += 24 })
+        }
+    }
+    if (chooseSession) SessionChoiceSheet({ chooseSession = false }, excluded = muted) { option ->
+        chooseSession = false
+        if (muted.size < PushPreferencesWire.MAX_MUTED_SESSIONS) {
+            val cleaned = PushPreferencesWire.cleanMutedSessions(muted + option.id)
+            if (cleaned.size > muted.size) onChange(prefs.copy(mutedSessionIds = cleaned.toSet()))
+        }
+    }
+}

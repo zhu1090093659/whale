@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -17,6 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -128,6 +132,22 @@ private fun basePalette(): CodePalette {
 /** [quiet] sets the smaller, muted voice of folded work: thinking and what a tool wrote, next to the reply's own text. */
 @Composable
 fun MarkdownText(markdown: String, modifier: Modifier = Modifier, quiet: Boolean = false) {
+    val blocks = rememberMarkdownBlocks(markdown)
+    val prose = if (quiet) MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp, lineHeight = 21.sp, color = WhaleTheme.colors.textMuted) else null
+    CompositionLocalProvider(LocalProse provides prose) {
+        SelectionContainer(modifier) {
+            Column {
+                blocks.forEachIndexed { index, block ->
+                    if (index > 0) Spacer(Modifier.height(gapBetween(blocks[index - 1], block) * if (quiet) 0.75f else 1f))
+                    MarkdownBlockView(block)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberMarkdownBlocks(markdown: String): List<MarkdownBlock> {
     // Unkeyed on purpose: while a reply streams, the last parse stays on screen until the next one is ready.
     var parsed by remember {
         mutableStateOf(if (markdown.length <= INLINE_PARSE_LIMIT) ParsedMarkdown(markdown, parseMarkdown(markdown)) else ParsedMarkdown(null, emptyList()))
@@ -135,13 +155,18 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier, quiet: Boolean
     LaunchedEffect(markdown) {
         if (parsed.source != markdown) parsed = ParsedMarkdown(markdown, withContext(Dispatchers.Default) { parseMarkdown(markdown) })
     }
-    val blocks = parsed.blocks
-    val prose = if (quiet) MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp, lineHeight = 21.sp, color = WhaleTheme.colors.textMuted) else null
-    CompositionLocalProvider(LocalProse provides prose) {
+    return parsed.blocks
+}
+
+/** Parse the accumulated document as one unit: fences and tables can span read windows. */
+@Composable
+internal fun MarkdownDocument(markdown: String, state: LazyListState, modifier: Modifier = Modifier) {
+    val blocks = rememberMarkdownBlocks(markdown)
+    CompositionLocalProvider(LocalInsetWell provides true) {
         SelectionContainer(modifier) {
-            Column {
-                blocks.forEachIndexed { index, block ->
-                    if (index > 0) Spacer(Modifier.height(gapBetween(blocks[index - 1], block) * if (quiet) 0.75f else 1f))
+            LazyColumn(state = state, contentPadding = PaddingValues(16.dp)) {
+                itemsIndexed(blocks, contentType = { _, block -> block::class }) { index, block ->
+                    if (index > 0) Spacer(Modifier.height(gapBetween(blocks[index - 1], block)))
                     MarkdownBlockView(block)
                 }
             }
@@ -292,7 +317,9 @@ private fun parseTableAlign(line: String): List<TableAlign>? {
     }
 }
 
-internal fun parseMarkdown(source: String): List<MarkdownBlock> {
+internal fun parseMarkdown(source: String): List<MarkdownBlock> = parseMarkdown(source.removePrefix("\uFEFF"), 0)
+
+private fun parseMarkdown(source: String, quoteDepth: Int): List<MarkdownBlock> {
     val lines = source.replace("\r\n", "\n").split('\n')
     val blocks = mutableListOf<MarkdownBlock>()
     var index = 0
@@ -325,9 +352,9 @@ internal fun parseMarkdown(source: String): List<MarkdownBlock> {
         if (trimmed.isEmpty()) { flushParagraph(paragraph); index += 1; continue }
         if (index + 1 < lines.size && trimmed.contains('|')) {
             val aligns = parseTableAlign(lines[index + 1])
-            if (aligns != null) {
+            val headers = if (aligns != null) splitTableRow(trimmed) else emptyList()
+            if (aligns != null && aligns.size == headers.size) {
                 flushParagraph(paragraph)
-                val headers = splitTableRow(trimmed)
                 index += 2
                 val rows = mutableListOf<List<String>>()
                 while (index < lines.size && lines[index].trim().contains('|') && lines[index].isNotBlank()) {
@@ -345,12 +372,18 @@ internal fun parseMarkdown(source: String): List<MarkdownBlock> {
             index += 1
             continue
         }
+        if (paragraph.isNotEmpty() && (trimmed.all { it == '=' } || trimmed.all { it == '-' })) {
+            blocks += MarkdownBlock.Heading(if (trimmed.first() == '=') 1 else 2, paragraph.joinToString("\n").trim())
+            paragraph.clear()
+            index += 1
+            continue
+        }
         if (HORIZONTAL_RULE.matches(trimmed)) { flushParagraph(paragraph); blocks += MarkdownBlock.Divider; index += 1; continue }
-        if (trimmed.startsWith(">")) {
+        if (quoteDepth < 8 && trimmed.startsWith(">")) {
             flushParagraph(paragraph)
             val quote = mutableListOf<String>()
             while (index < lines.size && lines[index].trim().startsWith(">")) { quote += lines[index].trim().removePrefix(">").trimStart(); index += 1 }
-            blocks += MarkdownBlock.Quote(parseMarkdown(quote.joinToString("\n")))
+            blocks += MarkdownBlock.Quote(parseMarkdown(quote.joinToString("\n"), quoteDepth + 1))
             continue
         }
         val task = TASK_ROW.find(trimmed)

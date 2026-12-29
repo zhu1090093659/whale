@@ -169,7 +169,7 @@ internal fun SessionRosterPane(
                     Box {
                         IconAction(
                             WhaleIcons.Options, stringResource(R.string.session_list_options), { optionsOpen = true },
-                            flagged = filter.ordering == RosterOrdering.MANUAL || filter.hideBlank || filter.hideSubagent,
+                            flagged = filter.ordering == RosterOrdering.MANUAL || filter.hideBlank,
                         )
                         RosterOptionsMenu(
                             filter, optionsOpen, { optionsOpen = false }, onFilterChange,
@@ -263,7 +263,7 @@ internal fun SessionRosterPane(
                         onReconnect = { sessionStore.reconnect("empty-roster") },
                         onCreate = { onOpenCreate(null) },
                         onClearFilters = {
-                            onFilterChange(filter.copy(needle = "", runningOnly = false, waitingOnly = false, hideBlank = false, hideSubagent = false))
+                            onFilterChange(filter.copy(needle = "", runningOnly = false, waitingOnly = false, hideBlank = false))
                         },
                     )
                 } else {
@@ -305,7 +305,7 @@ internal fun SessionRosterPane(
                                     onRename = {
                                         renameTarget = RenameTarget(row.id, state.titles[row.id] ?: if (row.hasName) row.label else "")
                                     },
-                                    onArchive = { archiveTarget = ArchiveTarget(row.id, row.label, row.isRunning) },
+                                    onArchive = { archiveTarget = ArchiveTarget(row.id, row.label, row.agentRunning || row.connectionRunning) },
                                     onFork = {
                                         scope.launch {
                                             menuNotice = null
@@ -383,7 +383,7 @@ internal fun SessionRosterPane(
                 }
             }
         }
-        if (state.sessions.isNotEmpty() && !showArchived) {
+        if (state.sessions.any { !it.isSubagent && it.archived != true } && !showArchived) {
             CreateButton(stringResource(R.string.session_new_session), WhaleIcons.Compose, { onOpenCreate(null) }, Modifier.align(Alignment.BottomEnd).padding(16.dp))
         }
     }
@@ -444,7 +444,6 @@ private fun RosterOptionsMenu(filter: SessionRosterFilter, expanded: Boolean, on
         MenuDivider()
         MenuCaption(stringResource(R.string.session_show_caption))
         WhaleMenuItem(stringResource(R.string.session_hide_blank), { onFilterChange(filter.copy(hideBlank = !filter.hideBlank)) }, checked = filter.hideBlank)
-        WhaleMenuItem(stringResource(R.string.session_hide_subagent), { onFilterChange(filter.copy(hideSubagent = !filter.hideSubagent)) }, checked = filter.hideSubagent)
         MenuDivider()
         WhaleMenuItem(stringResource(R.string.session_refresh_sessions_cd), { onDismiss(); onRefresh() }, icon = WhaleIcons.Refresh)
     }

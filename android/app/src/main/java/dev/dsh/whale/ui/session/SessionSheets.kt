@@ -1,5 +1,13 @@
 package dev.dsh.whale.ui.session
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalConfiguration
+import dev.dsh.whale.ui.components.StatusPill
+import dev.dsh.whale.ui.components.ListRow
+import dev.dsh.whale.session.model.SessionAdminOutcome
+import androidx.compose.runtime.collectAsState
+import dev.dsh.whale.ui.components.SwitchRow
+import dev.dsh.whale.session.model.SubagentThread
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -585,13 +593,39 @@ internal fun ArchiveSessionDialog(
     var refusal by remember(sessionId) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val archiveFailedMsg = stringResource(R.string.session_archive_failed)
+    val state by sessionStore.state.collectAsState()
+    var checking by remember(sessionId) { mutableStateOf(true) }
+    LaunchedEffect(sessionId) {
+        try { sessionStore.refreshSessions() } finally { checking = false }
+    }
+    val children = remember(sessionId, state.sessions, state.rosterIsCached) {
+        if (state.rosterIsCached) emptySet() else Roster.subagentDescendants(state.sessions, sessionId)
+    }
+    var includeRuns by remember(sessionId) { mutableStateOf(true) }
+    var unconfirmed by remember(sessionId) { mutableStateOf(0) }
+    val targets = if (includeRuns) children else emptySet()
+    val stopActivity = isRunning || state.sessions.any { it.id in targets && it.agentRunning }
+    if (unconfirmed > 0) {
+        fun finish() { onDismiss(); onArchived() }
+        AlertDialog(onDismissRequest = ::finish,
+            title = { Text(stringResource(R.string.ops_parent_archived)) },
+            text = { Text(stringResource(R.string.ops_partial_archive, unconfirmed)) },
+            confirmButton = { QuietButton(onClick = ::finish) { Text(stringResource(R.string.ops_confirm)) } })
+        return
+    }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(if (isRunning) stringResource(R.string.session_archive_running_title) else stringResource(R.string.session_archive_session_title)) },
+        title = { Text(if (stopActivity) stringResource(R.string.session_archive_running_title) else stringResource(R.string.session_archive_session_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(archiveConfirmationText(isRunning, name), style = MaterialTheme.typography.bodyMedium)
+                Text(archiveConfirmationText(stopActivity, name), style = MaterialTheme.typography.bodyMedium)
+                if (checking) Text(stringResource(R.string.ops_loading_sessions), style = MaterialTheme.typography.bodySmall)
+                else if (children.isNotEmpty()) SwitchRow(
+                    title = stringResource(R.string.ops_archive_children, children.size),
+                    subtitle = if (stopActivity && includeRuns) stringResource(R.string.ops_archive_children_stop) else null,
+                    checked = includeRuns, onCheckedChange = { includeRuns = it }, enabled = !busy,
+                )
                 refusal?.let { SessionBanner(text = it, isError = true) }
             }
         },
@@ -602,12 +636,16 @@ internal fun ArchiveSessionDialog(
                     busy = true
                     refusal = null
                     scope.launch {
-                        val outcome = sessionStore.archiveSession(sessionId, stopActivity = isRunning)
+                        val outcome = sessionStore.archiveSession(sessionId, stopActivity, targets)
                         busy = false
-                        if (outcome.isDone) { onDismiss(); onArchived() } else refusal = outcome.report ?: archiveFailedMsg
+                        when (outcome) {
+                            SessionAdminOutcome.Done -> { onDismiss(); onArchived() }
+                            is SessionAdminOutcome.PartiallyArchived -> unconfirmed = outcome.unconfirmed
+                            is SessionAdminOutcome.Refused -> refusal = outcome.report ?: archiveFailedMsg
+                        }
                     }
                 },
-                enabled = !busy,
+                enabled = !busy && !checking,
                 tone = ButtonTone.Danger,
             ) { Text(if (busy) stringResource(R.string.session_archiving) else stringResource(R.string.session_archive)) }
         },
@@ -1143,49 +1181,46 @@ private fun UsageHeatmap(days: List<dev.dsh.whale.session.model.UsageStats.Day>)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ThreadsSheet(
-    state: SessionState,
+    threads: List<SubagentThread>,
     onOpenSession: (String) -> Unit,
     onDismiss: () -> Unit,
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
 ) {
+    val colors = WhaleTheme.colors
     WhaleSheet(onDismissRequest = onDismiss) {
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.75f),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            item(key = "threads-head") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.session_subagent_runs), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = stringResource(R.string.session_subagent_runs_description),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Column(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.75f).dp).padding(horizontal = 16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.session_subagent_runs), Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                if (refreshing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else if (onRefresh != null) IconAction(WhaleIcons.Refresh, stringResource(R.string.session_refresh), onRefresh)
+                IconAction(WhaleIcons.Close, stringResource(R.string.ops_close_description), onDismiss)
+            }
+            if (threads.isEmpty() && !refreshing) {
+                EmptyState(stringResource(R.string.session_no_subagent_runs_title), stringResource(R.string.session_no_subagent_runs_detail),
+                    modifier = Modifier.fillMaxWidth(), icon = WhaleIcons.Agent)
+            }
+            if (threads.isNotEmpty()) {
+                Text(stringResource(R.string.session_subagent_runs_description, threads.size,
+                    threads.count { it.state == SubagentThread.State.RUNNING }),
+                    style = MaterialTheme.typography.bodySmall, color = colors.textMuted, modifier = Modifier.padding(bottom = 12.dp))
+            }
+            LazyColumn(contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(threads, key = { it.childId }) { thread ->
+                    val hue = when (thread.state) {
+                        SubagentThread.State.RUNNING -> colors.running
+                        SubagentThread.State.SETTLED -> colors.success
+                        SubagentThread.State.FAILED -> colors.danger
+                        SubagentThread.State.RESTORED -> colors.textMuted
+                    }
+                    val meta = listOfNotNull(
+                        if (thread.eventCount > 0) stringResource(R.string.session_events_count, thread.eventCount) else null,
+                        formatElapsed(thread.elapsedMillis(System.currentTimeMillis())),
                     )
-                }
-            }
-            if (state.threads.threads.isEmpty()) {
-                item(key = "threads-empty") {
-                    EmptyState(stringResource(R.string.session_no_subagent_runs_title), stringResource(R.string.session_no_subagent_runs_detail), modifier = Modifier.fillMaxWidth())
-                }
-            }
-            items(items = state.threads.threads, key = { it.childId }) { thread ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        onDismiss()
-                        onOpenSession(thread.childId)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = WhaleTheme.colors.card,
-                ) {
-                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(thread.title, style = MaterialTheme.typography.titleSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(subagentStateLabel(thread.state), style = MaterialTheme.typography.labelSmall, color = if (thread.state == dev.dsh.whale.session.model.SubagentThread.State.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                                RowMetaText(stringResource(R.string.session_events_count, thread.eventCount))
-                                formatElapsed(thread.elapsedMillis(System.currentTimeMillis()))?.let { RowMetaText(it) }
-                            }
-                        }
+                    SectionCard(onClick = { onDismiss(); onOpenSession(thread.childId) }) {
+                        ListRow(thread.title, icon = WhaleIcons.Agent, subtitle = meta.joinToString(" · "), chevron = true,
+                            trailing = { StatusPill(subagentStateLabel(thread.state), hue, live = thread.state == SubagentThread.State.RUNNING) })
                     }
                 }
             }

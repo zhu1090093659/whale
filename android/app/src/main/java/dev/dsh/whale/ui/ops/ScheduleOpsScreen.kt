@@ -1,19 +1,14 @@
 package dev.dsh.whale.ui.ops
 
 import androidx.activity.compose.BackHandler
-import dev.dsh.whale.R
-import androidx.compose.ui.res.stringResource
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,7 +17,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,12 +29,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.dsh.whale.core.array
+import dev.dsh.whale.R
 import dev.dsh.whale.ops.OpsAvailability
 import dev.dsh.whale.ops.ScheduleActiveFilter
 import dev.dsh.whale.ops.ScheduleOpsStore
@@ -48,17 +43,19 @@ import dev.dsh.whale.ops.SchedulePatchInput
 import dev.dsh.whale.ops.ScheduleTargetInput
 import dev.dsh.whale.ops.ScheduleTask
 import dev.dsh.whale.ops.ScheduleTimingInput
-import dev.dsh.whale.ui.components.ButtonTone
+import dev.dsh.whale.ui.components.ButtonLabel
 import dev.dsh.whale.ui.components.EmptyState
 import dev.dsh.whale.ui.components.FilterPill
-import dev.dsh.whale.ui.components.MetaTag
+import dev.dsh.whale.ui.components.ListRow
 import dev.dsh.whale.ui.components.PrimaryButton
 import dev.dsh.whale.ui.components.QuietButton
-import dev.dsh.whale.ui.components.RowDivider
-import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.SecondaryButton
+import dev.dsh.whale.ui.components.SectionCard
+import dev.dsh.whale.ui.components.SegmentedTabs
 import dev.dsh.whale.ui.components.StatusPill
 import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleMenuItem
+import dev.dsh.whale.ui.components.WhaleTextField
 import dev.dsh.whale.ui.theme.WhaleTheme
 import java.time.Instant
 import java.util.TimeZone
@@ -134,18 +131,27 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
     }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth().horizontalScrollRow(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            ScheduleActiveFilter.entries.forEach { filter ->
-                FilterPill(selected = state.filter == filter, onClick = { scope.launch { store.load(filter) } }, label = {
-                    Text(when (filter) { ScheduleActiveFilter.ALL -> stringResource(R.string.ops_filter_all); ScheduleActiveFilter.ACTIVE -> stringResource(R.string.ops_filter_active); ScheduleActiveFilter.INACTIVE -> stringResource(R.string.ops_filter_inactive) })
+        SegmentedTabs(
+            labels = ScheduleActiveFilter.entries.map { filter ->
+                stringResource(when (filter) {
+                    ScheduleActiveFilter.ALL -> R.string.ops_filter_all
+                    ScheduleActiveFilter.ACTIVE -> R.string.ops_filter_active
+                    ScheduleActiveFilter.INACTIVE -> R.string.ops_filter_inactive
                 })
+            },
+            selectedIndex = state.filter.ordinal,
+            onSelect = { scope.launch { store.load(ScheduleActiveFilter.entries[it]) } },
+        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            PrimaryButton(onClick = { editingTask = null; showEditor = true }, enabled = !state.availability.isUnavailable, compact = true) {
+                ButtonLabel(stringResource(R.string.ops_new), WhaleIcons.Add)
             }
             Spacer(Modifier.weight(1f))
-            PrimaryButton(onClick = { editingTask = null; showEditor = true }, enabled = !state.availability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_new)) }
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SecondaryButton(onClick = { scope.launch { store.refresh(silent = false) } }, enabled = !state.loading && !state.availability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_refresh)) }
-            SecondaryButton(onClick = { confirmDeleteInactive = true }, enabled = !state.mutationInFlight && !state.availability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_delete_inactive)) }
+            OpsRefresh(!state.loading && !state.availability.isUnavailable) { scope.launch { store.refresh(silent = false) } }
+            OpsMenu { dismiss ->
+                WhaleMenuItem(stringResource(R.string.ops_delete_inactive), { dismiss(); confirmDeleteInactive = true },
+                    icon = WhaleIcons.Delete, danger = true, enabled = !state.mutationInFlight && !state.availability.isUnavailable)
+            }
         }
 
         OpsErrorBanner(state.errorMessage, onDismiss = { store.clearFeedback() })
@@ -195,7 +201,7 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
                                     Text(task.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     Text(task.timingSummary, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
                                 }
-                                StatusPill(task.status, if (task.isActive) colors.success else if (task.isPaused) colors.warning else colors.textMuted)
+                                StatusPill(when { task.isPaused -> stringResource(R.string.ops_paused); task.isActive -> stringResource(R.string.ops_filter_active); else -> operationStatus(task.status) }, if (task.isActive) colors.success else if (task.isPaused) colors.warning else colors.textMuted)
                             }
                             val targetLine = when (task.targetKind) {
                                 "session" -> stringResource(R.string.ops_target_session_line, task.targetSessionId ?: "—")
@@ -212,13 +218,14 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
                                     QuietButton(onClick = { scope.launch { store.setPaused(task.isPaused, task) } }, enabled = !state.mutationInFlight) { Text(stringResource(if (task.isPaused) R.string.ops_resume else R.string.ops_pause)) }
                                 }
                                 QuietButton(onClick = { editingTask = task; showEditor = true }, enabled = !state.mutationInFlight) { Text(stringResource(R.string.ops_edit)) }
-                                QuietButton(onClick = {
-                                    scope.launch {
-                                        store.loadHistory(task.id, reset = true)
-                                        showHistory = true
-                                    }
-                                }) { Text(stringResource(R.string.ops_history)) }
-                                QuietButton(onClick = { deleteTarget = task }, enabled = !state.mutationInFlight) { Text(stringResource(R.string.ops_delete), color = colors.danger) }
+                                OpsMenu { dismiss ->
+                                    WhaleMenuItem(stringResource(R.string.ops_history), {
+                                        dismiss()
+                                        scope.launch { store.loadHistory(task.id, reset = true); showHistory = true }
+                                    }, icon = WhaleIcons.Queued)
+                                    WhaleMenuItem(stringResource(R.string.ops_delete), { dismiss(); deleteTarget = task },
+                                        icon = WhaleIcons.Delete, danger = true, enabled = !state.mutationInFlight)
+                                }
                             }
                         }
                     }
@@ -289,7 +296,25 @@ private fun ScheduleOpsContent(store: ScheduleOpsStore, initialSessionId: String
 }
 
 @Composable
-private fun Modifier.horizontalScrollRow(): Modifier = horizontalScroll(rememberScrollState())
+private fun timingLabel(kind: String) = when (kind) {
+    "after" -> stringResource(R.string.ops_after)
+    "at" -> stringResource(R.string.ops_once)
+    "every" -> stringResource(R.string.ops_interval)
+    "daily" -> stringResource(R.string.ops_daily)
+    "weekly" -> stringResource(R.string.ops_weekly)
+    "cron" -> "Cron"
+    else -> "RRULE"
+}
+
+@Composable
+private fun ScheduleClock(time: String, onSet: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    ListRow(stringResource(R.string.ops_at_time), icon = WhaleIcons.Queued, value = time, chevron = true, onClick = { open = true })
+    if (open) {
+        val minute = runCatching { java.time.LocalTime.parse(time).toSecondOfDay() / 60 }.getOrDefault(540)
+        ClockDialog(minute, { open = false }) { onSet(formatMinute(it)); open = false }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -322,8 +347,16 @@ private fun ScheduleEditorDialog(
             }
         )
     }
+    var choosingSession by remember { mutableStateOf(false) }
+    var sessionTitle by remember { mutableStateOf<String?>(null) }
     var targetSessionId by remember { mutableStateOf(existing?.targetSessionId ?: initialSessionId ?: "") }
     var localError by remember { mutableStateOf<String?>(null) }
+
+    if (choosingSession) SessionChoiceSheet({ choosingSession = false }) {
+        targetSessionId = it.id
+        sessionTitle = it.title
+        choosingSession = false
+    }
 
     fun buildTiming(): ScheduleTimingInput? {
         val secs = secondsText.trim().toIntOrNull()
@@ -347,43 +380,43 @@ private fun ScheduleEditorDialog(
         title = { Text(stringResource(if (existing == null) R.string.ops_new_schedule else R.string.ops_edit_schedule)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(stringResource(R.string.ops_title_1_120)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text(stringResource(R.string.ops_prompt)) }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                WhaleTextField(value = title, onValueChange = { title = it }, label = { Text(stringResource(R.string.ops_title_1_120)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                WhaleTextField(value = prompt, onValueChange = { prompt = it }, label = { Text(stringResource(R.string.ops_prompt)) }, minLines = 3, modifier = Modifier.fillMaxWidth())
 
                 Text(stringResource(R.string.ops_timing), style = MaterialTheme.typography.labelLarge, color = WhaleTheme.colors.textMuted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("after", "at", "every", "daily", "weekly", "cron", "rrule").forEach { kind ->
-                        FilterPill(selected = timingKind == kind, onClick = { timingKind = kind }, label = { Text(kind) })
+                        FilterPill(selected = timingKind == kind, onClick = { timingKind = kind }, label = { Text(timingLabel(kind)) })
                     }
                 }
                 when (timingKind) {
-                    "after", "every" -> OutlinedTextField(
+                    "after", "every" -> WhaleTextField(
                         value = secondsText, onValueChange = { secondsText = it },
                         label = { Text(stringResource(if (timingKind == "after") R.string.ops_delay_seconds else R.string.ops_interval_seconds)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth(),
                     )
-                    "at" -> OutlinedTextField(value = atText, onValueChange = { atText = it }, label = { Text(stringResource(R.string.ops_rfc3339_instant_utc)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    "at" -> WhaleTextField(value = atText, onValueChange = { atText = it }, label = { Text(stringResource(R.string.ops_rfc3339_instant_utc)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     "daily" -> {
-                        OutlinedTextField(value = timeText, onValueChange = { timeText = it }, label = { Text(stringResource(R.string.ops_time_hh_mm)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text(stringResource(R.string.ops_time_zone_iana)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        ScheduleClock(timeText) { timeText = it }
+                        WhaleTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text(stringResource(R.string.ops_time_zone_iana)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
                     "weekly" -> {
-                        OutlinedTextField(value = timeText, onValueChange = { timeText = it }, label = { Text(stringResource(R.string.ops_time_hh_mm)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text(stringResource(R.string.ops_time_zone_iana)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        ScheduleClock(timeText) { timeText = it }
+                        WhaleTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text(stringResource(R.string.ops_time_zone_iana)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Text(stringResource(R.string.ops_weekdays_1_mon_7_sun), style = MaterialTheme.typography.labelSmall)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (day in 1..7) {
                                 FilterPill(selected = day in weekdays, onClick = {
                                     weekdays = if (day in weekdays) weekdays - day else weekdays + day
-                                }, label = { Text(day.toString()) })
+                                }, label = { Text(java.time.DayOfWeek.of(day).getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault())) })
                             }
                         }
                     }
                     "cron" -> {
-                        OutlinedTextField(value = cronText, onValueChange = { cronText = it }, label = { Text(stringResource(R.string.ops_cron_5_fields)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text(stringResource(R.string.ops_time_zone_iana)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        WhaleTextField(value = cronText, onValueChange = { cronText = it }, label = { Text(stringResource(R.string.ops_cron_5_fields)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        WhaleTextField(value = zoneText, onValueChange = { zoneText = it }, label = { Text(stringResource(R.string.ops_time_zone_iana)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
-                    else -> OutlinedTextField(value = rruleText, onValueChange = { rruleText = it }, label = { Text(stringResource(R.string.ops_rrule)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    else -> WhaleTextField(value = rruleText, onValueChange = { rruleText = it }, label = { Text(stringResource(R.string.ops_rrule)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
 
                 Text(stringResource(R.string.ops_target), style = MaterialTheme.typography.labelLarge, color = WhaleTheme.colors.textMuted)
@@ -393,7 +426,8 @@ private fun ScheduleEditorDialog(
                     }
                 }
                 if (targetKind == "session") {
-                    OutlinedTextField(value = targetSessionId, onValueChange = { targetSessionId = it }, label = { Text(stringResource(R.string.ops_target_sessionid)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    ListRow(sessionTitle ?: targetSessionId.ifBlank { stringResource(R.string.ops_choose_session) },
+                        icon = WhaleIcons.Session, chevron = true, onClick = { choosingSession = true })
                 }
                 localError?.let { Text(it, color = WhaleTheme.colors.danger, style = MaterialTheme.typography.bodySmall) }
             }

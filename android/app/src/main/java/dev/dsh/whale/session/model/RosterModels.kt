@@ -42,7 +42,8 @@ data class RemoteSession(
         }
 
     val parentID: String? get() = parentSessionId?.takeIf { it.isNotEmpty() }
-    val isSubagent: Boolean get() = origin == SUBAGENT_ORIGIN || parentID != null
+    // Forks and rewinds can also name a parent. Only the host origin identifies background work.
+    val isSubagent: Boolean get() = origin == SUBAGENT_ORIGIN
 
     fun provenanceLine(names: Map<String, String>): String? {
         if (!isSubagent) return null
@@ -144,6 +145,20 @@ object SessionHeader {
 object Roster {
     const val MAXIMUM_DEPTH = 4
 
+    /** Only follow host-confirmed subagent edges. A missing parent never promotes a run into the home list. */
+    fun subagentDescendants(sessions: List<RemoteSession>, parentId: String): Set<String> {
+        val children = sessions.filter { it.isSubagent && it.archived != true }.groupBy { it.parentID }
+        val found = linkedSetOf<String>()
+        val pending = ArrayDeque<String>()
+        pending.add(parentId)
+        while (pending.isNotEmpty()) {
+            for (child in children[pending.removeFirst()].orEmpty()) {
+                if (child.id != parentId && found.add(child.id)) pending.add(child.id)
+            }
+        }
+        return found
+    }
+
     fun runningIDs(sessions: List<RemoteSession>): Set<String> =
         SessionRun(sessions, null, emptySet(), emptyList()).runningIDs
 
@@ -154,7 +169,7 @@ object Roster {
         extraRunningIds: Set<String> = emptySet(),
         waitingSessionIds: Set<String> = emptySet(),
     ): List<RosterSection> {
-        val running = runningIDs(sessions) + extraRunningIds + (run?.extraRunningIDs ?: emptySet())
+        val running = (run?.runningIDs ?: runningIDs(sessions)) + extraRunningIds
         val needle = nonEmpty(query.needle) ?: ""
         val kept = filtered(sessions, query, needle, running)
         val ordered = ordered(kept, query.ordering, query.manualOrder, query.pinned.orEmpty())
@@ -972,5 +987,6 @@ sealed interface SessionAdminOutcome {
     val isDone: Boolean get() = this is Done
 
     data object Done : SessionAdminOutcome
+    data class PartiallyArchived(val unconfirmed: Int) : SessionAdminOutcome
     data class Refused(val text: String) : SessionAdminOutcome
 }

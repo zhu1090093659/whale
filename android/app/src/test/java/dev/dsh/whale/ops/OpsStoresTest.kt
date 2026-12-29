@@ -36,7 +36,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-private class FakeOpsTransport(
+internal class FakeOpsTransport(
     initialCaps: Set<String> = emptySet(),
     initialLink: LinkState = LinkState.Live(paired = true),
 ) : OpsTransport {

@@ -170,6 +170,21 @@ data class SessionState(
     val olderHistoryFailed: Boolean get() = olderHistoryNote == SessionStrings.OLDER_HISTORY_FAILED
     val baselineDegraded: Boolean get() = historyStatus == HistoryStatus.FAILED || historyStatus == HistoryStatus.UNAVAILABLE
 
+    /** The transcript window may not include the spawn event. Never overwrite a live/terminal thread with a roster hint. */
+    fun subagentRuns(parentId: String): List<SubagentThread> {
+        val runs = linkedMapOf<String, SubagentThread>()
+        if (selectedSessionId == parentId) threads.threads.forEach { runs[it.childId] = it }
+        for (row in sessions) {
+            if (!row.isSubagent || row.parentID != parentId || row.id == parentId || row.archived == true) continue
+            val thread = runs[row.id] ?: SubagentThread(childId = row.id)
+            val label = thread.label?.takeIf { it.isNotBlank() } ?: titles[row.id]?.takeIf { it.isNotBlank() }
+                ?: row.title.takeIf { it.isNotBlank() }
+            val running = row.agentRunning && thread.state == SubagentThread.State.RESTORED
+            runs[row.id] = thread.copy(label = label, state = if (running) SubagentThread.State.RUNNING else thread.state)
+        }
+        return runs.values.sortedByDescending { it.state == SubagentThread.State.RUNNING }
+    }
+
     val unanchoredThreads: List<SubagentThread>
         get() {
             val callIds = transcript.mapNotNull {
@@ -192,15 +207,30 @@ data class SessionState(
         jobs = jobs.jobs,
     )
 
-    fun pendingInbox(): PendingInbox = PendingInbox.build(sessions, questions, approvals, titles, sessionRun())
+    fun pendingInbox(run: SessionRun = sessionRun()): PendingInbox = PendingInbox.build(sessions, questions, approvals, titles, run)
 
-    fun rosterSections(query: RosterQuery = RosterQuery()): List<RosterSection> {
+    fun rosterSections(
+        query: RosterQuery = RosterQuery(),
+        run: SessionRun = sessionRun(),
+        inbox: PendingInbox = pendingInbox(run),
+    ): List<RosterSection> {
         val mergedQuery = query.copy(
             names = query.names.ifEmpty { titles },
             pinned = query.pinned ?: workspaces?.pinnedSessionIDs,
         )
-        val inbox = pendingInbox()
-        return Roster.sections(sessions, mergedQuery, run = sessionRun(), waitingSessionIds = inbox.waitingSessionIDs)
+        val waiting = inbox.waitingSessionIDs.toMutableSet()
+        if (query.filters.hideSubagent && waiting.isNotEmpty()) {
+            val byId = sessions.associateBy { it.id }
+            for (id in inbox.waitingSessionIDs) {
+                var row = byId[id]
+                while (row?.isSubagent == true) {
+                    val parent = row.parentID ?: break
+                    if (!waiting.add(parent)) break
+                    row = byId[parent]
+                }
+            }
+        }
+        return Roster.sections(sessions, mergedQuery, run = run, waitingSessionIds = waiting)
     }
 }
 

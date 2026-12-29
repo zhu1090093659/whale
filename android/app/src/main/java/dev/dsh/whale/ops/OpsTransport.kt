@@ -1,5 +1,7 @@
 package dev.dsh.whale.ops
 
+import dev.dsh.whale.session.model.RemoteSession
+import dev.dsh.whale.core.bool
 import dev.dsh.whale.core.BridgeClient
 import dev.dsh.whale.core.BridgeFailure
 import dev.dsh.whale.core.BridgeRequestFailure
@@ -170,13 +172,17 @@ fun JsonObject.codeField(): String? = string("code")?.takeIf { it.isNotEmpty() }
 /** Minimal session row for scope pickers in host-level Jobs/Files/Terminals screens. */
 data class SessionScopeOption(val id: String, val title: String, val cwd: String?)
 
-fun parseSessionScopeOptions(element: JsonElement): List<SessionScopeOption> {
+fun parseSessionScopeOptions(element: JsonElement, includeSubagents: Boolean = false): List<SessionScopeOption> {
     val arr = element as? kotlinx.serialization.json.JsonArray
         ?: (element as? JsonObject)?.let { it.array("sessions") ?: it.array("rows") }
         ?: return emptyList()
     return arr.mapNotNull { item ->
         val obj = item as? JsonObject ?: return@mapNotNull null
         val id = obj.string("id")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-        SessionScopeOption(id = id, title = obj.string("title")?.takeIf { it.isNotEmpty() } ?: id, cwd = obj.string("cwd"))
+        if (obj.bool("archived") == true || (!includeSubagents && obj.string("origin") == RemoteSession.SUBAGENT_ORIGIN)) return@mapNotNull null
+        SessionScopeOption(
+            id = id, title = obj.string("title")?.trim()?.takeIf { it.isNotEmpty() } ?: id,
+            cwd = obj.string("cwd")?.takeIf { it.isNotBlank() },
+        )
     }
 }

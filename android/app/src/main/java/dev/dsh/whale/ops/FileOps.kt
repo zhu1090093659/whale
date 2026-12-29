@@ -353,7 +353,12 @@ data class FilePreviewState(
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     val errorMessage: String? = null,
-)
+) {
+    val isMarkdown: Boolean get() = mode == FilePreviewMode.TEXT &&
+        name.substringAfterLast('.', "").lowercase() in setOf("md", "markdown", "mdown", "mkd", "mkdn")
+    val canLoadMore: Boolean get() = mode == FilePreviewMode.TEXT && !loading && !loadingMore && !eof &&
+        !versionChanged && !stalled && !phoneLimitReached && version != null
+}
 
 data class FileOpsState(
     val availability: OpsAvailability = OpsAvailability.Unknown,
@@ -385,7 +390,7 @@ data class FileOpsState(
 }
 
 /** Read-only workspace file browser + preview store. Always passes workspaceFileScopeId = sessionId. */
-class FileOpsStore(private val transport: OpsTransport) {
+class FileOpsStore(internal val transport: OpsTransport) {
     private val lock = Any()
     private var dirGen = 0L
     private var searchGen = 0L
@@ -415,17 +420,21 @@ class FileOpsStore(private val transport: OpsTransport) {
         }
         if (!preflight()) return
         val cleanScope = sessionId.trim()
-        synchronized(lock) { dirGen++; searchGen++; previewGen++ }
-        val requested = WorkspacePath.normalize(initialAbsolutePath).trimEnd('/').ifEmpty { "/" }
+        val generation = synchronized(lock) { searchGen++; previewGen++; ++dirGen }
+        val requested = WorkspacePath.join(initialAbsolutePath, "")
         _state.update {
             it.copy(
                 scopeId = cleanScope, rootPath = requested, currentPath = requested, relativePath = "",
-                entries = emptyList(), directoryTruncated = false, errorMessage = null,
+                entries = emptyList(), directoryLoading = true, directoryTruncated = false, errorMessage = null,
+                searchedPath = null, searchTruncated = false, searchIncomplete = false,
                 searchQuery = "", searchActive = false, searchMatches = emptyList(), searchLoading = false, preview = null,
             )
         }
         val canonical = resolveCanonicalPath(cleanScope, requested, hostId) ?: requested
-        _state.update { it.copy(rootPath = canonical, currentPath = canonical) }
+        synchronized(lock) {
+            if (generation != dirGen) return
+            _state.update { it.copy(rootPath = canonical, currentPath = canonical) }
+        }
         listDirectory(canonical, hostId = hostId)
     }
 
@@ -445,6 +454,7 @@ class FileOpsStore(private val transport: OpsTransport) {
         val scope = s.scopeId ?: return
         val target = path ?: s.currentPath ?: s.rootPath ?: return
         if (!preflight()) return
+        if (s.searchActive) clearSearch()
         val gen = synchronized(lock) { ++dirGen }
         _state.update { it.copy(directoryLoading = true, errorMessage = null) }
         try {
@@ -594,6 +604,7 @@ class FileOpsStore(private val transport: OpsTransport) {
         try {
             val body = transport.request(OpsMethod.FILES_READ, WorkspaceFilesRequest.read(scope, path, offset = 1, limit = FileOpsLimits.PREVIEW_PAGE_LINES))
             val page = WorkspaceTextPage.parse(body)
+            synchronized(lock) { if (gen != previewGen) return }
             if (page == null) {
                 _state.update { cur -> cur.copy(preview = cur.preview?.copy(loading = false, errorMessage = "files.read: unreadable reply")) }
                 return
@@ -607,6 +618,7 @@ class FileOpsStore(private val transport: OpsTransport) {
             throw e
         } catch (e: Throwable) {
             val info = OpsErrorInfo.from(e)
+            synchronized(lock) { if (gen != previewGen) return }
             if (info.code == OpsCode.FILE_NOT_TEXT || info.code == OpsCode.FILE_NOT_REGULAR) {
                 openBinaryPreview(scope, path, gen)
             } else if (info.isCapabilityGap(OpsCode.FILES_UNAVAILABLE)) {
@@ -665,7 +677,7 @@ class FileOpsStore(private val transport: OpsTransport) {
 
     suspend fun loadMorePreview() {
         val preview = _state.value.preview ?: return
-        if (preview.loading || preview.loadingMore || preview.eof) return
+        if (!preview.canLoadMore) return
         val scope = _state.value.scopeId ?: return
         val gen = synchronized(lock) { previewGen }
         _state.update { cur -> cur.copy(preview = cur.preview?.copy(loadingMore = true)) }
@@ -677,7 +689,11 @@ class FileOpsStore(private val transport: OpsTransport) {
             val page = WorkspaceTextPage.parse(body)
             synchronized(lock) {
                 if (gen != previewGen) return
-                if (page != null) textBuffer.apply(page)
+                if (page == null) {
+                    _state.update { it.copy(preview = it.preview?.copy(loadingMore = false, errorMessage = "files.read: unreadable reply")) }
+                    return
+                }
+                textBuffer.apply(page)
                 _state.update { cur -> cur.copy(preview = cur.preview?.fromBuffer(textBuffer, loadingMore = false)) }
             }
         } catch (e: CancellationException) {

@@ -1,5 +1,9 @@
 package dev.dsh.whale.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import dev.dsh.whale.ui.settings.SettingsOpsDestination
+import dev.dsh.whale.ui.settings.SettingsOpsDestinationContent
 import android.app.Activity
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -88,6 +92,9 @@ fun WhaleAppRoot(
         var tabName by rememberSaveable { mutableStateOf(WhaleTab.SESSIONS.name) }
         val tab = runCatching { WhaleTab.valueOf(tabName) }.getOrDefault(WhaleTab.SESSIONS)
         var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
+        var opsPage by rememberSaveable { mutableStateOf<SettingsOpsDestination?>(null) }
+        val homeScroll = rememberScrollState()
+        val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
         val externalUri by deepLinks.collectAsState()
         val sharedDraft by sharedDraftIds.collectAsState()
         var localUri by remember { mutableStateOf<Uri?>(null) }
@@ -96,7 +103,10 @@ fun WhaleAppRoot(
         // Tabs whose page currently covers its root. Such a page owns the bottom edge, so the bar steps aside.
         var covered by remember { mutableStateOf<Set<WhaleTab>>(emptySet()) }
         fun cover(which: WhaleTab, open: Boolean) { covered = if (open) covered + which else covered - which }
-        LaunchedEffect(settingsPage) { cover(WhaleTab.SETTINGS, settingsPage != SettingsPage.HOME) }
+        LaunchedEffect(tab, settingsPage) {
+            if (tab != WhaleTab.SETTINGS || settingsPage != SettingsPage.HOME) opsPage = null
+        }
+        LaunchedEffect(settingsPage, opsPage) { cover(WhaleTab.SETTINGS, settingsPage != SettingsPage.HOME || opsPage != null) }
         // Once opened, the account route stays composed: leaving the page mid sign-in must not drop the pending request.
         var accountPage by remember { mutableStateOf<SettingsPage?>(null) }
         LaunchedEffect(settingsPage) { if (settingsPage.isAccount) accountPage = settingsPage }
@@ -213,7 +223,21 @@ fun WhaleAppRoot(
                 Box(if (tab == WhaleTab.SETTINGS) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
                     BackHandler(enabled = tab == WhaleTab.SETTINGS && settingsPage != SettingsPage.HOME) { settingsPage = SettingsPage.HOME }
                     when {
+                        tab == WhaleTab.SETTINGS && settingsPage == SettingsPage.HOME && opsPage != null -> {
+                            BackHandler { opsPage = null }
+                            // Nested tools handle Back first, whether it comes from the system or the toolbar.
+                            val page = requireNotNull(opsPage)
+                            key(page, hostRevision) {
+                                SettingsOpsDestinationContent(
+                                    destination = page,
+                                    onBack = { backDispatcher?.onBackPressed() ?: run { opsPage = null } },
+                                    modifier = Modifier.navigationBarsPadding().imePadding(),
+                                )
+                            }
+                        }
                         settingsPage == SettingsPage.HOME -> SettingsHome(
+                            onOpenOps = { opsPage = it },
+                            scrollState = homeScroll,
                             state = settingsHomeState(services, sessionState, updateUi),
                             onOpen = { settingsPage = it },
                             onSelectHost = { services.selectHost(it.id) },

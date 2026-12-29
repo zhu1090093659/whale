@@ -24,6 +24,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OpsCoreModelsTest {
+    @Test fun markdownIsTextOnlyAndIncompleteOrStaleReadsCannotContinue() {
+        val preview = FilePreviewState("/docs/README.MD", "README.MD", version = "a")
+        assertTrue(preview.isMarkdown)
+        assertTrue(preview.copy(name = "guide.Markdown").isMarkdown)
+        assertFalse(preview.copy(name = "guide.md.txt").isMarkdown)
+        assertFalse(preview.copy(mode = FilePreviewMode.BINARY).isMarkdown)
+        assertTrue(preview.canLoadMore)
+        assertFalse(preview.copy(versionChanged = true).canLoadMore)
+        assertFalse(preview.copy(stalled = true).canLoadMore)
+        assertFalse(preview.copy(phoneLimitReached = true).canLoadMore)
+        assertFalse(preview.copy(loadingMore = true).canLoadMore)
+    }
+
+
 
     @Test fun protocolStaysV1AndDeclaresAllOpsCapabilitiesInHello() {
         assertEquals(1, ProtocolV1.PROTO)

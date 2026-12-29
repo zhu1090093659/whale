@@ -8,6 +8,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MarkdownFormattingTest {
+    @Test fun documentParsesBomSetextHeadingsAndFencesAcrossReadWindows() {
+        val first = "\uFEFFWhale\r\n===\r\n\r\n## Notes\n- [x] Ready\n```sh\necho one"
+        val blocks = parseMarkdown(first + "\necho two\n```\n\n> tip")
+        assertEquals(MarkdownBlock.Heading(1, "Whale"), blocks[0])
+        assertEquals(MarkdownBlock.Heading(2, "Notes"), blocks[1])
+        assertEquals(true, (blocks[2] as MarkdownBlock.ListRow).checked)
+        assertEquals(MarkdownBlock.Code("sh", "echo one\necho two"), blocks[3])
+        assertTrue(blocks.last() is MarkdownBlock.Quote)
+        assertTrue(parseMarkdown(">".repeat(2000) + " text").isNotEmpty())
+    }
+
+
     @Test fun tablesKeepAlignmentAndInlinePipesInsideCode() {
         val blocks = parseMarkdown("| Name | Value | Note |\n|:---|:---:|---:|\n| a | `x|y` | ok |")
         val table = blocks.single() as MarkdownBlock.Table

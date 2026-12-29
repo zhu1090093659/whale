@@ -269,10 +269,15 @@ internal fun SessionDetailPane(
     val hostTitle = state.titles[sessionId]?.takeIf { it.isNotBlank() } ?: sessionRow?.title
     val title = SessionHeader.name(hostTitle)
     val runWord = state.sessionRun().word(sessionId)
+    val threads = remember(sessionId, state.selectedSessionId, state.threads, state.sessions, state.titles) {
+        state.subagentRuns(sessionId)
+    }
+    LaunchedEffect(activeSheet, sessionId) {
+        if (activeSheet == DetailSheet.THREADS) sessionStore.refreshSessions()
+    }
     val isPinned = state.workspaces?.pinnedSessionIDs?.contains(sessionId) == true
 
     Column(modifier = modifier.fillMaxSize().background(WhaleTheme.colors.canvas).navigationBarsPadding().imePadding()) {
-        val threads = state.threads.threads
         val jobs = state.jobs.jobs
         WhaleTopBar(
             title = title,
@@ -756,7 +761,9 @@ internal fun SessionDetailPane(
         DetailSheet.JOBS -> JobsSheet(sessionStore = sessionStore, state = state, sessionId = sessionId, onDismiss = { activeSheet = null })
         DetailSheet.USAGE -> UsageSheet(sessionStore = sessionStore, state = state, sessionId = sessionId, onDismiss = { activeSheet = null })
         DetailSheet.THREADS -> ThreadsSheet(
-            state = state,
+            threads = threads,
+            refreshing = state.rosterLoading,
+            onRefresh = { scope.launch { sessionStore.refreshSessions() } },
             onOpenSession = onOpenSession,
             onDismiss = { activeSheet = null },
         )

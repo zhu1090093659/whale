@@ -1,8 +1,6 @@
 package dev.dsh.whale.ui.ops
 
 import androidx.activity.compose.BackHandler
-import dev.dsh.whale.R
-import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,26 +32,25 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.dsh.whale.R
 import dev.dsh.whale.ops.JobOpsStore
 import dev.dsh.whale.ops.OpsAvailability
 import dev.dsh.whale.ops.SessionScopeOption
 import dev.dsh.whale.session.model.JobScope
-import dev.dsh.whale.session.model.JobView
 import dev.dsh.whale.ui.components.ButtonTone
 import dev.dsh.whale.ui.components.EmptyState
 import dev.dsh.whale.ui.components.FilterPill
 import dev.dsh.whale.ui.components.ListRow
-import dev.dsh.whale.ui.components.MetaTag
-import dev.dsh.whale.ui.components.PrimaryButton
 import dev.dsh.whale.ui.components.QuietButton
-import dev.dsh.whale.ui.components.RowDivider
-import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.SecondaryButton
+import dev.dsh.whale.ui.components.SectionCard
+import dev.dsh.whale.ui.components.SegmentedTabs
 import dev.dsh.whale.ui.components.StatusPill
 import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.theme.WhaleTheme
@@ -79,21 +77,25 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
     val state by store.state.collectAsState()
     val scope = rememberCoroutineScope()
     val colors = WhaleTheme.colors
-    var chosenSessionId by remember(fixedSessionId) { mutableStateOf(fixedSessionId) }
     var chosenOption by remember { mutableStateOf<SessionScopeOption?>(null) }
-    var selectedTab by remember(chosenSessionId) { mutableStateOf(if (chosenSessionId != null) JobScope.SESSION else JobScope.UNOWNED) }
+    val chosenSessionId = fixedSessionId ?: chosenOption?.id
+    var selectedTab by remember { mutableStateOf(JobScope.SESSION) }
+    val sessionId = chosenSessionId.takeIf { selectedTab == JobScope.SESSION }
+    val picking = selectedTab == JobScope.SESSION && sessionId == null
+    val list = remember(selectedTab, sessionId) { LazyListState() }
     var confirmKill by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { store.preflight(); store.startObserving() }
-    LaunchedEffect(selectedTab, chosenSessionId) {
-        if (selectedTab == JobScope.SESSION) {
-            if (chosenSessionId != null) store.loadJobs(JobScope.SESSION, chosenSessionId)
-        } else {
-            store.loadJobs(JobScope.UNOWNED, null)
+    LaunchedEffect(selectedTab, sessionId) {
+        if (!picking) {
+            store.loadJobs(selectedTab, sessionId)
         }
     }
 
     val selected = state.selectedJob
+    BackHandler(enabled = fixedSessionId == null && !picking) {
+        if (selectedTab == JobScope.UNOWNED) selectedTab = JobScope.SESSION else chosenOption = null
+    }
     BackHandler(enabled = selected != null) { store.closeOutput() }
 
     if (selected != null) {
@@ -101,27 +103,23 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuietButton(onClick = { store.closeOutput() }) { Text(stringResource(R.string.ops_jobs)) }
                 Text(selected.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                StatusPill(selected.status.word, statusHue(selected.status.word), live = selected.isActive)
+                StatusPill(operationStatus(selected.status.word), statusHue(selected.status.word), live = selected.isActive)
             }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilterPill(selected = state.following, enabled = !state.outputEof && !state.outputAvailability.isUnavailable, onClick = { store.setFollowing(!state.following) }, label = { Text(stringResource(if (state.following) R.string.ops_following else R.string.ops_follow)) })
-                SecondaryButton(onClick = { scope.launch { store.reloadOutput() } }, enabled = !state.outputLoading && !state.outputAvailability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_reload)) }
-                SecondaryButton(onClick = { scope.launch { store.loadMoreOutput() } }, enabled = !state.outputEof && !state.outputLoadingMore && !state.outputLoading, compact = true) { Text(stringResource(if (state.outputLoadingMore) R.string.ops_reading else R.string.ops_load_more)) }
-                PrimaryButton(
-                    onClick = { confirmKill = true },
-                    enabled = selected.isActive && !state.killInFlight && !state.killAvailability.isUnavailable,
+            val canStop = selected.isActive && !state.outputSessionId.isNullOrBlank() && !state.killAvailability.isUnavailable
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!state.outputEof && !state.outputAvailability.isUnavailable) {
+                    FilterPill(selected = state.following, onClick = { store.setFollowing(!state.following) },
+                        label = { Text(stringResource(if (state.following) R.string.ops_following else R.string.ops_follow)) })
+                }
+                Spacer(Modifier.weight(1f))
+                OpsRefresh(!state.outputLoading && !state.outputAvailability.isUnavailable) { scope.launch { store.reloadOutput() } }
+                if (canStop) SecondaryButton(onClick = { confirmKill = true }, enabled = !state.killInFlight,
                     tone = ButtonTone.Danger, compact = true,
                 ) { Text(stringResource(if (state.killInFlight) R.string.ops_stopping else R.string.ops_stop_job)) }
             }
-            Text(
-                buildString {
-                    append(stringResource(R.string.ops_byte_cursor, state.nextCursor ?: 0L))
-                    if (state.outputEof) append(" · " + stringResource(R.string.ops_eof))
-                    if (state.outputPages > 0) append(" · " + stringResource(R.string.ops_output_pages, state.outputPages))
-                    if (state.killAvailability.isUnavailable) append(" · " + stringResource(R.string.ops_stop_unsupported))
-                },
-                style = MaterialTheme.typography.labelSmall, color = colors.textFaint,
-            )
+            if (selected.isActive && !canStop) {
+                Text(stringResource(R.string.ops_stop_unsupported), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+            }
             if (state.outputLossy || state.outputGap) {
                 Text(stringResource(R.string.ops_some_output_bytes_were_skipped_or_dropped_by_the), style = MaterialTheme.typography.bodySmall, color = colors.warning)
             }
@@ -134,7 +132,7 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
             } else {
                 val vertical = rememberScrollState()
                 val horizontal = rememberScrollState()
-                LaunchedEffect(state.outputText, state.following) {
+                LaunchedEffect(vertical.maxValue, state.following) {
                     if (state.following) vertical.scrollTo(vertical.maxValue)
                 }
                 Box(
@@ -152,60 +150,55 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
                         )
                     }
                 }
-            }
-        }
-    } else if (fixedSessionId == null && chosenSessionId == null) {
-        // Entry: the workspace list first, then this page's own tabs.
-        val transport = rememberBridgeOpsTransport()
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            OpsErrorBanner(state.rosterError, onDismiss = { store.clearFeedback() })
-            Text(stringResource(R.string.ops_pick_a_workspace_to_see_its_jobs), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
-            if (transport != null) {
-                WorkspaceScopePicker(
-                    transport = transport,
-                    onSelect = { opt ->
-                        chosenOption = opt
-                        chosenSessionId = opt.id
-                        selectedTab = JobScope.SESSION
-                    },
-                )
+                if (!state.outputEof && !state.following) {
+                    SecondaryButton(onClick = { scope.launch { store.loadMoreOutput() } },
+                        modifier = Modifier.fillMaxWidth(), enabled = !state.outputLoadingMore && !state.outputLoading,
+                    ) { Text(stringResource(if (state.outputLoadingMore) R.string.ops_reading else R.string.ops_load_more)) }
+                }
             }
         }
     } else {
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (fixedSessionId == null) {
-                ScopeHeader(
-                    title = chosenOption?.title ?: chosenSessionId.orEmpty(),
-                    subtitle = chosenOption?.cwd,
-                    onChange = { chosenOption = null; chosenSessionId = null },
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SegmentedTabs(
+                    listOf(stringResource(R.string.ops_this_session), stringResource(R.string.ops_unowned)),
+                    selectedIndex = if (selectedTab == JobScope.SESSION) 0 else 1,
+                    onSelect = { selectedTab = if (it == 0) JobScope.SESSION else JobScope.UNOWNED },
+                    modifier = Modifier.weight(1f),
                 )
+                if (!picking) OpsRefresh(!state.rosterLoading && !state.rosterAvailability.isUnavailable) {
+                    scope.launch { store.loadJobs(selectedTab, sessionId) }
+                }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterPill(selected = selectedTab == JobScope.SESSION, enabled = chosenSessionId != null, onClick = { selectedTab = JobScope.SESSION }, label = { Text(stringResource(R.string.ops_this_session)) })
-                FilterPill(selected = selectedTab == JobScope.UNOWNED, onClick = { selectedTab = JobScope.UNOWNED }, label = { Text(stringResource(R.string.ops_unowned)) })
-                Spacer(Modifier.weight(1f))
-                SecondaryButton(onClick = {
-                    scope.launch { store.loadJobs(selectedTab, if (selectedTab == JobScope.SESSION) chosenSessionId else null) }
-                }, enabled = !state.rosterLoading && !state.rosterAvailability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_refresh)) }
+            if (picking) {
+                WorkspaceScopePicker(store.transport, { chosenOption = it })
+                return@Column
             }
-            OpsErrorBanner(state.rosterError, onDismiss = { store.clearFeedback() })
+            if (selectedTab == JobScope.SESSION) chosenOption?.let { opt ->
+                ScopeHeader(opt.displayTitle(), opt.cwd, { chosenOption = null })
+            }
+            OpsErrorBanner(state.rosterError, onDismiss = store::clearFeedback)
             if (state.rosterAvailability.isUnavailable) {
                 val code = (state.rosterAvailability as? OpsAvailability.Unavailable)?.code ?: "jobs.v1"
-                OpsUnavailableCard(stringResource(R.string.ops_background_jobs), code, onRetry = { scope.launch { store.loadJobs(selectedTab, chosenSessionId) } })
-            } else if (state.rosterLoading) {
+                OpsUnavailableCard(stringResource(R.string.ops_background_jobs), code, onRetry = { scope.launch { store.loadJobs(selectedTab, sessionId) } })
+            } else if (state.rosterLoading || state.scope != selectedTab || state.scopeSessionId != sessionId) {
                 OpsLoadingRow(stringResource(R.string.ops_loading_jobs))
             } else if (state.jobs.isEmpty()) {
-                EmptyState(title = stringResource(R.string.ops_no_jobs_in_this_scope), detail = stringResource(R.string.ops_no_jobs_detail))
+                if (state.rosterError == null) EmptyState(stringResource(R.string.ops_no_jobs_in_this_scope),
+                    stringResource(if (selectedTab == JobScope.SESSION) R.string.ops_no_jobs_detail else R.string.ops_unowned_empty), icon = WhaleIcons.Jobs)
             } else {
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.jobs, key = { it.id }) { job ->
-                        SectionCard(onClick = { scope.launch { store.openJob(job, chosenSessionId) } }) {
+                        SectionCard(onClick = { scope.launch { store.openJob(job, sessionId) } }) {
                             ListRow(
                                 title = job.title,
-                                subtitle = listOf(job.kind, job.status.word).filter { it.isNotBlank() }.joinToString(" · "),
+                                subtitle = when (job.kind) {
+                                    "command" -> stringResource(R.string.ops_command)
+                                    else -> job.kind.takeIf { it != job.title }
+                                },
                                 icon = WhaleIcons.Jobs,
                                 chevron = true,
-                                trailing = { StatusPill(job.status.word, statusHue(job.status.word), live = job.isActive) },
+                                trailing = { StatusPill(operationStatus(job.status.word), statusHue(job.status.word), live = job.isActive) },
                             )
                         }
                     }

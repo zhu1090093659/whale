@@ -1,30 +1,28 @@
 package dev.dsh.whale.ui.ops
 
 import androidx.activity.compose.BackHandler
-import dev.dsh.whale.R
-import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -35,71 +33,79 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.dsh.whale.R
 import dev.dsh.whale.ops.OpsAvailability
+import dev.dsh.whale.ops.OpsTransport
 import dev.dsh.whale.ops.SessionScopeOption
-import dev.dsh.whale.ops.TerminalAttachmentState
 import dev.dsh.whale.ops.TerminalOpsStore
-import dev.dsh.whale.ui.components.ButtonTone
 import dev.dsh.whale.ui.components.EmptyState
 import dev.dsh.whale.ui.components.FilterPill
 import dev.dsh.whale.ui.components.ListGroup
 import dev.dsh.whale.ui.components.ListRow
-import dev.dsh.whale.ui.components.MetaTag
+import dev.dsh.whale.ui.components.MenuCaption
+import dev.dsh.whale.ui.components.MenuDivider
 import dev.dsh.whale.ui.components.PrimaryButton
 import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.RowDivider
-import dev.dsh.whale.ui.components.SectionCard
-import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.StatusPill
 import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleMenuItem
+import dev.dsh.whale.ui.components.WhaleTextField
 import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.launch
 
 @Composable
-fun TerminalOpsSheet(store: TerminalOpsStore, sessionId: String? = null, onDismiss: () -> Unit) {
+fun TerminalOpsSheet(store: TerminalOpsStore, sessionId: String, onDismiss: () -> Unit) {
     OpsSheetFrame(title = stringResource(R.string.ops_terminals_2), onClose = onDismiss) {
-        TerminalOpsBody(store = store, fixedSessionId = sessionId)
+        TerminalOpsBody(store, sessionId)
     }
 }
 
 @Composable
-fun TerminalOpsScreen(store: TerminalOpsStore, onBack: (() -> Unit)? = null, fixedSessionId: String? = null) {
+internal fun TerminalOpsScreen(transport: OpsTransport, onBack: () -> Unit) {
+    var selected by remember { mutableStateOf<SessionScopeOption?>(null) }
     OpsPageFrame(title = stringResource(R.string.ops_terminals_2), onBack = onBack) {
-        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
-            TerminalOpsBody(store = store, fixedSessionId = fixedSessionId)
+        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+            val option = selected
+            if (option == null) {
+                WorkspaceScopePicker(transport, { selected = it })
+            } else {
+                // Each terminal store owns its attachments. Leaving a session detaches, never kills its shells.
+                val store = remember(transport, option.id) { TerminalOpsStore(transport) }
+                DisposableEffect(store) { onDispose { store.close() } }
+                BackHandler { selected = null }
+                TerminalOpsBody(store, option.id) { ScopeHeader(option.displayTitle(), option.cwd, { selected = null }) }
+            }
         }
     }
 }
 
 @Composable
-private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
+private fun TerminalOpsBody(store: TerminalOpsStore, chosenSessionId: String, header: (@Composable () -> Unit)? = null) {
     val state by store.state.collectAsState()
     val scope = rememberCoroutineScope()
     val colors = WhaleTheme.colors
-    val transport = rememberBridgeOpsTransport()
     val readOnlyLabel = stringResource(R.string.ops_read_only_view)
     val waitingLabel = stringResource(R.string.ops_waiting_for_snapshot)
     val shellLabel = stringResource(R.string.ops_shell)
-    var chosenSessionId by remember(fixedSessionId) { mutableStateOf(fixedSessionId) }
-    var chosenOption by remember { mutableStateOf<SessionScopeOption?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<String?>(null) }
     var closeTarget by remember { mutableStateOf<String?>(null) }
     var handBackConfirm by remember { mutableStateOf<String?>(null) }
     var showResize by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { store.start() }
-    LaunchedEffect(chosenSessionId) {
-        chosenSessionId?.let {
-            store.list(it)
-            store.loadShells(it)
-        }
+    LaunchedEffect(store) {
+        store.start()
+        store.list(chosenSessionId)
+        store.loadShells(chosenSessionId)
     }
 
     val activeId = state.activeTerminalId
@@ -112,7 +118,7 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
         val vertical = rememberScrollState()
         val horizontal = rememberScrollState()
 
-        LaunchedEffect(activeAtt.screenText) { vertical.scrollTo(vertical.maxValue) }
+        LaunchedEffect(vertical.maxValue) { vertical.scrollTo(vertical.maxValue) }
 
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -125,25 +131,23 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
                     else -> stringResource(R.string.ops_status_detached) to colors.warning
                 }
                 StatusPill(label, hue, live = activeAtt.attached && !activeAtt.ended)
-            }
-            Text(
-                buildString {
-                    append("${activeAtt.cols}×${activeAtt.rows}")
-                    if (!activeAtt.writable) append(" · " + readOnlyLabel)
-                    activeAtt.inputRefusal?.let { append(" · " + stringResource(R.string.ops_input_refused, it)) }
-                    append(" · " + stringResource(R.string.ops_cursor_pos, activeAtt.cursorRow, activeAtt.cursorCol))
-                },
-                style = MaterialTheme.typography.labelSmall, color = colors.textMuted,
-            )
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SecondaryButton(onClick = {
-                    scope.launch { store.attach(activeAtt.sessionId, activeAtt.id, activeAtt.cols, activeAtt.rows) }
-                }, enabled = !activeAtt.attaching, compact = true) {
-                    Text(stringResource(if (activeAtt.attached) R.string.ops_reattach else R.string.ops_reattach_fresh_snapshot))
+                OpsMenu { dismiss ->
+                    MenuCaption("${activeAtt.cols} × ${activeAtt.rows} · " + stringResource(R.string.ops_cursor_pos, activeAtt.cursorRow, activeAtt.cursorCol))
+                    WhaleMenuItem(stringResource(R.string.ops_reattach), {
+                        dismiss(); scope.launch { store.attach(activeAtt.sessionId, activeAtt.id, activeAtt.cols, activeAtt.rows) }
+                    }, icon = WhaleIcons.Refresh, enabled = !activeAtt.attaching)
+                    WhaleMenuItem(stringResource(R.string.ops_resize), { dismiss(); showResize = true }, enabled = activeAtt.attached)
+                    WhaleMenuItem(stringResource(R.string.ops_detach_keep_shell), {
+                        dismiss(); scope.launch { store.detach(activeAtt.id) }
+                    }, enabled = activeAtt.attached || activeAtt.attaching)
+                    MenuDivider()
+                    WhaleMenuItem(stringResource(R.string.ops_close_process), { dismiss(); closeTarget = activeAtt.id },
+                        danger = true, enabled = !activeAtt.ended && activeAtt.id !in state.busyIds)
                 }
-                SecondaryButton(onClick = { showResize = true }, enabled = activeAtt.attached, compact = true) { Text(stringResource(R.string.ops_resize)) }
-                SecondaryButton(onClick = { scope.launch { store.detach(activeAtt.id) } }, enabled = activeAtt.attached || activeAtt.attaching, compact = true) { Text(stringResource(R.string.ops_detach_keep_shell)) }
-                SecondaryButton(onClick = { closeTarget = activeAtt.id }, tone = ButtonTone.Danger, enabled = activeAtt.sessionId.isNotBlank(), compact = true) { Text(stringResource(R.string.ops_close_process)) }
+            }
+            if (!activeAtt.writable || activeAtt.inputRefusal != null) {
+                Text(activeAtt.inputRefusal?.let { stringResource(R.string.ops_input_refused, it) } ?: readOnlyLabel,
+                    style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
             }
             OpsNoticeBanner(activeAtt.notice, onDismiss = { store.clearAttachmentNotice(activeAtt.id) })
             if (activeAtt.ended) {
@@ -177,72 +181,51 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
                     FilterPill(selected = false, enabled = canType, onClick = { scope.launch { store.sendInput(activeAtt.id, seq, typed = typedFlag) } }, label = { Text(label) })
                 }
             }
+            var sending by remember(activeAtt.id) { mutableStateOf(false) }
+            fun send(line: Boolean) {
+                if (!canType || sending || (inputText.isEmpty() && !line)) return
+                val draft = inputText
+                sending = true
+                scope.launch {
+                    try {
+                        if (store.sendInput(activeAtt.id, if (line) draft + "\r" else draft) && inputText == draft) inputText = ""
+                    } finally {
+                        sending = false
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedTextField(
+                WhaleTextField(
                     value = inputText, onValueChange = { inputText = it },
                     enabled = canType, singleLine = true, modifier = Modifier.weight(1f),
-                    placeholder = { Text(stringResource(if (canType) R.string.ops_input_not_replayed else R.string.ops_input_unavailable)) },
+                    placeholder = { Text(stringResource(if (canType) R.string.ops_input_not_replayed else R.string.ops_input_unavailable), maxLines = 1) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { send(false) }),
                 )
-                QuietButton(
-                    onClick = {
-                        val payload = inputText
-                        scope.launch {
-                            if (store.sendInput(activeAtt.id, payload)) inputText = ""
-                        }
-                    },
-                    enabled = canType && inputText.isNotEmpty(),
-                ) { Text(stringResource(R.string.ops_send)) }
-                PrimaryButton(
-                    onClick = {
-                        val payload = inputText + "\r"
-                        scope.launch {
-                            if (store.sendInput(activeAtt.id, payload)) inputText = ""
-                        }
-                    },
-                    enabled = canType, compact = true,
-                ) { Text(stringResource(R.string.ops_line)) }
+                QuietButton(onClick = { send(false) }, enabled = canType && !sending && inputText.isNotEmpty()) {
+                    Text(stringResource(R.string.ops_send))
+                }
+                PrimaryButton(onClick = { send(true) }, enabled = canType && !sending, compact = true) { Text(stringResource(R.string.ops_line)) }
             }
         }
     } else {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (chosenSessionId == null) {
-                // Entry: the workspace list first, the same shape as the session list.
-                if (transport != null) {
-                    WorkspaceScopePicker(
-                        transport = transport,
-                        onSelect = { opt -> chosenOption = opt; chosenSessionId = opt.id },
-                    )
+            header?.invoke()
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.ops_terminals_2), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                OpsRefresh(!state.listLoading && !state.availability.isUnavailable) {
+                    scope.launch { store.list(chosenSessionId); store.loadShells(chosenSessionId) }
                 }
-            } else {
-                ScopeHeader(
-                    title = chosenOption?.title ?: chosenSessionId.orEmpty(),
-                    subtitle = chosenOption?.cwd,
-                    onChange = { chosenOption = null; chosenSessionId = null },
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SecondaryButton(onClick = {
-                        scope.launch { store.list(chosenSessionId!!); store.loadShells(chosenSessionId!!) }
-                    }, enabled = !state.listLoading && !state.availability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_refresh)) }
-                    PrimaryButton(onClick = { showCreate = true }, enabled = !state.creating && !state.availability.isUnavailable, compact = true) { Text(stringResource(R.string.ops_new_terminal)) }
+                PrimaryButton(onClick = { showCreate = true }, enabled = !state.creating && !state.availability.isUnavailable, compact = true) {
+                    Text(stringResource(R.string.ops_new_terminal))
                 }
             }
             OpsErrorBanner(state.listError, onDismiss = { store.clearMessages() })
             OpsNoticeBanner(state.notice, onDismiss = { store.clearMessages() })
 
-            if (state.attachments.isNotEmpty()) {
-                Text(stringResource(R.string.ops_attached_on_this_phone_tap_to_switch), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for ((id, att) in state.attachments) {
-                        FilterPill(selected = id == activeId, onClick = { store.setActiveTerminal(id) }, label = { Text(id) })
-                    }
-                }
-            }
-
             if (state.availability.isUnavailable) {
                 val code = (state.availability as? OpsAvailability.Unavailable)?.code ?: "terminal.v1"
                 OpsUnavailableCard(stringResource(R.string.ops_interactive_terminals), code)
-            } else if (chosenSessionId == null) {
-                // Awaiting session choice; picker above.
             } else if (state.listLoading) {
                 OpsLoadingRow(stringResource(R.string.ops_loading_terminals))
             } else if (state.terminals.isEmpty()) {
@@ -252,7 +235,7 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
                     Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    ListGroup(title = stringResource(R.string.ops_terminals_2)) {
+                    ListGroup {
                         state.terminals.forEachIndexed { index, term ->
                             if (index > 0) RowDivider()
                             val isAttachedHere = state.attachments[term.id]?.attached == true
@@ -263,27 +246,28 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
                                     term.cwd.takeIf { it.isNotBlank() },
                                 ).joinToString(" · "),
                                 icon = WhaleIcons.Command,
-                                chevron = true,
                                 onClick = {
                                     if (isAttachedHere) store.setActiveTerminal(term.id)
-                                    else scope.launch { store.attach(termSessionId(term, chosenSessionId), term.id, term.cols, term.rows) }
+                                    else scope.launch { store.attach(chosenSessionId, term.id, term.cols, term.rows) }
                                 },
-                                trailing = { StatusPill(term.state, if (term.state == "running") colors.success else colors.textMuted) },
-                            )
-                            Row(
-                                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                QuietButton(onClick = { renameTarget = term.id }, enabled = term.id !in state.busyIds) { Text(stringResource(R.string.ops_rename)) }
-                                QuietButton(onClick = {
-                                    val sid = termSessionId(term, chosenSessionId)
-                                    scope.launch {
-                                        val outcome = store.handBack(sid, term.id, confirmed = false)
-                                        if (outcome != null && outcome.contains("needs-confirmation")) handBackConfirm = term.id
+                                trailing = {
+                                    StatusPill(if (isAttachedHere) stringResource(R.string.ops_status_attached) else operationStatus(term.state),
+                                        if (term.state == "running") colors.success else colors.textMuted)
+                                    val enabled = term.id !in state.busyIds
+                                    OpsMenu { dismiss ->
+                                        WhaleMenuItem(stringResource(R.string.ops_rename), { dismiss(); renameTarget = term.id }, enabled = enabled)
+                                        WhaleMenuItem(stringResource(R.string.ops_hand_back), {
+                                            dismiss()
+                                            scope.launch {
+                                                val result = store.handBack(chosenSessionId, term.id, confirmed = false)
+                                                if (result?.contains("needs-confirmation") == true) handBackConfirm = term.id
+                                            }
+                                        }, enabled = enabled)
+                                        MenuDivider()
+                                        WhaleMenuItem(stringResource(R.string.ops_close_process), { dismiss(); closeTarget = term.id }, danger = true, enabled = enabled)
                                     }
-                                }, enabled = term.id !in state.busyIds) { Text(stringResource(R.string.ops_hand_back)) }
-                                QuietButton(onClick = { closeTarget = term.id }, enabled = term.id !in state.busyIds) { Text(stringResource(R.string.ops_close), color = colors.danger) }
-                            }
+                                },
+                            )
                         }
                     }
                 }
@@ -291,7 +275,8 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
         }
     }
 
-    if (showCreate && chosenSessionId != null) {
+    if (showCreate) {
+        var advanced by remember { mutableStateOf(false) }
         var newId by remember { mutableStateOf("m-" + (100000..999999).random()) }
         var colsText by remember { mutableStateOf("100") }
         var rowsText by remember { mutableStateOf("30") }
@@ -304,7 +289,6 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
             title = { Text(stringResource(R.string.ops_new_terminal_2)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = newId, onValueChange = { newId = it }, label = { Text(stringResource(R.string.ops_id_a_za_z0_9)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     if (state.shells.isNotEmpty()) {
                         Text(stringResource(R.string.ops_shell_optional), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -314,16 +298,22 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
                             }
                         }
                     }
-                    OutlinedTextField(value = colsText, onValueChange = { colsText = it }, label = { Text(stringResource(R.string.ops_columns_2)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = rowsText, onValueChange = { rowsText = it }, label = { Text(stringResource(R.string.ops_rows_1)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    ListRow(title = stringResource(R.string.ops_advanced), value = "$colsText × $rowsText",
+                        onClick = { advanced = !advanced }, trailing = { Icon(if (advanced) WhaleIcons.Up else WhaleIcons.Down, null) })
+                    if (advanced) {
+                        WhaleTextField(value = newId, onValueChange = { newId = it }, label = { Text(stringResource(R.string.ops_id_a_za_z0_9)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        WhaleTextField(value = colsText, onValueChange = { colsText = it }, label = { Text(stringResource(R.string.ops_columns_2)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        WhaleTextField(value = rowsText, onValueChange = { rowsText = it }, label = { Text(stringResource(R.string.ops_rows_1)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    if (err == null) state.listError?.let { Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall) }
                     err?.let { Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall) }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = !state.creating, onClick = {
                     val cols = colsText.trim().toIntOrNull()
                     val rows = rowsText.trim().toIntOrNull()
-                    val sid = chosenSessionId ?: return@TextButton
+                    val sid = chosenSessionId
                     when {
                         cols == null || rows == null || cols < 2 || rows < 1 -> err = errColsRows
                         !Regex("^[A-Za-z0-9_-]{1,128}$").matches(newId) -> err = errIdFormat
@@ -349,10 +339,10 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             title = { Text(stringResource(R.string.ops_rename_terminal)) },
-            text = { OutlinedTextField(value = newTitle, onValueChange = { newTitle = it }, label = { Text(stringResource(R.string.ops_title_1_120)) }, singleLine = true) },
+            text = { WhaleTextField(value = newTitle, onValueChange = { newTitle = it }, label = { Text(stringResource(R.string.ops_title_1_120)) }, singleLine = true) },
             confirmButton = {
                 TextButton(onClick = {
-                    val sid = state.attachments[id]?.sessionId ?: chosenSessionId ?: return@TextButton
+                    val sid = state.attachments[id]?.sessionId ?: chosenSessionId
                     scope.launch { if (store.rename(sid, id, newTitle)) renameTarget = null }
                 }) { Text(stringResource(R.string.ops_save)) }
             },
@@ -369,7 +359,7 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
                 TextButton(onClick = {
                     val sid = state.attachments[id]?.sessionId ?: chosenSessionId
                     closeTarget = null
-                    if (sid != null) scope.launch { store.closeTerminal(sid, id) }
+                    scope.launch { store.closeTerminal(sid, id) }
                 }) { Text(stringResource(R.string.ops_kill_process), color = colors.danger) }
             },
             dismissButton = { TextButton(onClick = { closeTarget = null }) { Text(stringResource(R.string.ops_cancel)) } },
@@ -385,7 +375,7 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
                 TextButton(onClick = {
                     val sid = state.attachments[id]?.sessionId ?: chosenSessionId
                     handBackConfirm = null
-                    if (sid != null) scope.launch { store.handBack(sid, id, confirmed = true) }
+                    scope.launch { store.handBack(sid, id, confirmed = true) }
                 }) { Text(stringResource(R.string.ops_confirm)) }
             },
             dismissButton = { TextButton(onClick = { handBackConfirm = null }) { Text(stringResource(R.string.ops_cancel)) } },
@@ -400,8 +390,8 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
             title = { Text(stringResource(R.string.ops_resize_terminal)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = c, onValueChange = { c = it }, label = { Text(stringResource(R.string.ops_columns)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-                    OutlinedTextField(value = r, onValueChange = { r = it }, label = { Text(stringResource(R.string.ops_rows)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                    WhaleTextField(value = c, onValueChange = { c = it }, label = { Text(stringResource(R.string.ops_columns)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                    WhaleTextField(value = r, onValueChange = { r = it }, label = { Text(stringResource(R.string.ops_rows)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
                 }
             },
             confirmButton = {
@@ -415,5 +405,3 @@ private fun TerminalOpsBody(store: TerminalOpsStore, fixedSessionId: String?) {
         )
     }
 }
-
-private fun termSessionId(term: dev.dsh.whale.ops.WebTerminalInfo, chosen: String?): String = chosen ?: ""

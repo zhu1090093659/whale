@@ -1,5 +1,6 @@
 package dev.dsh.whale.session
 
+import dev.dsh.whale.session.model.SessionAdminOutcome
 import dev.dsh.whale.core.BridgeRequestFailure
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.ProtocolV1
@@ -80,6 +81,38 @@ private fun modelBody(effort: String = "low", preferredM1: String? = null, provi
 }
 
 class SessionStoreActionsTest {
+    @Test fun archiveOnlyConfirmedDescendantsAfterParentSucceedsAndDoNotRetry() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.goLive(true, setOf(ProtocolV1.Capability.SESSION_ADMIN))
+            fun row(id: String, parent: String? = null, origin: String? = null) = buildJsonObject {
+                put("id", id); put("title", id); put("updatedAt", 10); put("agentRunning", false)
+                parent?.let { put("parentSessionId", it) }
+                origin?.let { put("origin", it) }
+            }
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_LIST, buildJsonObject {
+                put("mode", "reset"); put("token", "")
+                put("sessions", JsonArray(listOf(row("root"), row("run", "root", "subagent"),
+                    row("nested", "run", "subagent"), row("fork", "root"), row("other", "root", "subagent"))))
+            })
+            h.store.refreshSessions()
+            val method = ProtocolV1.Method.SESSION_ARCHIVE
+            val confirmed = setOf("run", "nested")
+            h.bridge.refuse(method, "workspace/session-active", "active")
+            assertFalse(h.store.archiveSession("root", subagentIds = confirmed).isDone)
+            assertEquals(listOf("root"), h.bridge.callsTo(method).map { it.payload.string("sessionId") })
+            h.bridge.clearCalls()
+            h.bridge.enqueue(method, buildJsonObject { put("ok", true) })
+            h.bridge.enqueue(method, buildJsonObject { put("ok", true) })
+            h.bridge.refuse(method, "workspace/session-active", "active")
+            val result = h.store.archiveSession("root", subagentIds = confirmed)
+            assertEquals(SessionAdminOutcome.PartiallyArchived(1), result)
+            assertEquals(listOf("root", "run", "nested"), h.bridge.callsTo(method).map { it.payload.string("sessionId") })
+            assertTrue(h.bridge.callsTo(method).all { it.payload["stopActivity"] == null })
+        } finally { h.close() }
+    }
+
+
     @Test fun capabilityGatesSendZeroFramesWhenHostDoesNotAnnounce() = runTest {
         val h = StoreHarness(this)
         try {

@@ -1,5 +1,6 @@
 package dev.dsh.whale.ui.settings
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,11 +15,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,24 +72,16 @@ internal fun SettingsHome(
     onSelectHost: (PairedHost) -> Unit,
     onOpenPrivacy: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenOps: (SettingsOpsDestination) -> Unit = {},
+    scrollState: ScrollState = rememberScrollState(),
     onCheckUpdates: () -> Unit = {},
     onToggleAutoUpdate: (Boolean) -> Unit = {},
 ) {
     val colors = WhaleTheme.colors
-    var opsDestination by rememberSaveable { mutableStateOf<SettingsOpsDestination?>(null) }
-    if (opsDestination != null) {
-        BackHandler(enabled = true) { opsDestination = null }
-        SettingsOpsDestinationContent(
-            destination = opsDestination!!,
-            onBack = { opsDestination = null },
-            modifier = modifier,
-        )
-        return
-    }
     Column(modifier.fillMaxSize().background(colors.canvas)) {
         PageHeader(title = stringResource(R.string.settings_title))
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 32.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scrollState).padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 680.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -144,28 +134,22 @@ internal fun SettingsHome(
                     }
                 }
 
-                ListGroup(
-                    title = stringResource(R.string.ops_multi_host_push),
-                    footer = stringResource(R.string.ops_multi_host_footer),
-                ) {
-                    ListRow(stringResource(R.string.ops_multi_host_inbox), subtitle = stringResource(R.string.ops_cross_host_approvals_questions_and_failures_with), icon = WhaleIcons.Tasks, chevron = true, onClick = { opsDestination = SettingsOpsDestination.OVERVIEW })
+                ListGroup(title = stringResource(R.string.ops_multi_host_push)) {
+                    ListRow(stringResource(R.string.ops_multi_host_inbox), icon = WhaleIcons.Tasks, chevron = true, onClick = { onOpenOps(SettingsOpsDestination.OVERVIEW) })
                     RowDivider(49.dp)
-                    ListRow(stringResource(R.string.ops_push_notification_preferences), subtitle = stringResource(R.string.ops_per_host_push_registration_status_tier_quiet_hou), icon = WhaleIcons.Info, chevron = true, onClick = { opsDestination = SettingsOpsDestination.PUSH })
+                    ListRow(stringResource(R.string.ops_push_notification_preferences), icon = WhaleIcons.Notifications, chevron = true, onClick = { onOpenOps(SettingsOpsDestination.PUSH) })
                 }
 
-                ListGroup(
-                    title = stringResource(R.string.ops_agent_operations),
-                    footer = stringResource(R.string.ops_session_ops_footer),
-                ) {
-                    ListRow(stringResource(R.string.ops_scheduled_tasks), subtitle = stringResource(R.string.ops_host_schedule_crud_run_history_and_conflict_chec), icon = WhaleIcons.Schedule, chevron = true, onClick = { opsDestination = SettingsOpsDestination.SCHEDULES })
+                ListGroup(title = stringResource(R.string.ops_agent_operations)) {
+                    ListRow(stringResource(R.string.ops_scheduled_tasks), icon = WhaleIcons.Schedule, chevron = true, onClick = { onOpenOps(SettingsOpsDestination.SCHEDULES) })
                     RowDivider(49.dp)
-                    ListRow(stringResource(R.string.ops_jobs_output), subtitle = stringResource(R.string.ops_cursor_follow_job_output_and_stop_jobs), icon = WhaleIcons.Jobs, chevron = true, onClick = { opsDestination = SettingsOpsDestination.JOBS })
+                    ListRow(stringResource(R.string.ops_jobs_output), icon = WhaleIcons.Jobs, chevron = true, onClick = { onOpenOps(SettingsOpsDestination.JOBS) })
                     RowDivider(49.dp)
-                    ListRow(stringResource(R.string.ops_workspace_files), subtitle = stringResource(R.string.ops_read_only_directory_search_and_preview), icon = WhaleIcons.Folder, chevron = true, onClick = { opsDestination = SettingsOpsDestination.FILES })
+                    ListRow(stringResource(R.string.ops_workspace_files), icon = WhaleIcons.Folder, chevron = true, onClick = { onOpenOps(SettingsOpsDestination.FILES) })
                     RowDivider(49.dp)
-                    ListRow(stringResource(R.string.ops_terminals_2), subtitle = stringResource(R.string.ops_interactive_full_duplex_shell_attachments), icon = WhaleIcons.Command, chevron = true, onClick = { opsDestination = SettingsOpsDestination.TERMINALS })
+                    ListRow(stringResource(R.string.ops_terminals_2), icon = WhaleIcons.Command, chevron = true, onClick = { onOpenOps(SettingsOpsDestination.TERMINALS) })
                     RowDivider(49.dp)
-                    ListRow(stringResource(R.string.ops_diagnostics_devices_plugins), subtitle = stringResource(R.string.ops_link_readiness_revoke_paired_devices_plugin_inve), icon = WhaleIcons.Server, chevron = true, onClick = { opsDestination = SettingsOpsDestination.DIAGNOSTICS })
+                    ListRow(stringResource(R.string.ops_diagnostics_devices_plugins), icon = WhaleIcons.Server, chevron = true, onClick = { onOpenOps(SettingsOpsDestination.DIAGNOSTICS) })
                 }
 
                 ListGroup(title = stringResource(R.string.settings_group_account)) {

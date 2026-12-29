@@ -202,7 +202,7 @@ data class JobOpsState(
 
 /** Store for jobs.list roster, jobs.output cursor reads and single-attempt jobs.kill. */
 class JobOpsStore(
-    private val transport: OpsTransport,
+    internal val transport: OpsTransport,
     private val maxBytes: Int = JobOpsLimits.DEFAULT_MAX_BYTES,
     private val bufferMaxCharacters: Int = JobOpsLimits.DEFAULT_BUFFER_CHARS,
     private val followIntervalMillis: Long = JobOpsLimits.FOLLOW_INTERVAL_MS,
@@ -278,17 +278,24 @@ class JobOpsStore(
         }
         preflight()
         if (_state.value.rosterAvailability.isUnavailable) return
-        _state.update { it.copy(scope = scope, scopeSessionId = targetSession, rosterLoading = true, rosterError = null) }
+        _state.update { s ->
+            val sameScope = s.scope == scope && s.scopeSessionId == targetSession
+            s.copy(scope = scope, scopeSessionId = targetSession, rosterLoading = true, rosterError = null,
+                jobs = if (sameScope) s.jobs else emptyList())
+        }
         try {
             val body = transport.request(OpsMethod.JOBS_LIST, JobsRequest.payload(scope, targetSession))
             val box = JobsBox.parse(body)
-            if (box == null) {
-                _state.update { it.copy(rosterLoading = false, rosterError = "jobs.list: unreadable reply") }
+            if (box == null || box.scope != scope || (targetSession != null && box.sessionID != null && box.sessionID != targetSession)) {
+                _state.update { s ->
+                    if (s.scope != scope || s.scopeSessionId != targetSession) s
+                    else s.copy(rosterLoading = false, rosterError = "jobs.list: unreadable reply")
+                }
                 return
             }
             _state.update { s ->
                 if (s.scope != scope || s.scopeSessionId != targetSession) s
-                else s.copy(rosterLoading = false, rosterAvailability = OpsAvailability.Available, jobs = if (box.scope == scope) box.jobs else s.jobs, rosterError = null)
+                else s.copy(rosterLoading = false, rosterAvailability = OpsAvailability.Available, jobs = box.jobs, rosterError = null)
             }
         } catch (e: CancellationException) {
             throw e

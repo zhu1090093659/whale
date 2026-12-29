@@ -1,5 +1,7 @@
 package dev.dsh.whale.ui.session
 
+import dev.dsh.whale.session.model.SubagentThread
+import dev.dsh.whale.session.model.SubagentThreads
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.session.model.RemoteSession
 import dev.dsh.whale.session.model.Roster
@@ -12,6 +14,48 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RosterGroupingTest {
+    @Test fun homeShowsParentActivityButNeverPromotesOrphanedRunsOrHidesForks() {
+        val root = session("root")
+        val child = session("child", parentId = "root", origin = "subagent")
+        val nested = session("nested", parentId = "child", origin = "subagent", running = true)
+        val fork = session("fork", parentId = "root")
+        val orphan = session("orphan", parentId = "deleted", origin = "subagent", running = true)
+        val state = SessionState(sessions = listOf(root, child, nested, fork, orphan))
+        for (grouping in RosterGrouping.entries) {
+            val filter = SessionRosterFilter(grouping = grouping)
+            val home = buildRosterSnapshot(state, filter)
+            assertEquals(setOf("root", "fork"), home.displayedIds.toSet())
+            assertEquals(1, home.inbox.runningCount)
+            assertEquals(listOf("root"), buildRosterSnapshot(state, filter.copy(runningOnly = true)).displayedIds)
+            assertTrue(buildRosterSnapshot(state, filter.copy(needle = "child")).displayedIds.isEmpty())
+            val removed = state.copy(sessions = listOf(child, nested, orphan))
+            assertTrue(buildRosterSnapshot(removed, filter).displayedIds.isEmpty())
+            assertTrue(buildRosterSnapshot(removed.copy(sessions = removed.sessions + root.copy(archived = true)), filter).displayedIds.isEmpty())
+        }
+        assertEquals(setOf("child", "nested"), Roster.subagentDescendants(state.sessions, "root"))
+        assertEquals(setOf("nested"), Roster.subagentDescendants(listOf(child.copy(parentSessionId = "nested"), nested), "child"))
+    }
+
+    @Test fun runListRecoversMissingCatalogWithoutOverwritingLiveOrSettledRuns() {
+        val state = SessionState(selectedSessionId = "root", sessions = listOf(
+            session("run", title = "Worker", parentId = "root", origin = "subagent", running = true),
+            session("idle", parentId = "root", origin = "subagent"),
+            session("done", parentId = "root", origin = "subagent", running = true),
+            session("live", parentId = "root", origin = "subagent"),
+            session("nested", parentId = "run", origin = "subagent"),
+            session("branch", parentId = "root"),
+        ), threads = SubagentThreads().catalog("done", "call", label = "Original").settle("done", 7, "ok").catalog("live"))
+        val runs = state.subagentRuns("root")
+        assertEquals(4, runs.size)
+        assertEquals(setOf("run", "live"), runs.take(2).map { it.childId }.toSet())
+        assertEquals("Worker", runs.single { it.childId == "run" }.title)
+        assertEquals(SubagentThread.State.RESTORED, runs.single { it.childId == "idle" }.state)
+        assertEquals(state.threads.thread("done"), runs.single { it.childId == "done" })
+        assertEquals(listOf("nested"), state.subagentRuns("run").map { it.childId })
+        assertTrue(state.subagentRuns("other").isEmpty())
+    }
+
+
     private fun session(
         id: String,
         cwd: String = "/work/alpha",
@@ -31,7 +75,7 @@ class RosterGroupingTest {
     )
 
     @Test
-    fun defaultGroupingNestsChildrenWithoutDuplicatingTopLevelOrHeaderCount() {
+    fun explicitTreeIncludesChildrenWithoutDuplicatingTopLevelOrHeaderCount() {
         val root = session("root", title = "Root")
         val child = session("child", title = "Child", parentId = "root", origin = RemoteSession.SUBAGENT_ORIGIN)
         val sibling = session("sibling", title = "Sibling")
@@ -40,7 +84,7 @@ class RosterGroupingTest {
             paired = true,
             sessions = listOf(root, child, sibling),
         )
-        val filter = SessionRosterFilter()
+        val filter = SessionRosterFilter(hideSubagent = false)
         val snapshot = buildRosterSnapshot(state, filter)
         assertEquals(RosterGrouping.WORKSPACE_TREE, filter.grouping)
         val rows = snapshot.groups.single().rows
@@ -78,12 +122,12 @@ class RosterGroupingTest {
             sessions = listOf(root, child, other),
         )
 
-        val searched = buildRosterSnapshot(state, SessionRosterFilter(needle = "needle child"))
+        val searched = buildRosterSnapshot(state, SessionRosterFilter(needle = "needle child", hideSubagent = false))
         assertEquals(listOf("root", "child"), searched.displayedIds)
         assertEquals(listOf(0, 1), searched.groups.single().rows.map { it.depth })
         assertEquals(1, searched.groups.single().totalRows)
 
-        val running = buildRosterSnapshot(state, SessionRosterFilter(runningOnly = true))
+        val running = buildRosterSnapshot(state, SessionRosterFilter(runningOnly = true, hideSubagent = false))
         assertTrue("child" in running.displayedIds)
         val childIndex = running.displayedIds.indexOf("child")
         assertTrue(running.groups.single().rows[childIndex].depth == 1 || "root" !in running.displayedIds)

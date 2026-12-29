@@ -88,6 +88,7 @@ fun SessionsRoute(
     var contextModeLabel by rememberSaveable { mutableStateOf(ContextBlockMode.FOLDED.label) }
     val contextMode = ContextBlockMode.fromLabel(contextModeLabel)
     var narrowDetailId by rememberSaveable { mutableStateOf<String?>(null) }
+    var detailParents by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var showCreate by remember { mutableStateOf(false) }
     var createSeed by remember { mutableStateOf<DeepLink.New?>(null) }
     var runningFocusRowId by remember { mutableStateOf<String?>(null) }
@@ -192,6 +193,7 @@ fun SessionsRoute(
     }
 
     fun handleOpenInboxItem(sessionId: String, questionKey: String?) {
+        detailParents = emptyList()
         if (questionKey != null) {
             scope.launch { sessionStore.handleDeepLink(DeepLink.Answer(sessionId = sessionId, key = questionKey)) }
         } else {
@@ -207,6 +209,7 @@ fun SessionsRoute(
     LaunchedEffect(state.pendingDeepLink) {
         val link = state.pendingDeepLink ?: return@LaunchedEffect
         sessionStore.consumeDeepLink()
+        detailParents = emptyList()
         when (val landing = planDeepLink(link)) {
             DeepLinkLanding.ShowRoster -> {
                 narrowDetailId = null
@@ -259,7 +262,8 @@ fun SessionsRoute(
                 val conversationOpen = layout == SessionAdaptiveLayout.NARROW && narrowDetailId != null
                 LaunchedEffect(conversationOpen) { onConversationOpenChange(conversationOpen) }
 
-                fun openSessionFromUi(id: String) {
+                fun openSessionFromUi(id: String, parents: List<String> = emptyList()) {
+                    detailParents = parents
                     runningFocusRowId = null
                     narrowDetailId = id
                     scope.launch {
@@ -270,14 +274,27 @@ fun SessionsRoute(
                 }
 
                 fun closeDetailToRoster() {
+                    detailParents = emptyList()
                     narrowDetailId = null
                     readySessionId = null
                     sessionStore.closeSelectedSession()
                 }
 
+                fun backFromDetail() {
+                    val parent = detailParents.lastOrNull()
+                    if (parent == null) closeDetailToRoster()
+                    else openSessionFromUi(parent, detailParents.dropLast(1))
+                }
+
+                fun openChild(parent: String, child: String) {
+                    if (parent == child) return
+                    val index = detailParents.indexOf(child)
+                    openSessionFromUi(child, if (index < 0) detailParents + parent else detailParents.take(index))
+                }
+
                 if (layout == SessionAdaptiveLayout.NARROW) {
                     val narrowOpenId = narrowDetailId
-                    BackHandler(enabled = isTabActive && narrowOpenId != null) { closeDetailToRoster() }
+                    BackHandler(enabled = isTabActive && narrowOpenId != null) { backFromDetail() }
                     if (narrowOpenId != null) {
                         key(narrowOpenId) {
                             SessionDetailPane(
@@ -288,8 +305,8 @@ fun SessionsRoute(
                                 onDraftChange = { text -> draftTexts[narrowOpenId] = text },
                                 contextMode = contextMode,
                                 onContextModeChange = { contextModeLabel = it.label },
-                                onBack = { closeDetailToRoster() },
-                                onOpenSession = { childId -> openSessionFromUi(childId) },
+                                onBack = ::backFromDetail,
+                                onOpenSession = { childId -> openChild(narrowOpenId, childId) },
                                 onSessionReady = { readyId -> readySessionId = readyId },
                                 onSendSucceeded = { sentSessionId -> handleSendSucceeded(sentSessionId) },
                                 onOpenPairing = onOpenPairing,
@@ -339,6 +356,7 @@ fun SessionsRoute(
                             modifier = Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
                         )
                         val wideDetailId = state.selectedSessionId
+                        BackHandler(enabled = isTabActive && wideDetailId != null && detailParents.isNotEmpty()) { backFromDetail() }
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                             if (wideDetailId != null) {
                                 key(wideDetailId) {
@@ -350,8 +368,8 @@ fun SessionsRoute(
                                         onDraftChange = { text -> draftTexts[wideDetailId] = text },
                                         contextMode = contextMode,
                                         onContextModeChange = { contextModeLabel = it.label },
-                                        onBack = null,
-                                        onOpenSession = { childId -> openSessionFromUi(childId) },
+                                        onBack = if (detailParents.isEmpty()) null else ::backFromDetail,
+                                        onOpenSession = { childId -> openChild(wideDetailId, childId) },
                                         onSessionReady = { readyId -> readySessionId = readyId },
                                         onSendSucceeded = { sentSessionId -> handleSendSucceeded(sentSessionId) },
                                         onOpenPairing = onOpenPairing,
@@ -391,6 +409,7 @@ fun SessionsRoute(
             onOpenSession = { newId ->
                 showCreate = false
                 createSeed = null
+                detailParents = emptyList()
                 narrowDetailId = newId
                 scope.launch { sessionStore.openSession(newId) }
             },

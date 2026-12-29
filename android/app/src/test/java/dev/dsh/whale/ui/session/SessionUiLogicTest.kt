@@ -46,6 +46,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionUiLogicTest {
+    @Test fun waitingOnSubagentHighlightsParentAndKeepsInboxTarget() {
+        val request = question(sessionId = "run", items = listOf(RemoteQuestion("1", "Proceed?")))
+        val state = SessionState(sessions = listOf(session("p"), session("run", parentId = "p", origin = "subagent")),
+            questions = listOf(request))
+        val snapshot = buildRosterSnapshot(state, SessionRosterFilter(waitingOnly = true))
+        assertEquals(listOf("p"), snapshot.displayedIds)
+        assertEquals("run", snapshot.inbox.questions.single().sessionID)
+    }
+
+
 
     private fun session(
         id: String,
@@ -117,7 +127,7 @@ class SessionUiLogicTest {
             questions = listOf(q),
         )
 
-        val runningSnap = buildRosterSnapshot(state, SessionRosterFilter(runningOnly = true))
+        val runningSnap = buildRosterSnapshot(state, SessionRosterFilter(runningOnly = true, hideSubagent = false))
         assertTrue("p" in runningSnap.displayedIds)
         assertTrue("child" in runningSnap.displayedIds)
         assertFalse("w" in runningSnap.displayedIds)
@@ -150,7 +160,7 @@ class SessionUiLogicTest {
         )
         val foldedParents = buildRosterSnapshot(
             state,
-            SessionRosterFilter(grouping = RosterGrouping.WORKSPACE_TREE, collapsedParents = setOf("root")),
+            SessionRosterFilter(grouping = RosterGrouping.WORKSPACE_TREE, hideSubagent = false, collapsedParents = setOf("root")),
         )
         assertTrue("root" in foldedParents.displayedIds)
         assertFalse("kid" in foldedParents.displayedIds)
@@ -160,6 +170,7 @@ class SessionUiLogicTest {
             state,
             SessionRosterFilter(
                 grouping = RosterGrouping.WORKSPACE,
+                hideSubagent = false,
                 collapsedSections = setOf("cwd:/work/alpha"),
             ),
         )
