@@ -22,6 +22,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,6 +53,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.serialization.json.buildJsonObject
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -58,6 +61,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
@@ -201,17 +205,13 @@ internal fun WorkspaceScopePicker(
                 loading -> OpsLoadingRow(stringResource(R.string.ops_loading_sessions))
                 failed -> Text(stringResource(R.string.ops_could_not_load_session_list), style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.danger)
                 groups.isEmpty() -> Text(stringResource(R.string.ops_no_sessions_listed_on_this_host), style = MaterialTheme.typography.labelSmall, color = WhaleTheme.colors.textFaint)
-                else -> SectionCard {
-                    groups.entries.forEachIndexed { index, entry ->
-                        if (index > 0) RowDivider()
-                        ListRow(
-                            title = workspaceDisplayName(entry.key),
-                            subtitle = listOfNotNull(
-                                entry.key.takeIf { it.isNotEmpty() },
-                                stringResource(R.string.ops_workspace_sessions_count, entry.value.size),
-                            ).joinToString(" · "),
-                            icon = WhaleIcons.Folder,
-                            chevron = true,
+                else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    // Same shape as the session list's workspace headers: folder, name, count, chevron.
+                    groups.entries.forEach { entry ->
+                        WorkspaceRow(
+                            name = workspaceDisplayName(entry.key),
+                            path = entry.key,
+                            count = entry.value.size,
                             onClick = { if (entry.value.size == 1) onSelect(entry.value.first()) else openWorkspace = entry.key },
                         )
                     }
@@ -253,6 +253,34 @@ private fun workspaceDisplayName(cwd: String): String =
     else cwd.trimEnd('/').substringAfterLast('/').ifBlank { cwd }
 
 /** What a scoped page is looking at, and the way back to the workspace list. */
+@Composable
+private fun WorkspaceRow(
+    name: String,
+    path: String,
+    count: Int,
+    onClick: () -> Unit,
+) {
+    val colors = WhaleTheme.colors
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 44.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(WhaleIcons.Folder, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(15.dp))
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(name, style = MaterialTheme.typography.labelLarge, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (path.isNotBlank() && path != name) {
+                    Text(path, style = MaterialTheme.typography.labelSmall, color = colors.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Text(count.toString(), style = MaterialTheme.typography.labelMedium, color = colors.textFaint)
+        }
+        Icon(WhaleIcons.Forward, contentDescription = null, tint = colors.textFaint, modifier = Modifier.size(15.dp))
+    }
+}
+
 @Composable
 internal fun ScopeHeader(
     title: String,
