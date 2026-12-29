@@ -18,6 +18,7 @@ import dev.dsh.whale.ui.ops.FileOpsSheet
 import dev.dsh.whale.ui.ops.TerminalOpsScreen
 import dev.dsh.whale.ui.ops.DiagnosticsOpsScreen
 import dev.dsh.whale.ui.ops.OpsPageFrame
+import dev.dsh.whale.ui.ops.ScopeHeader
 import dev.dsh.whale.ui.settings.NotificationOptions
 import dev.dsh.whale.ui.session.ThreadsSheet
 import android.app.Application
@@ -34,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -42,6 +44,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -110,6 +113,7 @@ import dev.dsh.whale.session.model.ToolPresenters
 import dev.dsh.whale.session.model.TranscriptItem
 import dev.dsh.whale.session.model.UsageTotals
 import dev.dsh.whale.session.store.SessionState
+import dev.dsh.whale.ui.components.EmptyState
 import dev.dsh.whale.ui.components.NavEntry
 import dev.dsh.whale.ui.components.WhaleBottomBar
 import dev.dsh.whale.ui.components.WhaleIcons
@@ -615,9 +619,12 @@ class ScreenRenderTest(private val dark: Boolean) {
         ).joinToString("\n")
         transport.handler = { method, _ -> when (method) {
             OpsMethod.FILES_LIST -> json("""{"path":".","entries":[{"name":"docs","type":"directory"},{"name":"README.MD","type":"file","size":1680}]}""")
-            OpsMethod.FILES_READ -> buildJsonObject {
-                put("absolutePath", "/project/README.MD"); put("version", "v1"); put("offset", 1)
-                put("text", markdown); put("lines", markdown.lines().size); put("eof", true)
+            OpsMethod.FILES_READ -> {
+                kotlinx.coroutines.delay(50)
+                buildJsonObject {
+                    put("absolutePath", "/project/README.MD"); put("version", "v1"); put("offset", 1)
+                    put("text", markdown); put("lines", markdown.lines().size); put("eof", true)
+                }
             }
             else -> json("{}")
         } }
@@ -631,6 +638,24 @@ class ScreenRenderTest(private val dark: Boolean) {
         tapText("预览"); awaitText("Whale 仓库指南")
         tap("返回"); awaitText("docs")
         assertEquals(1, transport.callCount(OpsMethod.FILES_READ))
+    }
+
+    @Test fun workspaceScopePathUsesOneEllipsizedLine() {
+        val path = "C:\\Users\\A\\Documents\\ChatGPT\\dsh-claude-style\\packages\\remote-bridge\\src"
+        page(0, bar = false) { ScopeHeader("dsh-claude-style", path, {}) }
+        val layouts = mutableListOf<TextLayoutResult>()
+        rule.runOnIdle {
+            rule.onAllNodes(hasText(path), useUnmergedTree = true).onFirst().fetchSemanticsNode()
+                .config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        }
+        assertEquals(1, layouts.single().lineCount)
+        assertTrue(layouts.single().isLineEllipsized(0))
+    }
+
+    @Test fun emptyStateCentersContentAcrossAvailableWidth() {
+        page(0, bar = false) { Column { EmptyState("暂无任务", "说明") } }
+        val bounds = rule.onAllNodes(hasText("暂无任务")).onFirst().fetchSemanticsNode().boundsInRoot
+        assertEquals(rule.activity.window.decorView.width / 2f, bounds.center.x, 1f)
     }
 
     @Test fun opsChooseWorkspaceAndSession() {

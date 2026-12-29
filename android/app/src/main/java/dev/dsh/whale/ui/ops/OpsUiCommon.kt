@@ -274,7 +274,7 @@ internal fun SessionScopeOption.displayTitle(): String =
 @Composable
 internal fun ScopeHeader(title: String, subtitle: String?, onChange: () -> Unit, modifier: Modifier = Modifier) {
     SectionCard(modifier = modifier, onClick = onChange) {
-        ListRow(title = title, subtitle = subtitle, icon = WhaleIcons.Folder, iconHue = WhaleTheme.colors.accent,
+        ListRow(title = title, subtitle = subtitle, subtitleMaxLines = 1, icon = WhaleIcons.Folder, iconHue = WhaleTheme.colors.accent,
             trailing = { Icon(WhaleIcons.Switch, stringResource(R.string.ops_change_workspace), tint = WhaleTheme.colors.textMuted) })
     }
 }

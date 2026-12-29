@@ -69,6 +69,7 @@ import dev.dsh.whale.ui.components.WhaleTextField
 import dev.dsh.whale.ui.components.groupedShape
 import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
@@ -220,7 +221,7 @@ private fun FileBrowser(store: FileOpsStore, fixedSessionId: String?, initialPat
                         }
                     }
                 }
-                DirectoryResults(store, state, folderList)
+                DirectoryResults(store, state, folderList, scope)
             }
         }
     }
@@ -251,8 +252,9 @@ private fun DirectoryInput(path: String, onChange: (String) -> Unit, onDismiss: 
 }
 
 @Composable
-private fun ColumnScope.DirectoryResults(store: FileOpsStore, state: FileOpsState, list: LazyListState) {
-    val scope = rememberCoroutineScope()
+private fun ColumnScope.DirectoryResults(
+    store: FileOpsStore, state: FileOpsState, list: LazyListState, pageScope: CoroutineScope,
+) {
     OpsErrorBanner(state.errorMessage, onDismiss = store::clearError)
     val warning = when {
         !state.searchActive && state.directoryTruncated -> R.string.ops_directory_listing_was_capped_by_host_limits_use_
@@ -280,7 +282,7 @@ private fun ColumnScope.DirectoryResults(store: FileOpsStore, state: FileOpsStat
                         value = if (directory) null else formatOpsBytes(entry?.size),
                         icon = if (directory) WhaleIcons.Folder else WhaleIcons.ReadFile,
                         iconHue = if (directory) WhaleTheme.colors.accent else null, chevron = directory,
-                        onClick = { scope.launch {
+                        onClick = { pageScope.launch {
                             if (match != null) store.openSearchMatch(match) else if (entry != null) store.openEntry(entry)
                         } },
                     )
