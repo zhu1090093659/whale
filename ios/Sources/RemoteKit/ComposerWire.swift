@@ -417,7 +417,7 @@ public struct SessionAttachment: Sendable, Equatable {
     return SessionAttachment(
       attachmentID: id, mediaType: b.string("mediaType") ?? "",
       data: payload.string("data").flatMap { Data(base64Encoded: $0) },
-      byteSize: b.int("byteSize"), width: b.int("width"), height: b.int("height"), name: b.string("name"))
+      byteSize: b.int("bytes") ?? b.int("byteSize"), width: b.int("width"), height: b.int("height"), name: b.string("name"))
   }
 }
 

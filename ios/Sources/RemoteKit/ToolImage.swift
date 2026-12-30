@@ -175,6 +175,11 @@ public struct ToolImageBook: Equatable, Sendable {
     }
     return started
   }
+  mutating func onLinkDown() {
+    pending = pending.filter { $0.value == .tooLarge }
+    queue = []; active = 0; hostRefusedMethod = false
+    generation += 1
+  }
   public mutating func reset() {
     pending = [:]
     cache.removeAll()

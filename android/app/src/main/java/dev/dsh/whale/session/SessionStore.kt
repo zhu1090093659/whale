@@ -156,7 +156,8 @@ class SessionStore(
     streamBatching: Boolean = true,
     private val outboxTransientBackoffMillis: Long = 2_000L,
     private val ownsBridgeLifecycle: Boolean = false,
-    private val openSnapshotTimeoutMillis: Long = 12_000L,
+    // Outer safety net: allow both bridge read budgets when an active socket is making progress.
+    private val openSnapshotTimeoutMillis: Long = 32_000L,
 ) {
     constructor(
         client: BridgeClient,
@@ -243,7 +244,7 @@ class SessionStore(
     private var rosterToken: String? = null
     private var rosterBody: WireRows? = null
     private val titlesAsked = HashSet<String>()
-    private val inFlightAttachmentIds = HashSet<String>()
+    private val inFlightAttachments = HashSet<Pair<Long, String>>()
     @Volatile private var pendingBalanceSession: String? = null
     @Volatile private var usageDetailSession: String? = null
     private val outboxMutex = Mutex()
@@ -412,6 +413,7 @@ class SessionStore(
             s.copy(
                 link = linkState,
                 liveEpoch = s.liveEpoch + 1,
+                attachmentFailures = emptySet(),
                 paired = isPaired,
                 authBroken = !isPaired,
                 credentialState = if (isPaired) CredentialState.PRESENT else CredentialState.ABSENT,
@@ -727,6 +729,8 @@ class SessionStore(
                 usageContext = null,
                 usageBalance = null,
                 usageStats = null,
+                remoteAttachments = emptyMap(),
+                attachmentFailures = emptySet(),
                 toolImages = ToolImageBook.reset(s.toolImages),
             )
         }
@@ -1537,47 +1541,45 @@ class SessionStore(
 
     private suspend fun loadAttachmentById(attachmentId: String, retryFailed: Boolean): ByteArray? {
         if (attachmentId.isEmpty()) return null
-        val sessionId = _state.value.selectedSessionId ?: return null
-        _state.value.attachmentBytes(attachmentId)?.let { return it }
-        val startFetch: Boolean = synchronized(attachmentLock) {
-            when {
-                inFlightAttachmentIds.contains(attachmentId) -> false
-                !retryFailed && attachmentId in _state.value.attachmentFailures -> false
-                else -> { inFlightAttachmentIds.add(attachmentId); true }
-            }
-        }
-        if (!startFetch) return null
-        if (retryFailed) _state.update { s -> s.copy(attachmentFailures = s.attachmentFailures - attachmentId) }
+        val initial = _state.value
+        val sessionId = initial.selectedSessionId ?: return null
+        initial.attachmentBytes(attachmentId)?.let { return it }
+        if (!initial.isLive || (!retryFailed && attachmentId in initial.attachmentFailures)) return null
+        val host = currentHostKey()
+        val epoch = initial.liveEpoch
+        val generation = initial.toolImages.generation
+        val key = generation to attachmentId
+        fun current(s: SessionState) = s.isLive && s.liveEpoch == epoch && s.selectedSessionId == sessionId &&
+            s.toolImages.generation == generation && currentHostKey() == host
+        if (!synchronized(attachmentLock) { inFlightAttachments.add(key) }) return null
         try {
-            if (!_state.value.isLive) {
-                _state.update { s -> s.copy(attachmentFailures = s.attachmentFailures + attachmentId) }
-                return null
+            if (retryFailed) _state.update { s ->
+                if (current(s)) s.copy(attachmentFailures = s.attachmentFailures - attachmentId) else s
             }
-            return try {
-                val payload = wire.attachment(sessionId, attachmentId)
-                val parsed = SessionAttachment.parse(payload)
-                val bytes = parsed?.data
-                if (bytes != null) {
-                    _state.update { s ->
-                        s.copy(
-                            remoteAttachments = s.remoteAttachments + (attachmentId to BinaryData(bytes)),
-                            attachmentFailures = s.attachmentFailures - attachmentId,
-                        )
-                    }
-                    bytes
-                } else {
-                    _state.update { s -> s.copy(attachmentFailures = s.attachmentFailures + attachmentId) }
-                    null
-                }
+            if (!current(_state.value)) return null
+            val bytes = try {
+                val reply = SessionAttachment.parse(wire.attachment(sessionId, attachmentId))
+                reply?.takeIf { it.attachmentId == attachmentId }?.data?.takeIf { it.isNotEmpty() }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (e: Throwable) {
-                _state.update { s -> s.copy(attachmentFailures = s.attachmentFailures + attachmentId) }
-                log.write("WARN", "session.attachment " + attachmentId + " failed: " + failureDetail(e))
+            } catch (e: Exception) {
+                log.write("WARN", "session.attachment failed: ${e.javaClass.simpleName}")
                 null
             }
+            currentCoroutineContext().ensureActive()
+            _state.update { s ->
+                when {
+                    !current(s) -> s
+                    bytes == null -> s.copy(attachmentFailures = s.attachmentFailures + attachmentId)
+                    else -> s.copy(
+                        remoteAttachments = s.remoteAttachments + (attachmentId to BinaryData(bytes)),
+                        attachmentFailures = s.attachmentFailures - attachmentId,
+                    )
+                }
+            }
+            return bytes?.takeIf { current(_state.value) }
         } finally {
-            synchronized(attachmentLock) { inFlightAttachmentIds.remove(attachmentId) }
+            synchronized(attachmentLock) { inFlightAttachments.remove(key) }
         }
     }
 
@@ -1607,7 +1609,9 @@ class SessionStore(
                 toStart.addAll(move.toStart)
             }
             gen = state.generation
-            if (state !== s.toolImages) _state.update { it.copy(toolImages = state) }
+            if (state !== s.toolImages) _state.update { current ->
+                if (current.toolImages.generation == gen && current.isLive) current.copy(toolImages = state) else current
+            }
             startedPaths = toStart
         }
         launchToolImageFetches(sessionId, startedPaths, gen)
@@ -1616,13 +1620,14 @@ class SessionStore(
     private fun launchToolImageFetches(sessionId: String, paths: List<String>, generation: Long) {
         for (path in paths) {
             scope.launch {
+                if (_state.value.toolImages.generation != generation || !_state.value.isLive) return@launch
                 val outcome = fetchToolImageOutcome(sessionId, path)
                 val nextPaths = synchronized(toolImageLock) {
                     val current = _state.value.toolImages
                     if (current.generation != generation) emptyList()
                     else {
                         val move = ToolImageBook.finish(current, path, outcome)
-                        _state.update { it.copy(toolImages = move.state) }
+                        _state.update { if (it.toolImages.generation == generation) it.copy(toolImages = move.state) else it }
                         move.toStart
                     }
                 }
@@ -1636,13 +1641,13 @@ class SessionStore(
             val payload = wire.attachmentPath(sessionId, path)
             val reply = ToolImageReply.parse(payload)
             val bytes = reply?.data
-            if (bytes != null && bytes.isNotEmpty()) ToolImageOutcome.Image(BinaryData(bytes))
+            if (reply?.path == path && bytes != null && bytes.isNotEmpty()) ToolImageOutcome.Image(BinaryData(bytes))
             else ToolImageOutcome.Failed(ToolImageFailureCode.EMPTY_ANSWER)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Throwable) {
             val outcome = ToolImageOutcome.classify(e)
-            log.write("WARN", "session.attachment.path failed: " + (outcome.message ?: outcome.toString()))
+            log.write("WARN", "session.attachment.path failed: ${e.javaClass.simpleName}")
             outcome
         }
     }

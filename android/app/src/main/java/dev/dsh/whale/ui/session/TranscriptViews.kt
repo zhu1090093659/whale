@@ -45,7 +45,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -160,29 +159,36 @@ fun TranscriptTimeline(
     }
 
     val timelineItems = buildTimelineItems(state, sessionId, rememberedSurfaces.values)
-    // Hidden context rows keep their slot, so jump and history anchors stay valid, but take no space or run edge.
+    // Keep hidden context anchors, but never include their content in an activity sheet.
     val hiddenKeys = remember(timelineItems, contextMode) {
         if (contextMode != ContextBlockMode.HIDDEN) emptySet() else timelineItems.filter(::isHiddenContext).mapTo(HashSet()) { it.key }
     }
     val shownItems = remember(timelineItems, hiddenKeys) { if (hiddenKeys.isEmpty()) timelineItems else timelineItems.filter { it.key !in hiddenKeys } }
-    val edges = remember(shownItems) {
-        shownItems.zip(runEdges(shownItems)).mapNotNull { (entry, edge) -> edge?.let { entry.key to it } }.toMap()
-    }
     val footed = remember(timelineItems) { replyEnds(timelineItems) }
     // Built from the shown rows: a hidden first member would take the group's header down with it.
     val toolGroups = remember(shownItems) { toolRunGroups(shownItems) }
     val toolGroupByMember = remember(toolGroups) { toolGroups.flatMap { group -> group.members.map { it.key to group } }.toMap() }
     val phase = remember(shownItems) { currentToolPhase(shownItems, toolGroupByMember) }
-    val phaseKeys = remember(phase) { phase.mapTo(mutableSetOf()) { it.expansionKey } }
     val turnActive = state.turnRunning || state.sessions.any { it.id == sessionId && it.agentRunning }
-    val autoOpen = if (turnActive) phaseKeys else phase.filter { it.running }.mapTo(mutableSetOf()) { it.expansionKey }
-    val expandedGroups = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
-    var previousPhase by remember(sessionId) { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(sessionId, phaseKeys, autoOpen) {
-        // Latch the first automatic opening, but never override a tap between two calls.
-        for (key in previousPhase - phaseKeys) expandedGroups.remove(key)
-        for (key in autoOpen) if (key !in expandedGroups) expandedGroups[key] = true
-        previousPhase = phaseKeys
+    val displayItems = remember(timelineItems, toolGroupByMember) {
+        timelineItems.filter { entry -> toolGroupByMember[entry.key]?.let { it.key == entry.key } != false }
+    }
+    fun displayIndex(id: String): Int {
+        val rowKey = "row/$id"
+        val key = toolGroupByMember[rowKey]?.key ?: rowKey
+        return displayItems.indexOfFirst { it.key == key }
+    }
+    var activityKey by remember(sessionId) { mutableStateOf<String?>(null) }
+    val activity = toolGroups.firstOrNull { it.expansionKey == activityKey }
+    LaunchedEffect(activityKey, activity == null) { if (activity == null) activityKey = null }
+    if (activity != null) {
+        TurnActivitySheet(activity, onDismiss = { activityKey = null }) { row, edge ->
+            TranscriptItemCard(
+                item = row.item, sessionStore = sessionStore, state = state, sessionId = sessionId,
+                contextMode = contextMode, onOpenSession = onOpenSession, onOpenQuestions = onOpenQuestions,
+                onForkFromRow = onForkFromRow, edge = edge,
+            )
+        }
     }
     // A tap on the text is invisible to a screen reader, so every message keeps its actions while one is exploring.
     val context = LocalContext.current
@@ -191,13 +197,14 @@ fun TranscriptTimeline(
     val transcriptBody = TranscriptRender.body(
         state.transcript.size, state.historyStatus, state.historyExplanation, state.emptyByDesign,
     )
-    val headerItemCount = 1 + (if (provenanceText != null) 1 else 0)
-    val contentItemCount = if (transcriptBody is TranscriptRender.Body.EmptyBody) 1 else timelineItems.size
+    val showHistory = state.canLoadOlderHistory || (state.historyStatus == HistoryStatus.LOADING && state.transcript.isNotEmpty())
+    val headerItemCount = (if (showHistory) 1 else 0) + (if (provenanceText != null) 1 else 0)
+    val contentItemCount = if (transcriptBody is TranscriptRender.Body.EmptyBody) 1 else displayItems.size
     val lazyItemCount = headerItemCount + contentItemCount
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // layoutInfo changes on every measure pass; reading it in composition would remeasure, and so loop forever.
-    val hasRows by remember(listState) { derivedStateOf { listState.layoutInfo.totalItemsCount > 2 } }
+    val hasRows = state.transcript.isNotEmpty()
     val viewportCount by remember(listState) { derivedStateOf { listState.layoutInfo.visibleItemsInfo.size } }
     var atTail by remember(sessionId) { mutableStateOf(true) }
     val dragged by listState.interactionSource.collectIsDraggedAsState()
@@ -221,7 +228,7 @@ fun TranscriptTimeline(
             seenPrepend = state.historyPrepend
             val anchor = state.historyAnchorId
             if (anchor != null) {
-                val idx = timelineItems.indexOfFirst { (it as? TimelineItem.Row)?.item?.id == anchor }
+                val idx = displayIndex(anchor)
                 if (idx >= 0) {
                     atTail = false
                     listState.scrollToItem(idx + headerItemCount)
@@ -234,7 +241,7 @@ fun TranscriptTimeline(
 
     LaunchedEffect(jumpNonce, jumpRowId, headerItemCount) {
         if (jumpRowId != null && jumpNonce > 0) {
-            val idx = timelineItems.indexOfFirst { (it as? TimelineItem.Row)?.item?.id == jumpRowId }
+            val idx = displayIndex(jumpRowId)
             if (idx >= 0) {
                 atTail = false
                 listState.animateScrollToItem(idx + headerItemCount)
@@ -292,7 +299,7 @@ fun TranscriptTimeline(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
             ) {
-                item(key = "earlier-history", contentType = "earlier") {
+                if (showHistory) item(key = "earlier-history", contentType = "earlier") {
                     EarlierHistoryHeader(
                         state = state,
                         onLoadOlder = { scope.launch { sessionStore.loadOlderHistory() } },
@@ -314,19 +321,15 @@ fun TranscriptTimeline(
                         )
                     }
                 } else {
-                    items(items = timelineItems, key = { it.key }, contentType = { it::class }) { entry ->
+                    items(items = displayItems, key = { it.key }, contentType = { it::class }) { entry ->
                         if (entry.key in hiddenKeys) return@items
                         val group = toolGroupByMember[entry.key]
-                        val groupExpanded = group?.let { expandedGroups[it.expansionKey] ?: (it.expansionKey in autoOpen) } ?: true
-                        if (group != null && entry.key != group.key && !groupExpanded) return@items
-                        // An open group is one card: its header is the top edge, so no member opens a card of its own.
-                        val edge = edges[entry.key]?.let { if (group == null || !it.opens) it else if (it.closes) RunEdge.LAST else RunEdge.MIDDLE }
-                        Column {
-                        if (group != null && entry.key == group.key) {
-                            Spacer(Modifier.height(14.dp))
-                            ToolGroupHeader(group = group, expanded = groupExpanded, onToggle = { expandedGroups[group.expansionKey] = !groupExpanded })
+                        if (group != null) {
+                            val busy = group.running || (turnActive && group in phase)
+                            ActivitySummary(group, busy) { activityKey = group.expansionKey }
+                            return@items
                         }
-                        if (group == null || groupExpanded) Box(modifier = Modifier.padding(top = if (edge != null && !edge.opens) 0.dp else 14.dp)) { when (entry) {
+                        Box(modifier = Modifier.padding(top = 14.dp)) { when (entry) {
                             is TimelineItem.Row -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val inlineSurfaceKey = "$sessionId/${entry.item.callId}"
                                 TranscriptItemCard(
@@ -340,9 +343,9 @@ fun TranscriptTimeline(
                                     onOpenSession = onOpenSession,
                                     onOpenQuestions = onOpenQuestions,
                                     onForkFromRow = onForkFromRow,
-                                    edge = edge ?: RunEdge.SINGLE,
                                     keepsFooter = spoken || entry.key in footed,
                                 )
+                                FileAttachmentEchoRow(entry.item.fileAttachments)
                                 entry.thread?.let { thread ->
                                     SubagentThreadCard(
                                         thread = thread,
@@ -381,7 +384,6 @@ fun TranscriptTimeline(
                                 onRetry = { scope.launch { sessionStore.refreshTranscript() } },
                             )
                         } }
-                        }
                     }
                 }
             }
@@ -521,6 +523,7 @@ fun TranscriptItemCard(
     val jobNotice = item.jobNotice
     val toolCardOrNull = item.card
     when {
+        task?.kind == TaskMessage.Kind.NOTICE -> SubagentStoppedCard(item.text, item.time, task.peerSessionId, onOpenSession)
         task != null -> TaskMessageCard(task = task, text = item.text, time = item.time, onOpenSession = onOpenSession)
         jobNotice != null -> JobNoticeCard(notice = jobNotice, time = item.time)
         toolCardOrNull != null -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -761,23 +764,6 @@ private fun OffloadedImageCard(image: OffloadedImage, sessionStore: SessionStore
     }
 }
 
-/** Names a run of tool calls. Open, it becomes the head of the card its members continue. */
-@Composable
-private fun ToolGroupHeader(group: ToolRunGroup, expanded: Boolean, onToggle: () -> Unit) {
-    ProcessRow(
-        edge = if (expanded) RunEdge.FIRST else RunEdge.SINGLE,
-        icon = WhaleIcons.Tool,
-        title = stringResource(R.string.session_tool_group_count, group.toolCount),
-        expanded = expanded,
-        onToggle = onToggle,
-        toggleDescription = if (expanded) stringResource(R.string.session_collapse_tool_call) else stringResource(R.string.session_expand_tool_call),
-        status = stringResource(if (group.running) R.string.session_status_running_state else R.string.session_status_finished_state),
-        trailing = {
-            if (group.running) RowSpinner()
-        },
-    )
-    if (expanded) Box(Modifier.background(WhaleTheme.colors.card).padding(horizontal = 14.dp)) { HorizontalDivider(thickness = 0.75.dp) }
-}
 
 @Composable
 private fun RowSpinner() = CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp, color = WhaleTheme.colors.running)
@@ -797,6 +783,11 @@ private fun ProcessRow(
     trailing: @Composable () -> Unit = {},
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
+    val activityItem = LocalActivityItem.current
+    if (activityItem != null) {
+        ActivityStep(activityItem, edge, icon, title, detail, titleColor, expanded, onToggle, toggleDescription, status, trailing, content)
+        return
+    }
     val colors = WhaleTheme.colors
     val top = if (edge.opens) 14.dp else 0.dp
     val bottom = if (edge.closes) 14.dp else 0.dp
@@ -980,7 +971,7 @@ fun ToolCardView(
         onToggle = { expanded = !expanded },
         toggleDescription = if (expanded) stringResource(R.string.session_collapse_tool_call) else stringResource(R.string.session_expand_tool_call),
         trailing = {
-            card.notes.take(if (expanded) 2 else 1).forEach { note ->
+            card.notes.take(if (LocalActivityItem.current != null && !expanded) 0 else if (expanded) 2 else 1).forEach { note ->
                 RowMetaText(note, modifier = Modifier.padding(start = 6.dp).widthIn(max = 88.dp))
             }
             Spacer(Modifier.width(6.dp))
@@ -1082,7 +1073,7 @@ private fun MessageAttachmentsRow(attachments: List<MessageAttachment>, sessionS
 }
 
 @Composable
-private fun MessageAttachmentTile(attachment: MessageAttachment, sessionStore: SessionStore, state: SessionState) {
+internal fun MessageAttachmentTile(attachment: MessageAttachment, sessionStore: SessionStore, state: SessionState) {
     val cached = state.remoteAttachments[attachment.attachmentId]?.bytes
     var bytes by remember(attachment.attachmentId, cached) { mutableStateOf(cached) }
     var failed by remember(attachment.attachmentId) { mutableStateOf(false) }
@@ -1090,14 +1081,15 @@ private fun MessageAttachmentTile(attachment: MessageAttachment, sessionStore: S
     var loading by remember(attachment.attachmentId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(attachment.attachmentId) {
-        if (cached == null && attachment.isFetchable) {
+    LaunchedEffect(attachment.attachmentId, state.selectedSessionId, state.liveEpoch, state.isLive) {
+        if (state.isLive && cached == null && attachment.isFetchable) {
+            failed = false
             val loaded = sessionStore.loadAttachment(attachment)
             if (loaded != null) {
                 bytes = loaded
                 failed = false
             } else {
-                failed = true
+                failed = attachment.attachmentId in sessionStore.state.value.attachmentFailures
             }
         }
     }

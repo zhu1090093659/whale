@@ -63,12 +63,20 @@ public enum ToolPresenters {
   public static func card(for input: ToolCallInput) -> ToolCard {
     let presenter = registry[input.name] ?? generic
     var card = presenter(input)
+    if card.kind == .read || card.kind == .edit || card.kind == .write {
+      if !card.blocks.contains(where: { if case .diff = $0 { return true }; return false }) {
+        let args = input.args
+        card.filePath = input.meta?.string("path") ?? args?.string("file_path") ?? args?.string("path")
+        if card.filePath == nil, card.kind == .read { card.filePath = envelope(input.result)?.path }
+      }
+    }
     card.status = input.isError ? .failed : (input.hasResult ? .ok : .running)
     return card
   }
   public static var covered: [String] { registry.keys.sorted() }
   private static let registry: [String: ToolPresenter.Body] = [
     "bash": shell,
+    "win_bash": shell,
     "bash_persistent": shell,
     "pwsh": shell,
     "pwsh_persistent": shell,
@@ -77,6 +85,7 @@ public enum ToolPresenters {
     "read": read,
     "read_image": readImage,
     "edit": edit,
+    "apply_patch": edit,
     "write": write,
     "str_replace_editor": editor,
     "grep": grep,
@@ -232,7 +241,7 @@ public enum ToolPresenters {
     )
   }
   private static let edit: ToolPresenter.Body = { input in
-    let path = input.args?.string("file_path") ?? ""
+    let path = input.meta?.string("path") ?? input.args?.string("file_path") ?? ""
     let hunks = diffHunks(input.meta)
     if !hunks.isEmpty {
       return ToolCard(
@@ -259,6 +268,10 @@ public enum ToolPresenters {
     }
     let args = input.args
     let path = metaPath ?? args?.string("file_path") ?? ""
+    if operation == "create", let content = args?.string("content"), !path.isEmpty {
+      return ToolCard(name: input.name, summary: shortPath(path), notes: ["create"],
+        blocks: [.diff([DiffHunk(path: path, oldText: nil, newText: content)])])
+    }
     let size = args?.string("content")?.count ?? 0
     return ToolCard(
       name: input.name,

@@ -23,6 +23,8 @@ import dev.dsh.whale.session.model.ToolImagePresentation
 import dev.dsh.whale.session.model.TopicThreadLedger
 import dev.dsh.whale.session.model.TranscriptItem
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -1019,6 +1021,39 @@ class SessionStoreActionsTest {
             assertEquals(JobsAvailability.Unavailable(ProtocolV1.Code.JOBS_UNAVAILABLE), h.store.state.value.jobs.availability)
             assertNull(h.store.state.value.jobs.errorMessage)
         } finally {
+            h.close()
+        }
+    }
+
+    @Test fun oldSessionAndWrongIdCannotPopulateOrPoisonCurrentAttachmentCache() = runTest {
+        val h = StoreHarness(this)
+        val gate = CompletableDeferred<Unit>()
+        val method = ProtocolV1.Method.SESSION_ATTACHMENT
+        fun reply(id: String) = buildJsonObject {
+            put("attachment", buildJsonObject { put("attachmentId", id); put("mediaType", "image/png") })
+            put("data", "AQID")
+        }
+        try {
+            h.goLive()
+            h.store.open("s1")
+            h.bridge.beforeRespond = { m, _ -> if (m == method) gate.await() }
+            h.bridge.enqueue(method, reply("photo"))
+            val late = async { h.store.loadAttachment("photo") }
+            h.settle()
+            assertEquals(1, h.bridge.callsTo(method).size)
+            h.store.open("s2")
+            gate.complete(Unit)
+            assertNull(late.await())
+            assertNull(h.store.attachmentBytes("photo"))
+            assertFalse("photo" in h.store.state.value.attachmentFailures)
+            h.bridge.enqueue(method, reply("different"))
+            assertNull(h.store.loadAttachment("photo"))
+            assertNull(h.store.attachmentBytes("photo"))
+            assertTrue("photo" in h.store.state.value.attachmentFailures)
+            h.bridge.enqueue(method, reply("photo"))
+            assertNotNull(h.store.retryAttachment("photo"))
+        } finally {
+            gate.complete(Unit)
             h.close()
         }
     }

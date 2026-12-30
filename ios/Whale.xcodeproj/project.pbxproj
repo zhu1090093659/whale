@@ -65,6 +65,7 @@
 		A344A34827AD39C5F2DE701D /* HostChip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 805C837B0C19A5499BDDD67D /* HostChip.swift */; };
 		A93E9E3F32AF784EF694A304 /* IntentSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50446CD8B7ABAF61DDB99324 /* IntentSupport.swift */; };
 		A93EF2DF662AF81DD0DAD3FB /* SessionDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A7E07E8FBB54E2CA41CAAEA /* SessionDetailView.swift */; };
+		84249A0A5A694C0CA2031AF7 /* SessionWorkViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FB53D9B02F142948CDF38F5 /* SessionWorkViews.swift */; };
 		AD7495877EFCD97A830544F9 /* SessionToolbarSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C768FB7F0F7E0E037B542AD /* SessionToolbarSheets.swift */; };
 		B4C6A4E4421DA78FD07BAF8C /* WhaleOpenControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 713A055EF8C2CBBB2E4C4AE9 /* WhaleOpenControl.swift */; };
 		B5154B13082779A9F222ED31 /* DSProseRunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFF93AB517554F24FF872EC0 /* DSProseRunView.swift */; };
@@ -158,6 +159,7 @@
 		44E2A20E35E325DB9422AB2A /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
 		4728E8499F16D412FBA7107B /* SignInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignInView.swift; sourceTree = "<group>"; };
 		4A7E07E8FBB54E2CA41CAAEA /* SessionDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionDetailView.swift; sourceTree = "<group>"; };
+		3FB53D9B02F142948CDF38F5 /* SessionWorkViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionWorkViews.swift; sourceTree = "<group>"; };
 		4C768FB7F0F7E0E037B542AD /* SessionToolbarSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionToolbarSheets.swift; sourceTree = "<group>"; };
 		4FE82354A5638D8F703820BA /* ActivityDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityDriver.swift; sourceTree = "<group>"; };
 		50446CD8B7ABAF61DDB99324 /* IntentSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntentSupport.swift; sourceTree = "<group>"; };
@@ -336,6 +338,7 @@
 				DB6CF8B3D20914F5FB37A0CC /* RunStateDot.swift */,
 				1ACA818D7D4F31B325F675E1 /* ScannerView.swift */,
 				4A7E07E8FBB54E2CA41CAAEA /* SessionDetailView.swift */,
+				3FB53D9B02F142948CDF38F5 /* SessionWorkViews.swift */,
 				772133A04176BFABFD5F304B /* SessionListView.swift */,
 				4C768FB7F0F7E0E037B542AD /* SessionToolbarSheets.swift */,
 				F799079DA4E69169270EB6C3 /* SettingsView.swift */,
@@ -664,6 +667,7 @@ SystemCapabilities = {
 				0FED8CC3DE87023A93536E86 /* ServerSheet.swift in Sources */,
 				09152B1A824047D3CB02FB75 /* ServiceAddressSection.swift in Sources */,
 				A93EF2DF662AF81DD0DAD3FB /* SessionDetailView.swift in Sources */,
+				84249A0A5A694C0CA2031AF7 /* SessionWorkViews.swift in Sources */,
 				B537B1819A04DBF63CE5FD85 /* SessionEntity.swift in Sources */,
 				CA4CBC74945C9C9CAA3CCADA /* SessionListView.swift in Sources */,
 				AD7495877EFCD97A830544F9 /* SessionToolbarSheets.swift in Sources */,

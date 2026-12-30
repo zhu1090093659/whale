@@ -97,7 +97,7 @@ public enum SessionHistory {
     before: JSONValue?,
     maxBytes: Int = historyPageBytes
   ) -> JSONValue {
-    var payload: [String: JSONValue] = ["sessionId": .string(sessionID), "maxBytes": .int(maxBytes)]
+    var payload: [String: JSONValue] = ["sessionId": .string(sessionID), "includeWork": .bool(true), "maxBytes": .int(maxBytes)]
     if let before { payload["before"] = before }
     return .object(payload)
   }
@@ -106,7 +106,7 @@ public enum SessionHistory {
     maxBytes: Int = baselinePageBytes,
     sinceSeq: Int? = nil
   ) -> JSONValue {
-    var payload: [String: JSONValue] = ["sessionId": .string(sessionID), "maxBytes": .int(maxBytes)]
+    var payload: [String: JSONValue] = ["sessionId": .string(sessionID), "includeWork": .bool(true), "maxBytes": .int(maxBytes)]
     if let sinceSeq { payload["sinceSeq"] = .int(sinceSeq) }
     return .object(payload)
   }

@@ -146,6 +146,8 @@ struct SessionDetailView: View {
   @State private var showingTopicThreads = false
   @State private var showingJobs = false
   @State private var showingWorkspaceFiles = false
+  @State private var workPanel: SessionWorkPanel?
+  @AppStorage("WhaleContextBlocks") private var contextDisplay = HostContextDisplay.standard.rawValue
   @State private var showingTerminals = false
   @State private var showingUsage = false
   @State private var pendingThreadOpen: String?
@@ -325,7 +327,7 @@ struct SessionDetailView: View {
   }
   private var pageIsPresenting: Bool { waitingSheet != nil || anotherSheetIsPresenting }
   private var anotherSheetIsPresenting: Bool {
-    sheet != nil || showingPairing || showingThreads || showingTopicThreads || showingJobs || showingWorkspaceFiles || showingTerminals || showingUsage || showingTurns || showingQueue || showingGlobalSearch
+    workPanel != nil || sheet != nil || showingPairing || showingThreads || showingTopicThreads || showingJobs || showingWorkspaceFiles || showingTerminals || showingUsage || showingTurns || showingQueue || showingGlobalSearch
   }
   private var approvalsOnThisPage: [SessionStore.ApprovalPrompt] {
     model.store.pendingApprovalPrompts.filter { $0.sessionID == sessionID }
@@ -369,6 +371,10 @@ struct SessionDetailView: View {
   private static let tailReach: CGFloat = 240
   var body: some View {
     let run = model.sessionRun
+    let work = SessionWork(
+      rows: model.store.selectedSessionID == sessionID ? model.store.transcript : [],
+      root: model.store.sessions.first { $0.id == sessionID }?.workspacePath)
+
     VStack(spacing: 0) {
       if let note = model.store.olderHistoryNote {
         DSBanner(kind: model.store.olderHistoryFailed ? .failure : .notice, text: note)
@@ -386,8 +392,8 @@ struct SessionDetailView: View {
         DSBanner(kind: .notice, text: note).dsBannerChrome(reduceMotion: reduceMotion)
           .accessibilityIdentifier("linked-approval-notice")
       }
-      transcript(runningChildIDs: run.runningIDs)
-      composer
+      transcript(runningChildIDs: run.runningIDs, work: work)
+      composer(steps: work.steps)
     }
     .ignoresSafeArea(.container, edges: .bottom)
     .background(alignment: .topLeading) { approvalMeasure }
@@ -399,12 +405,12 @@ struct SessionDetailView: View {
       ToolbarItem(placement: .principal) {
         HStack(spacing: 0) {
           titleBlock(runningWord: run.word(sessionID))
-          if inSplitDetail { readoutsCluster(run: run) }
+          if inSplitDetail { readoutsCluster(run: run, fileCount: work.files.count) }
         }
         .frame(idealWidth: 100_000, maxWidth: .infinity, alignment: .leading)
       }
       if !inSplitDetail {
-        ToolbarItem(placement: .topBarTrailing) { readoutsCluster(run: run) }
+        ToolbarItem(placement: .topBarTrailing) { readoutsCluster(run: run, fileCount: work.files.count) }
       }
     }
     .task(id: sessionID) {
@@ -440,6 +446,7 @@ struct SessionDetailView: View {
     }
     .onChange(of: model.store.selectedSessionID) { _, selected in
       guard selected != sessionID else { return }
+      workPanel = nil
       quotes = []
       quotesOpenThread = false
     }
@@ -556,9 +563,26 @@ struct SessionDetailView: View {
     .frame(idealWidth: 100_000, maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
     .accessibilityLabel(sessionAccessibilityTitle(runningWord))
   }
-  private func readoutsCluster(run: SessionRun) -> some View {
+  private func readoutsCluster(run: SessionRun, fileCount: Int) -> some View {
     BarCluster(model: model, chrome: chrome) {
+      if fileCount > 0 {
+        Button { workPanel = .files } label: {
+          HStack(spacing: DS.Space.xs) {
+            DSGlyph(.bookStack, size: 16)
+            Text(verbatim: String(fileCount)).font(DS.Typography.l2).monospacedDigit()
+          }
+          .padding(.horizontal, DS.Space.s).padding(.vertical, DS.Space.xs)
+          .background(DSColor.surface2, in: Capsule()).frame(minHeight: DS.Metric.tapTarget)
+        }
+        .accessibilityLabel(Text("Session files: \(fileCount)"))
+      }
       Menu {
+        Button { workPanel = .files } label: {
+          Label { Text("Session files") } icon: { DSGlyph(.bookStack, size: 15) }
+        }
+        Button { workPanel = .changes } label: {
+          Label { Text("Review changes") } icon: { DSGlyph(.editPencil, size: 15) }
+        }
         Button {
           startTopicThread(atSeq: nil, summary: nil, entry: .sessionMenu)
         } label: {
@@ -783,15 +807,20 @@ struct SessionDetailView: View {
     let mime = UTType(filenameExtension: url.pathExtension.lowercased())?.preferredMIMEType ?? "application/octet-stream"
     _ = model.store.addFile(data: data, name: url.lastPathComponent, mediaType: mime)
   }
-  private func transcript(runningChildIDs: Set<String>) -> some View {
+  private func transcript(runningChildIDs: Set<String>, work: SessionWork) -> some View {
     let headPlacements = placements
     let heads = TopicThreadAnchors.byRowID(headPlacements, of: model.store.transcript)
+    let threadByCallID = buildThreadByCallID()
+    let attached = model.store.transcript.compactMap { threadByCallID[$0.callID] == nil ? nil : $0.id }
+    let layout = ActivityLayout(rows: model.store.transcript, boundaries: Set(heads.keys).union(attached),
+                                context: HostContextDisplay(stored: contextDisplay))
     let trailingCards = UISurfaceRowSource.orphanSurfaces(
       store: model.store,
       sessionID: sessionID,
       rows: model.store.transcript)
     let trailingCardKeys = trailingCards.map(\.key)
-    return ScrollViewReader { proxy in
+    return ScrollViewReader { scroll in
+      let proxy = TranscriptProxy(scroll: scroll, anchors: layout.anchors)
       let scrollContent = ScrollView {
         ChromeBanners()
           .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
@@ -838,26 +867,30 @@ struct SessionDetailView: View {
             }
             .accessibilityIdentifier("transcript-unavailable")
           }
-          let threadByCallID = buildThreadByCallID()
-          ForEach(model.store.transcript) { item in
-            TranscriptRow(
-              item: item,
-              thread: rowThread(for: threadByCallID[item.callID]),
-              onToggleThread: { childID in model.store.toggleThread(childID: childID) },
-              onOpenPeer: { openThreadSessionID = $0 },
-              onDiscardQueued: { row in discardQueuedRow(row) },
-              onQuote: { action, selection in
-                addQuote(action, selection, seq: item.seq)
-              },
-              sessionID: sessionID,
-              runningChildIDs: runningChildIDs
-            )
-            .id(item.id).transition(rowTransition)
-            .modifier(
-              ForkAtRowMenu(item: item, refusal: model.store.forkRefusal) { seq, summary in
-                startTopicThread(atSeq: seq, summary: summary, entry: .messageRow)
-              }
-            )
+          ForEach(layout.visible) { item in
+            if let activity = layout.runs[item.id] {
+              ActivitySummary(activity: activity) { workPanel = .activity(activity.id) }
+                .id(item.id).transition(rowTransition)
+            } else {
+              TranscriptRow(
+                item: item,
+                thread: rowThread(for: threadByCallID[item.callID]),
+                onToggleThread: { childID in model.store.toggleThread(childID: childID) },
+                onOpenPeer: { openThreadSessionID = $0 },
+                onDiscardQueued: { row in discardQueuedRow(row) },
+                onQuote: { action, selection in
+                  addQuote(action, selection, seq: item.seq)
+                },
+                sessionID: sessionID,
+                runningChildIDs: runningChildIDs
+              )
+              .id(item.id).transition(rowTransition)
+              .modifier(
+                ForkAtRowMenu(item: item, refusal: model.store.forkRefusal) { seq, summary in
+                  startTopicThread(atSeq: seq, summary: summary, entry: .messageRow)
+                }
+              )
+            }
             if let rowHeads = heads[item.id] {
               ForEach(rowHeads) { placement in
                 topicThreadHead(placement)
@@ -918,6 +951,19 @@ struct SessionDetailView: View {
       }
       .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }.defaultScrollAnchor(.bottom)
       .scrollDismissesKeyboard(.interactively).accessibilityIdentifier("transcript")
+        .sheet(item: $workPanel) { panel in
+          switch panel {
+          case .files, .changes:
+            SessionFilesView(work: work, sessionID: sessionID, initialPanel: panel)
+          case .activity(let key):
+            if let activity = layout.runs.values.first(where: { $0.id == key }) {
+              ActivitySheet(activity: activity, sessionID: sessionID) { seq, summary in
+                workPanel = nil
+                startTopicThread(atSeq: seq, summary: summary, entry: .messageRow)
+              }
+            } else { Color.clear.onAppear { workPanel = nil } }
+          }
+        }
       let tracked = applyTranscriptScrollTracking(scrollContent)
       let observed = applyTranscriptHistoryObservers(tracked, proxy: proxy)
       let tailObserved = applyTranscriptTailObservers(observed, proxy: proxy, trailingCardKeys: trailingCardKeys)
@@ -964,7 +1010,7 @@ struct SessionDetailView: View {
         if !scrollable { autoLoadEarlierIfNeeded() }
       }
   }
-  private func applyTranscriptHistoryObservers<Content: View>(_ content: Content, proxy: ScrollViewProxy) -> some View {
+  private func applyTranscriptHistoryObservers<Content: View>(_ content: Content, proxy: TranscriptProxy) -> some View {
     content
       .onChange(of: model.store.historyPrepend) { _, _ in autoLoadEarlierIfNeeded() }
       .onChange(of: model.store.canLoadOlderHistory) { _, _ in autoLoadEarlierIfNeeded() }
@@ -981,7 +1027,7 @@ struct SessionDetailView: View {
       }
   }
   private func applyTranscriptTailObservers<Content: View>(
-    _ content: Content, proxy: ScrollViewProxy, trailingCardKeys: [String]
+    _ content: Content, proxy: TranscriptProxy, trailingCardKeys: [String]
   ) -> some View {
     let primary = content
       .onChange(of: tailPinKey) { previous, current in
@@ -1006,7 +1052,7 @@ struct SessionDetailView: View {
         }
       }
   }
-  private func applyTranscriptTurnSheet<Content: View>(_ content: Content, proxy: ScrollViewProxy) -> some View {
+  private func applyTranscriptTurnSheet<Content: View>(_ content: Content, proxy: TranscriptProxy) -> some View {
     content
       .sheet(isPresented: $showingTurns) {
         TurnListSheet(
@@ -1027,7 +1073,7 @@ struct SessionDetailView: View {
         }
       }
   }
-  private func restoreAnchor(_ proxy: ScrollViewProxy) {
+  private func restoreAnchor(_ proxy: TranscriptProxy) {
     guard let anchor = model.store.historyAnchor else { return }
     proxy.scrollTo(anchor, anchor: .top)
   }
@@ -1046,7 +1092,7 @@ struct SessionDetailView: View {
       silence: model.store.turnStall != nil)
   }
   private static let turnSilenceAnchor = "turn-silence-tail"
-  private func pinTail(_ proxy: ScrollViewProxy, animated: Bool) {
+  private func pinTail(_ proxy: TranscriptProxy, animated: Bool) {
     guard model.store.turnStall != nil, follow.followsTail, !operatorScrolling else {
       scrollToTail(proxy, animated: animated)
       return
@@ -1060,7 +1106,7 @@ struct SessionDetailView: View {
       revealPageEnd(lastRow: lastRow, card: Self.turnSilenceAnchor, proxy: proxy)
     }
   }
-  private func scrollToTail(_ proxy: ScrollViewProxy, animated: Bool = true) {
+  private func scrollToTail(_ proxy: TranscriptProxy, animated: Bool = true) {
     guard follow.followsTail else { return }
     guard let last = model.store.queuedBehindTurn.last ?? model.store.transcript.last else { return }
     if animated {
@@ -1072,7 +1118,7 @@ struct SessionDetailView: View {
       withTransaction(transaction) { proxy.scrollTo(last.id, anchor: .bottom) }
     }
   }
-  private func revealTailCard(_ key: String, proxy: ScrollViewProxy) {
+  private func revealTailCard(_ key: String, proxy: TranscriptProxy) {
     guard follow.followsTail, !operatorScrolling else { return }
     let anchor = Self.trailingCardAnchor(key)
     let lastRow = model.store.transcript.last?.id
@@ -1083,7 +1129,7 @@ struct SessionDetailView: View {
       revealPageEnd(lastRow: lastRow, card: anchor, proxy: proxy)
     }
   }
-  private func revealPageEnd(lastRow: UUID?, card: String, proxy: ScrollViewProxy) {
+  private func revealPageEnd(lastRow: UUID?, card: String, proxy: TranscriptProxy) {
     let ask = {
       if let lastRow { proxy.scrollTo(lastRow, anchor: .bottom) }
       proxy.scrollTo(card, anchor: .top)
@@ -1105,7 +1151,7 @@ struct SessionDetailView: View {
     "\(model.store.aligning)|\(approvalPresent)|\(waitingQuestions.isEmpty)"
       + "|\(model.store.historyExplanation ?? "")|\(model.store.olderHistoryNote ?? "")"
   }
-  private var composer: some View {
+  private func composer(steps: [PlanStep]) -> some View {
     VStack(spacing: DS.Space.xs) {
       waitingStrip
       transcriptControls
@@ -1121,6 +1167,7 @@ struct SessionDetailView: View {
         .dsBannerTransition(reduceMotion: reduceMotion)
       }
       VStack(spacing: DS.Space.xs) {
+        if !steps.isEmpty { SessionChecklist(steps: steps).id(sessionID) }
         if !quotes.isEmpty {
           ProseQuoteStrip(
             quotes: quotes,
@@ -2011,7 +2058,7 @@ struct TranscriptRow: View {
     }
   }
 }
-private struct ContextBlockRow: View {
+struct ContextBlockRow: View {
   let context: InjectedContext
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage("WhaleContextBlocks") private var displayRaw = HostContextDisplay.standard.rawValue

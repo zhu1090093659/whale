@@ -38,11 +38,11 @@ enum class ToolKind(val label: String) {
 
     companion object {
         fun of(toolName: String): ToolKind = when (toolName) {
-            "bash", "bash_persistent", "pwsh", "pwsh_persistent" -> COMMAND
+            "bash", "win_bash", "bash_persistent", "pwsh", "pwsh_persistent" -> COMMAND
             "run_code", "code_run" -> CODE
             "read" -> READ
             "read_image" -> READ_IMAGE
-            "edit", "str_replace_editor" -> EDIT
+            "edit", "apply_patch", "str_replace_editor" -> EDIT
             "write" -> WRITE
             "grep" -> SEARCH
             "glob" -> FIND_FILES
@@ -92,6 +92,7 @@ data class ToolCard(
     val notes: List<String> = emptyList(),
     val blocks: List<ToolBlock> = emptyList(),
     val status: Status = Status.OK,
+    val filePath: String? = null,
 ) {
     enum class Status { RUNNING, OK, FAILED }
 
@@ -103,6 +104,7 @@ object ToolCardCodec {
     fun toJson(card: ToolCard): JsonObject = buildJsonObject {
         put("name", card.name)
         put("summary", card.summary)
+        card.filePath?.let { put("filePath", it) }
         put("notes", JsonArray(card.notes.map { JsonPrimitive(it) }))
         put("status", card.status.name.lowercase())
         put("blocks", JsonArray(card.blocks.map { blockJson(it) }))
@@ -117,7 +119,7 @@ object ToolCardCodec {
         }
         val blocks = obj.array("blocks")?.mapNotNull { (it as? JsonObject)?.let(::blockFromJson) } ?: emptyList()
         val notes = obj.array("notes")?.mapNotNull { it.stringOrNull } ?: emptyList()
-        return ToolCard(name, obj.string("summary") ?: "", notes, blocks, status)
+        return ToolCard(name, obj.string("summary") ?: "", notes, blocks, status, obj.string("filePath"))
     }
 
     private fun blockJson(block: ToolBlock): JsonObject = when (block) {
@@ -273,8 +275,8 @@ data class ToolCallInput(
 
 object ToolPresenters {
     private val registryNames = listOf(
-        "bash", "bash_persistent", "pwsh", "pwsh_persistent", "run_code", "code_run",
-        "read", "read_image", "edit", "write", "str_replace_editor",
+        "bash", "win_bash", "bash_persistent", "pwsh", "pwsh_persistent", "run_code", "code_run",
+        "read", "read_image", "edit", "apply_patch", "write", "str_replace_editor",
         "grep", "glob", "web_search", "advanced_search", "multi_search", "research",
         "ask_user_question", "todo_write", "skill", "subagent",
         "codex_image_generate", "antigravity_image_generate",
@@ -284,10 +286,10 @@ object ToolPresenters {
 
     fun card(input: ToolCallInput): ToolCard {
         val base = when (input.name) {
-            "bash", "bash_persistent", "pwsh", "pwsh_persistent", "run_code", "code_run" -> shell(input)
+            "bash", "win_bash", "bash_persistent", "pwsh", "pwsh_persistent", "run_code", "code_run" -> shell(input)
             "read" -> read(input)
             "read_image" -> readImage(input)
-            "edit" -> edit(input)
+            "edit", "apply_patch" -> edit(input)
             "write" -> write(input)
             "str_replace_editor" -> editor(input)
             "grep" -> grep(input)
@@ -300,7 +302,17 @@ object ToolPresenters {
             "codex_image_generate", "antigravity_image_generate" -> imageGeneration(input)
             else -> generic(input)
         }
-        return base.copy(status = if (input.isError) ToolCard.Status.FAILED else if (input.hasResult) ToolCard.Status.OK else ToolCard.Status.RUNNING)
+        val path = when (base.kind) {
+            ToolKind.READ, ToolKind.EDIT, ToolKind.WRITE -> if (base.blocks.any { it is ToolBlock.Diff }) null else {
+                input.meta?.string("path") ?: input.args?.let { it.string("file_path") ?: it.string("path") }
+                    ?: if (base.kind == ToolKind.READ) envelope(input.result)?.path else null
+            }
+            else -> null
+        }
+        return base.copy(
+            filePath = path,
+            status = if (input.isError) ToolCard.Status.FAILED else if (input.hasResult) ToolCard.Status.OK else ToolCard.Status.RUNNING,
+        )
     }
 
     private const val INNER_CALL_LIMIT = 12
@@ -425,7 +437,7 @@ object ToolPresenters {
     }
 
     private fun edit(input: ToolCallInput): ToolCard {
-        val path = input.args?.string("file_path") ?: ""
+        val path = input.meta?.string("path") ?: input.args?.string("file_path").orEmpty()
         val hunks = diffHunks(input.meta)
         if (hunks.isNotEmpty()) {
             return ToolCard(
@@ -451,7 +463,11 @@ object ToolPresenters {
         }
         val args = input.args
         val path = metaPath ?: args?.string("file_path") ?: ""
-        val size = args?.string("content")?.length ?: 0
+        val content = args?.string("content")
+        if (operation == "create" && content != null && path.isNotBlank()) {
+            return ToolCard(input.name, shortPath(path), listOf(operation), listOf(ToolBlock.Diff(listOf(DiffHunk(path, null, content)))))
+        }
+        val size = content?.length ?: 0
         val notes = when {
             operation != null -> listOf(operation)
             size > 0 -> listOf("${size} chars")

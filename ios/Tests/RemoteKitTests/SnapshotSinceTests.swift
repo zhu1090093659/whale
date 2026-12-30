@@ -107,8 +107,8 @@ private func reconnect(_ store: SessionStore) async {
     print("HELLO-SINCE: \(text)")
   }
   @Test("a request without a cursor is exactly today's payload; a cursor adds one key") func requestKeepsItsShape() {
-    #expect(SessionHistory.snapshotRequest(sessionID: "s1", maxBytes: 4096) == .object(["sessionId": .string("s1"), "maxBytes": .int(4096)]))
-    #expect(SessionHistory.snapshotRequest(sessionID: "s1", maxBytes: 4096, sinceSeq: 41) == .object(["sessionId": .string("s1"), "maxBytes": .int(4096), "sinceSeq": .int(41)]))
+    #expect(SessionHistory.snapshotRequest(sessionID: "s1", maxBytes: 4096) == .object(["sessionId": .string("s1"), "includeWork": .bool(true), "maxBytes": .int(4096)]))
+    #expect(SessionHistory.snapshotRequest(sessionID: "s1", maxBytes: 4096, sinceSeq: 41) == .object(["sessionId": .string("s1"), "includeWork": .bool(true), "maxBytes": .int(4096), "sinceSeq": .int(41)]))
   }
   @Test("only mode since, without reset, is an increment") func modeFallsBackToWhole() {
     #expect(SessionHistory.mode(inSnapshot: .object(["mode": .string("since"), "reset": .bool(false)])) == .since)

@@ -711,7 +711,11 @@ object ToolImageBook {
     fun reset(state: ToolImageState): ToolImageState =
         ToolImageState(generation = state.generation + 1, hostRefusedMethod = state.hostRefusedMethod)
 
-    fun onLinkDown(state: ToolImageState): ToolImageState = state.copy(hostRefusedMethod = false)
+    // Keep decoded images across a reconnect, but never drain the old socket's work on the next one.
+    fun onLinkDown(state: ToolImageState): ToolImageState = state.copy(
+        generation = state.generation + 1, active = 0, queue = emptyList(), hostRefusedMethod = false,
+        pending = state.pending.filterValues { it.status == ToolImagePending.Status.TOO_LARGE },
+    )
 
     fun presentation(state: ToolImageState, path: String, served: Boolean): ToolImagePresentation {
         if (!served || state.hostRefusedMethod || !isRequestable(path)) return ToolImagePresentation.Chip

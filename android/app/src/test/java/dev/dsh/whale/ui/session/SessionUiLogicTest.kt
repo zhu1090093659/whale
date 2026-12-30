@@ -723,7 +723,10 @@ class SessionUiLogicTest {
         assertEquals(listOf("row/t1", "row/r1", "row/t2"), groups[0].members.map { it.key })
         assertEquals(2, groups[0].toolCount)
         assertTrue(groups[0].running)
-        assertTrue(toolRunGroups(listOf(thought("r2"), tool("solo"))).isEmpty())
+        assertEquals(1, toolRunGroups(listOf(thought("r2"), tool("solo"))).single().toolCount)
+        assertTrue(toolRunGroups(listOf(tool("solo"))).isEmpty())
+        val onAnotherTurn = tool("next").item.copy(turn = 2)
+        assertTrue(toolRunGroups(listOf(TimelineItem.Row(onAnotherTurn.copy(turn = 1)), TimelineItem.Row(onAnotherTurn))).isEmpty())
         assertEquals(1, toolRunGroups(listOf(tool("a"), tool("b"))).size)
 
         val thinking = TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.REASONING, "next", streaming = true))

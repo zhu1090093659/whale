@@ -71,11 +71,13 @@ enum TranscriptBinaryCodec {
       if del == .failed { flags |= 1 << 19 }
     }
     if item.deliveryFailure != nil { flags |= 1 << 20 }
+    if item.card?.filePath != nil { flags |= 1 << 21 }
     w.writeVarint(UInt64(flags))
     w.writeString(item.text)
     if !item.callID.isEmpty { w.writeString(item.callID) }
     if !item.toolName.isEmpty { w.writeString(item.toolName) }
     if let card = item.card { writeCard(card, into: &w) }
+    if let path = item.card?.filePath { w.writeString(path) }
     if let attachments = item.attachments {
       w.writeVarint(UInt64(attachments.count))
       for att in attachments {
@@ -115,6 +117,10 @@ enum TranscriptBinaryCodec {
     if (flags & (1 << 1)) != 0 { guard let s = r.readString() else { return nil }; toolName = s }
     var card: ToolCard? = nil
     if (flags & (1 << 2)) != 0 { guard let c = readCard(from: &r) else { return nil }; card = c }
+    if (flags & (1 << 21)) != 0 {
+      guard card != nil, let path = r.readString() else { return nil }
+      card?.filePath = path
+    }
     let isError = (flags & (1 << 3)) != 0
     let streaming = (flags & (1 << 4)) != 0
     var attachments: [MessageAttachment]? = nil

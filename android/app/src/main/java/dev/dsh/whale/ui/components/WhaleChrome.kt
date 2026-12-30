@@ -149,12 +149,17 @@ internal fun CreateButton(label: String, icon: ImageVector, onClick: () -> Unit,
 
 /** Always opens fully: half-open sheets hide the action at their foot. */
 @Composable
-internal fun WhaleSheet(onDismissRequest: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun WhaleSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    allowPartial: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val colors = WhaleTheme.colors
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = !allowPartial),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = if (colors.isDark) Color(0xFF101216) else colors.canvas,
         contentColor = colors.text,

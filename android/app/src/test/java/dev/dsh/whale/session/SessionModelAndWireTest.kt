@@ -458,6 +458,12 @@ class SessionModelAndWireTest {
         assertEquals(2, st.active)
         val f1 = ToolImageBook.finish(st, "/a.png", ToolImageOutcome.Image(BinaryData(byteArrayOf(1))))
         assertEquals(listOf("/c.png"), f1.toStart) // queued third starts after slot frees
+        val pending = ToolImageBook.enqueue(f1.state, "/wait.png").state
+        val offline = ToolImageBook.onLinkDown(pending)
+        assertEquals(pending.generation + 1, offline.generation)
+        assertTrue(offline.active == 0 && offline.pending.isEmpty() && offline.queue.isEmpty())
+        assertTrue("/a.png" in offline.cache)
+        assertEquals(listOf("/b.png"), ToolImageBook.enqueue(offline, "/b.png").toStart)
         val unsup = ToolImageBook.finish(f1.state, "/b.png", ToolImageOutcome.Unsupported)
         assertTrue(unsup.state.hostRefusedMethod)
         assertTrue(unsup.toStart.isEmpty())
@@ -715,10 +721,10 @@ class SessionModelAndWireTest {
             Triple(ProtocolV1.Method.SESSION_LIST, buildJsonObject {}, wireCall { api.sessionList(null) }),
             Triple(ProtocolV1.Method.SESSION_LIST, buildJsonObject { put("since", "tok-1") }, wireCall { api.sessionList("tok-1") }),
             Triple(ProtocolV1.Method.SESSION_TITLES, buildJsonObject { put("ids", JsonArray(listOf(JsonPrimitive("a"), JsonPrimitive("b")))) }, wireCall { api.sessionTitles(listOf("a", "b")) }),
-            Triple(ProtocolV1.Method.SESSION_SNAPSHOT, buildJsonObject { put("sessionId", "s1"); put("maxBytes", 1572864) }, wireCall { api.sessionSnapshot("s1", 1572864, null) }),
-            Triple(ProtocolV1.Method.SESSION_SNAPSHOT, buildJsonObject { put("sessionId", "s1"); put("maxBytes", 1572864); put("sinceSeq", 42L) }, wireCall { api.sessionSnapshot("s1", 1572864, 42L) }),
-            Triple(ProtocolV1.Method.SESSION_HISTORY_DEEP, buildJsonObject { put("sessionId", "s1"); put("maxBytes", 2097152); put("before", 90) }, wireCall { api.sessionHistory("s1", JsonPrimitive(90), 2097152, true) }),
-            Triple(ProtocolV1.Method.SESSION_HISTORY, buildJsonObject { put("sessionId", "s1"); put("maxBytes", 2097152) }, wireCall { api.sessionHistory("s1", null, 2097152, false) }),
+            Triple(ProtocolV1.Method.SESSION_SNAPSHOT, buildJsonObject { put("sessionId", "s1"); put("includeWork", true); put("maxBytes", 1572864) }, wireCall { api.sessionSnapshot("s1", 1572864, null) }),
+            Triple(ProtocolV1.Method.SESSION_SNAPSHOT, buildJsonObject { put("sessionId", "s1"); put("includeWork", true); put("maxBytes", 1572864); put("sinceSeq", 42L) }, wireCall { api.sessionSnapshot("s1", 1572864, 42L) }),
+            Triple(ProtocolV1.Method.SESSION_HISTORY_DEEP, buildJsonObject { put("sessionId", "s1"); put("includeWork", true); put("maxBytes", 2097152); put("before", 90) }, wireCall { api.sessionHistory("s1", JsonPrimitive(90), 2097152, true) }),
+            Triple(ProtocolV1.Method.SESSION_HISTORY, buildJsonObject { put("sessionId", "s1"); put("includeWork", true); put("maxBytes", 2097152) }, wireCall { api.sessionHistory("s1", null, 2097152, false) }),
             Triple(ProtocolV1.Method.SESSION_PROMPT, buildJsonObject {
                 put("sessionId", "s1"); put("text", "hi"); put("requestId", "req-1")
                 put("attachments", JsonArray(listOf(att.wireValue)))

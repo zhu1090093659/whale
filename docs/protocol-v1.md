@@ -335,11 +335,13 @@
 | 请求 | `{sessionId, attachmentId}` |
 | 响应 | `{attachment:{attachmentId, mediaType, bytes?, width?, height?, name?}, data:"<base64>"}` |
 | 编码 | `data` 是**纯 base64，无前缀**（harness 原样返回） |
-| 前置 | 该图片必须已被该会话引用，否则原样穿过 harness 的 `attachment-not-referenced` |
-| 缓存 | 桥**不加缓存**：图片可能被 offload，每次直取 |
+| 前置 | 图片必须被该会话的真实图片块引用；桥验证归属，查无匹配时返回 `attachment-not-referenced` |
+| 缓存 | 桥可按订阅或会话水位复用已验证的引用元数据，不缓存图片内容；每次从宿主读取字节 |
 | 超限 | 附件本身超过桥帧上限时无法回传，桥回 `frame-too-large`；客户端显示占位，不得当作"没有附件" |
 
 - 字段名以 harness 的 `ImageAttachmentRef` 为准：`attachmentId` / `mediaType` / `bytes` / `width` / `height` / `name?`——**是 `bytes`，不是 `byteSize`**。桥原样透传，不重命名任何字段。
+- 手机仍然只发 `{sessionId, attachmentId}`。宿主 `session/attachment` 的 `sessionId` 只限定权限范围；桥须从对应会话的原始记录恢复完整的 `attachment: ImageAttachmentRef`，不能使用手机自报的引用、路径或文本中看似引用的内容。回包标识必须与请求一致。
+- 客户端将按 ID 和按路径（§39）读取的截图合计限制为每条连接同时两张。等待空位不占用响应时限；切换连接时不把原队列转发给新连接。此限制不作用于发送消息和心跳。
 - 这里**没有**独立的上传方法：附件随 `session.prompt` 的同一帧走完，`session.attachment` 只负责把已持久化的图片取回来。客户端所谓"先上传"只能是"先在本地按契约单位校验，再用一帧发出去"。
 
 ### 10.3 权限模式
@@ -425,7 +427,7 @@
 - 老客户端：忽略未知 delta kind 与未知键，行为逐字节不变。`preferredEffort` 是这类未知键之一：不认它的客户端读到的是它认得的那些键，一个字节都没变；它也永远不会发出 `session.setEffort`。
 - 新客户端在老 host 上：`session.permissions` / `session.setPermission` / `session.models` / `session.setModel` / `session.setEffort` 会回 `unknown-method`。此时对应 chip 必须**隐藏或禁用并说明原因**，不得点了没反应。
 - `session.setEffort` 的 `unknown-method` **只关掉写档位这一件事**：它是关于 host 的一条事实（这台 host 存着偏好表），客户端把它记成一枚**独立标记**，之后不再发这个请求；`session.models` 与 `session.setModel` 照旧可用，模型选择与模型内的档位选择都不受影响。第一次（也是唯一一次）碰到 `unknown-method` 的那次点击仍要给出原因，因为那是操作者唯一一次能被通知的机会。
-- 错误码不新增桥自有码：沿用 `invalid-args` / `frame-too-large` / `unknown-method`，其余为 harness 原样码（`attachment-not-referenced`、`session/model-unavailable` 等），客户端码表保持开放。
+- 错误码保持兼容：沿用 `invalid-args` / `frame-too-large` / `unknown-method`；`attachment-not-referenced` 也可由桥在校验会话归属时返回。其余为 harness 原样码（如 `session/model-unavailable`），客户端码表保持开放。
 
 
 ### 10.6 已知限制（实现后回写，2026-10-17）
@@ -2935,7 +2937,7 @@ meta.ui = { key: "<sessionId>/<callId>", title?, html, height?, state: "open" | 
 
 状态：**追加**。不改 §1–§38 的任何信封字段、既有方法名、主题名、既有错误码与既有能力名；不新增主题。本次追加一个能力名 `session.attachment.path.v1`、一个只读方法 `session.attachment.path`（常量 `METHOD_SESSION_ATTACHMENT_PATH`），以及三个按路径取图专用的拒绝码（`path-not-in-session`、`not-found`、`not-an-image`）。`proto` 仍为 `1`，宿主 `hello.r.minor` 由 `21` 抬到 `22`。
 
-动机：§10.2 的 `session.attachment`（第 326–338 行）按 `attachmentId` 取回已登记進附件表的图片，但会话里还有两类只带宿主绝对路径、没有 `attachmentId` 的图片——一是消息体里被 harness offload 出去的图片占位符（[`OffloadedImage.swift`](../ios/Sources/RemoteKit/OffloadedImage.swift) 头注释第 10–16 行），二是持久工具结果里的 `ImageRef.path`（[`ToolCard.swift`](../ios/Sources/RemoteKit/ToolCard.swift) 第 132–146 行，即桥已经画进 `ToolBlock.image` 的那些值）。此前手机端拿不到它们的字节，只能画成一行文件名芯片。本节补齐按路径取回这两类图片字节的只读通道，并以会话自算白名单锁死文件读取边界。取舍与被否的备选见[决策记录](../.agents/notes/implemented/architecture/2026-11-10-image-by-path-method.md)。
+动机：§10.2 的 `session.attachment`按 `attachmentId` 取回已登记进附件表的图片，但会话里还有两类只带宿主绝对路径、没有 `attachmentId` 的图片——一是消息体里被 harness offload 出去的图片占位符（[`OffloadedImage.swift`](../ios/Sources/RemoteKit/OffloadedImage.swift) 头注释第 10–16 行），二是持久工具结果里的 `ImageRef.path`（[`ToolCard.swift`](../ios/Sources/RemoteKit/ToolCard.swift) 第 132–146 行，即桥已经画进 `ToolBlock.image` 的那些值）。此前手机端拿不到它们的字节，只能画成一行文件名芯片。本节补齐按路径取回这两类图片字节的只读通道，并以会话自算白名单锁死文件读取边界。取舍与被否的备选见[决策记录](../.agents/notes/implemented/architecture/2026-11-10-image-by-path-method.md)。
 
 ### 39.1 能力与 minor
 
@@ -3430,3 +3432,10 @@ Android 使用 Firebase HTTP v1 的 **data-only** 消息，不使用会由系统
 
 - 本机（Windows）已实际运行并通过：`dsh-web` 的 `dsh-remote-bridge`（`tsgo` typecheck + Vitest 100 文件 / 1345 passed / 6 skipped）、`dsh-task-board`（typecheck + 129 文件通过 / 1449 passed / 1 skipped）、`dsh-task-board-remote`（typecheck + 5 文件 / 44 passed）；Whale Android `assembleDebug` 与 `testDebugUnitTest --rerun`（测试 JVM 环回 hosts 覆盖下 477/477 通过；本机 TUN 裸跑会把 MockWebServer 绑到 198.18.0.1 使 38 项既有路由测试失败）。
 - **未验证**：iOS/macOS 工具链在当前 Windows 环境不存在，所有 iOS `RemoteKitTests`（含 `BoardStoreTests`、`ComposerOpsV23Tests`、`HostMultiHostTests`、`OpsConsoleTests`）只新增/更新了源码而**未在本机编译运行**；未做物理 iPhone 17 与 Android 真机验收；未做真实在线 DSH 宿主上的多子代理并发重连压测、真实 PTY 终端联调、真实 Firebase/APNs 密钥投递（FCM 测试用内存 RSA 密钥与 stub fetch）、真实 Cron/RRULE 定时投递或跨网多宿主切换。账号中继对 `approvalId`/`hostTag` 的透传与 Android 切机 `pairedClients=0` 审批撤回窗口均为未验收风险项。
+
+## 45. 会话过程、文件和改动的只读投影（2026-12-30，独立追加）
+
+- `session.snapshot`（含 `sinceSeq`）、`session.history` 和 `session.history.deep` 请求新增可选布尔字段 `includeWork`。两端对会话阅读请求置 `true`。旧桥忽略该字段，未设置的客户端仍沿用原投影；不改变 v1 路由、游标、帧预算、写权限或 `hello.cap`。
+- 新桥在分页前把 `tool/ptc-dispatch-start` / `tool/ptc-dispatch` 中的 `todo_write`、`read`、`read_image`、`edit`、`write`、`apply_patch` 转为既有 `tool/call` / `tool/result`，以 `subCallId` 配对，保留原 `seq` 和时间戳。会话订阅发同形 `tool-call` / `tool-result` 增量。只投影待办的 `content/status` 或 `file_path`；不转发子调用原始输出、命令或脚本。
+- 请求开启后，`tool-result.meta?` 可含 `path`、`operation`、`diffs:[{path,oldText,newText}]`。`oldText` 可为 `null`。参数和差异各受 256 KiB 限制；超限不发送截断的差异集。仅确认新建的 `write` 才能把内容当作整份新增。
+- 底部计划取当前回合最后成功的整表，空表清空，失败或未结束的请求不覆盖。文件按当前会话已载入记录里的路径或附件 ID 区分；增删为已收到的成功操作片段之和，行号相对片段，不是工作树相对 Git 的净变更。旧桥、历史尚未加载或没有差异的结果不保证完整，不根据脚本源码或工具标题猜测变更。

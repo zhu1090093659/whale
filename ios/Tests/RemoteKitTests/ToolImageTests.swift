@@ -2,6 +2,15 @@ import Foundation
 import Testing
 @testable import RemoteKit
 @Suite("session.attachment.path wire") struct ToolImageWireTests {
+  @Test("an attachment read still sends only its id and accepts verified byte metadata") func sessionImage() throws {
+    let request = SessionAttachment.request(sessionID: "s", attachmentID: "photo")
+    #expect(request == .object(["sessionId": .string("s"), "attachmentId": .string("photo")]))
+    let reply = try #require(SessionAttachment.parse(.object([
+      "attachment": .object(["attachmentId": .string("photo"), "mediaType": .string("image/png"), "bytes": .int(3)]),
+      "data": .string("AQID")
+    ])))
+    #expect(reply.attachmentID == "photo" && reply.byteSize == 3 && reply.data == Data([1, 2, 3]))
+  }
   @Test("names and capability follow the frozen seam") func names() {
     #expect(ProtocolV1.Method.sessionAttachmentPath == "session.attachment.path")
     #expect(ProtocolV1.attachmentPathCapability == "session.attachment.path.v1")
@@ -32,6 +41,17 @@ import Testing
 }
 @Suite("tool image state model") struct ToolImageBookTests {
   private func image(_ n: Int) -> Data { Data(repeating: 7, count: n) }
+  @Test("link loss drops old image work and retains completed previews") func dropQueue() {
+    var book = ToolImageBook()
+    _ = book.enqueue("/done")
+    _ = book.finish(path: "/done", outcome: .image(image(1)))
+    for path in ["/a", "/b", "/c"] { _ = book.enqueue(path) }
+    let generation = book.generation
+    book.onLinkDown()
+    #expect(book.generation != generation && book.active == 0 && book.pending.isEmpty)
+    #expect(book.cache.contains("/done"))
+    #expect(book.enqueue("/new") == ["/new"])
+  }
   @Test("six presentations are pairwise distinct and none is empty") func presentationsDiffer() {
     var book = ToolImageBook()
     #expect(book.presentation(path: "/a", served: false) == .chip)

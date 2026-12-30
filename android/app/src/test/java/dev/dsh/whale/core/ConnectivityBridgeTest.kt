@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -629,6 +630,100 @@ class ConnectivityBridgeTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test fun imageReadsShareTwoSlotsWithoutBlockingControlOrCrossingAReconnect() = integrationTest {
+        val host = host("photos", clientKey = newP256Key())
+        val replies = LinkedBlockingQueue<() -> Unit>()
+        val byId = ProtocolV1.Method.SESSION_ATTACHMENT
+        val byPath = ProtocolV1.Method.SESSION_ATTACHMENT_PATH
+        host.onPlaintextRequest = { method, id, _, socket ->
+            if (method == byId || method == byPath) {
+                replies.offer { socket.send(okFrame(id, buildJsonObject { put("photo", true) })) }
+            } else false
+        }
+        val client = client(host.origin())
+        client.start()
+        awaitTrue { client.currentWriterLease() != null }
+        val writer = client.currentWriterLease()!!
+        fun image(method: String) = async(start = CoroutineStart.UNDISPATCHED) { runCatching { client.request(method) } }
+        val first = image(byId)
+        val second = image(byPath)
+        val cancelled = image(byPath)
+        val third = image(byId)
+        cancelled.cancel()
+        val abandoned = image(byPath)
+        // This answer is a barrier: the host has processed all frames sent before this ordinary request.
+        val titles = ProtocolV1.Method.SESSION_TITLES
+        assertEquals("photos", client.request(titles).string("via"))
+        assertEquals(listOf(byId, byPath, titles), host.businessMethods.toList())
+        replies.remove().invoke()
+        assertTrue(first.await().isSuccess)
+        awaitTrue { replies.size == 2 }
+        assertEquals(listOf(byId, byPath, titles, byId), host.businessMethods.toList())
+        client.reconnectNow("image test")
+        awaitTrue { (client.currentWriterLease()?.writerGeneration ?: 0) > writer.writerGeneration }
+        assertTrue(second.await().isFailure)
+        assertTrue(third.await().isFailure)
+        assertTrue(abandoned.await().isFailure)
+        assertEquals("photos", client.request(titles).string("via"))
+        assertEquals(1, host.businessMethods.count { it == byPath })
+        assertEquals(0L, client.unknownWriteCount)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun silentReadsExpireAtOneBudgetAndProgressNeverGrantsAThird() = integrationTest {
+        val host = host("deadlines", clientKey = newP256Key())
+        val history = ProtocolV1.Method.SESSION_HISTORY
+        host.onPlaintextRequest = { method, _, _, _ -> method == history }
+        val client = client(host.origin(), requestTimeoutMs = 15_000L)
+        client.start()
+        awaitTrue { client.currentWriterLease() != null }
+        // Only the request deadlines use virtual time. The real socket can still deliver a control response.
+        val clock = kotlinx.coroutines.test.TestCoroutineScheduler()
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher(clock)
+        fun read() = async(dispatcher, start = CoroutineStart.UNDISPATCHED) { runCatching { client.request(history) } }
+        val silent = read()
+        awaitTrue { host.businessMethods.contains(history) }
+        clock.advanceTimeBy(15_001)
+        assertTrue(silent.isCompleted)
+        assertTrue(silent.await().exceptionOrNull() is BridgeRequestFailure.Timeout)
+        val busy = read()
+        client.request(ProtocolV1.Method.SESSION_TITLES)
+        clock.advanceTimeBy(15_001)
+        assertFalse(busy.isCompleted)
+        client.request(ProtocolV1.Method.SESSION_TITLES)
+        clock.advanceTimeBy(15_000)
+        assertTrue(busy.isCompleted)
+        assertTrue(busy.await().exceptionOrNull() is BridgeRequestFailure.Timeout)
+        assertEquals(2, host.businessMethods.count { it == history })
+    }
+
+    @Test fun busySocketGivesOneSlowHistoryReadMoreTimeButNeverReplaysAWrite() = integrationTest {
+        val host = host("busy", clientKey = newP256Key())
+        val history = ProtocolV1.Method.SESSION_HISTORY
+        val prompt = ProtocolV1.Method.SESSION_PROMPT
+        val replies = LinkedBlockingQueue<() -> Unit>()
+        host.onPlaintextRequest = { method, id, _, socket ->
+            when (method) {
+                history -> replies.offer { socket.send(okFrame(id, buildJsonObject { put("via", "late") })) }
+                prompt -> true
+                else -> false
+            }
+        }
+        val client = client(host.origin(), requestTimeoutMs = 800L)
+        client.start()
+        awaitTrue { client.currentWriterLease() != null }
+        val result = async(start = CoroutineStart.UNDISPATCHED) { runCatching { client.request(history) } }
+        val write = async(start = CoroutineStart.UNDISPATCHED) { runCatching { client.request(prompt) } }
+        // Receiving this answer proves progress; the later write timing out marks the first budget.
+        assertEquals("busy", client.request(ProtocolV1.Method.SESSION_TITLES).string("via"))
+        assertTrue(write.await().exceptionOrNull() is BridgeRequestFailure.Timeout)
+        replies.remove().invoke()
+        assertEquals("late", result.await().getOrThrow().string("via"))
+        assertEquals(1, host.businessMethods.count { it == history })
+        assertEquals(1, host.businessMethods.count { it == prompt })
+        assertEquals(1L, client.unknownWriteCount)
     }
 
     // 2. 旧代次清理：networkGeneration 推进清理非活跃候选退避
