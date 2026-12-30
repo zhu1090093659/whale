@@ -46,6 +46,8 @@ public enum ProtocolV1 {
   public static let terminalCapability = "terminal.v1"
   public static let secureSessionCapability = "secure.session.v1"
   public static let transportRendezvousCapability = "transport.rendezvous.v1"
+  public static let transportRoutesCapability = "transport.routes.v1"
+  public static let directQUICCapability = "transport.direct-quic.v1"
   public static let clientCapabilities = [
     clientCapability, snapshotTrimCapability, snapshotPageCapability, questionCapability,
     boardCapability, subagentThreadCapability, jobsCapability, deltaCapability,
@@ -75,6 +77,8 @@ public enum ProtocolV1 {
   public enum Method {
     public static let hello = "hello"
     public static let transportRendezvous = "transport.rendezvous.v1"
+    public static let transportRoutes = "transport.routes.v1"
+    public static let transportBond = "transport.bond.v1"
     public static let sessionList = "session.list"
     public static let sessionTitles = "session.titles"
     public static let sessionSnapshot = "session.snapshot"

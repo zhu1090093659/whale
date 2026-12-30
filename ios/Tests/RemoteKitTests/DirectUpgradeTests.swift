@@ -170,7 +170,7 @@ private final class FakeSocketHub: @unchecked Sendable {
 
   private func handleSend(socket: FakeBridgeSocket, tag: String, text: String) {
     let body = decodeJSON(text)
-    if tag == "relay", let kind = body["t"]?.stringValue {
+    if let kind = body["t"]?.stringValue {
       if kind == "aead.hi" {
         handleAeadHi(socket: socket, body: body)
         return
@@ -476,6 +476,64 @@ struct DirectUpgradeTests {
   private let secondRelayURL = URL(string: "wss://8957f5eb13560cdc.dsh-market.com")!
   private let lanURL = URL(string: "ws://192.168.31.220:64302")!
 
+  @Test("QUIC direct validates the authenticated desktop origin and rejects a noncanonical slot")
+  func directQUICOrigin() {
+    let slot = Base64URL.encode(Data(repeating: 12, count: 32))
+    func parse(_ raw: String, _ token: String) -> Bool {
+      DirectQUIC(.object(["origin": .string(raw), "slot": .string(token)])) != nil
+    }
+    #expect(parse("https://desktop.example.org:7443", slot))
+    #expect(!parse("https://desktop.example.org", slot + "="))
+    for invalid in ["http://host.example", "https://u@host.example", "https://127.0.0.1",
+                    "https://host.example?credential", "https://host.example/ios/v1"] {
+      #expect(!parse(invalid, slot))
+    }
+  }
+
+  @Test("Bond delivery ignores forged tags, orders retransmissions and keeps the writer across a lost primary")
+  func bondOrderAndRepair() throws {
+    let key = Data(repeating: 7, count: 32)
+    let secret = Base64URL.encode(key)
+    let offer: JSONValue = .object(["key": .string(secret), "edges": .array([.object([
+      "origin": .string("https://region.example.org"), "slot": .string(secret), "phone": .string(secret)
+    ])])])
+    let fake = FakeBridgeSocket(taskIdentifier: 16)
+    let bond = try #require(RouteBond(offer: offer, socket: fake, standby: false, startEdge: { _, _ in [] }))
+    defer { bond.stop() }
+    let lane = BondLane(kind: .udp, send: { _ in true })
+    _ = try bond.process(.up(lane))
+    func frame(_ kind: String, _ n: Int, _ text: String = "") -> BondEvent {
+      let input = Data("H.\(kind).\(n).\(text)".utf8)
+      let tag = HMAC<SHA256>.authenticationCode(for: input, using: SymmetricKey(data: key))
+      return .receive(lane.id, "W1.\(kind).\(n).\(Base64URL.encode(Data(tag))).\(text)")
+    }
+    _ = try bond.process(frame("r", 2))
+    #expect(bond.primaryLost())
+    try bond.send("{sealed}")
+    #expect(bond.lastKind == .primary)
+    _ = try bond.process(frame("a", 1))
+    #expect(bond.lastKind == .udp)
+    let forged = try bond.process(.receive(lane.id, "W1.d.1.\(secret).{fake}"))
+    let second = try bond.process(frame("d", 2, "{two}"))
+    let both = try bond.process(frame("d", 1, "{one}"))
+    let repeated = try bond.process(frame("d", 2, "{two}"))
+    #expect(forged.isEmpty && second.isEmpty && repeated.isEmpty)
+    #expect(both == ["{one}", "{two}"])
+  }
+
+  @Test("Restricted routes cannot silently use an alternate path")
+  func restrictRouteCandidates() throws {
+    let lan = try #require(RouteCandidate.legacyDirect(origin: lanURL))
+    let wan = try #require(RouteCandidate.legacyDirect(origin: URL(string: "wss://direct.example.org:443")!))
+    let relay = try #require(RouteCandidate.relay(origin: relayURL))
+    let routes = [lan, wan, relay]
+    #expect(routes.filter { RouteMode.lanOnly.allows($0, lockedOrigin: nil) } == [lan])
+    #expect(routes.filter { RouteMode.directOnly.allows($0, lockedOrigin: nil) } == [lan, wan])
+    #expect(routes.filter { RouteMode.relayOnly.allows($0, lockedOrigin: nil) } == [relay])
+    #expect(routes.filter { RouteMode.currentOnly.allows($0, lockedOrigin: wan.origin) } == [wan])
+    #expect(routes.allSatisfy { !RouteMode.currentOnly.allows($0, lockedOrigin: nil) })
+  }
+
   private func makeClient(
     configuration: BridgeConfiguration,
     hub: FakeSocketHub,
@@ -598,7 +656,9 @@ struct DirectUpgradeTests {
     let lanRequests = hub.requests(tag: "lan")
     let lanSocket = try #require(hub.sockets(tag: "lan").first)
     #expect(lanRequests.first?.url?.absoluteString == lanURL.appending(path: ProtocolV1.wsPath).absoluteString)
-    #expect(lanRequests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer device-token-123")
+    #expect(lanRequests.first?.value(forHTTPHeaderField: "Authorization") == nil)
+    #expect(lanSocket.sentTexts.first.flatMap { decodeJSON($0)["t"]?.stringValue } == "aead.hi")
+    #expect(!lanSocket.sentTexts.contains { $0.contains("device-token-123") })
     #expect(lanRequests.first?.url?.query == nil)
     #expect(lanSocket.sentMethods == [ProtocolV1.Method.hello])
     #expect(hub.sockets(tag: "relay").first?.wasCancelled == true)
@@ -734,6 +794,8 @@ struct DirectUpgradeTests {
     let promptSentOnRelay = await waitForCondition { hub.sockets(tag: "relay").first?.sentMethods.contains(ProtocolV1.Method.sessionPrompt) == true }
     #expect(promptSentOnRelay)
     #expect(await client.pendingBusinessWriteCount() == 1)
+    #expect(await client.selectRouteMode(.lanOnly) == false)
+    #expect(await client.routeDiagnostics().mode == .automatic)
     hub.answerManualHellos()
 
     let upgradeResult = await upgradeTask.value
@@ -991,12 +1053,12 @@ struct DirectUpgradeTests {
     let lanSocket = try #require(hub.sockets(tag: "lan").first)
     #expect(lanSocket.sentMethods == [ProtocolV1.Method.hello])
 
-    lanSocket.push(.string(#"{"t":"ev","seq":1,"m":"test.tick","p":{}}"#))
+    hub.pushToSocket(lanSocket, text: #"{"t":"ev","seq":1,"m":"test.tick","p":{}}"#)
     #expect(await waitForCondition { tape.eventSeqs().last == 1 && tape.eventSeqs().count == 3 })
 
-    lanSocket.push(.string(try Envelope.ping(ts: 4242)))
+    hub.pushToSocket(lanSocket, text: try Envelope.ping(ts: 4242))
     #expect(await waitForCondition {
-      lanSocket.sentTexts.contains { text in
+      lanSocket.plainSentTexts.contains { text in
         let body = decodeJSON(text)
         return body["t"]?.stringValue == "pong" && body["ts"]?.doubleValue == 4242
       }

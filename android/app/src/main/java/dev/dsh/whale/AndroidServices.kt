@@ -187,6 +187,7 @@ class AndroidServices(
         val relay = host.relayOrigin?.let { raw -> runCatching { BridgeClient.normalizeOrigin(raw) }.getOrNull() }
         return BridgeClient(
             originProvider = { normalizedOrigin },
+            edgeContext = appContext,
             fcmEnabled = fcmPush.enabled,
             officialRouteAllowed = { hosts.officialRouteAllowed(host.id) },
             tokenProvider = { hosts.token(host.id) },
@@ -313,8 +314,9 @@ class AndroidServices(
             if (targetOrigin != null) core.origin = targetOrigin
             core.credentials.clear()
             startNewHostStores(core.origin)
-        } else if (core.credentials.load() != null) {
+        } else {
             core.credentials.clear()
+            // Even a live anonymous LAN socket must re-dial with the bootstrap AEAD secret.
             // restart() publishes Closed synchronously; awaitLive cannot read the pre-clear Live socket.
             core.bridge.restart()
         }

@@ -1,0 +1,189 @@
+import CryptoKit
+import Foundation
+
+struct BondLane: Sendable {
+  enum Kind: String, Sendable { case primary, region, udp, tcp, quic }
+  let id = UUID()
+  let kind: Kind
+  let send: @Sendable (String) -> Bool
+}
+
+enum BondEvent: Sendable {
+  case up(BondLane), down(UUID), receive(UUID, String), tick
+}
+
+// State is confined to BridgeClient. All network tasks publish through one bounded stream.
+final class RouteBond {
+  private struct Status {
+    let lane: BondLane
+    let born = Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+    var seenProbe = false
+    var ping = 0, sent: Int64 = 0, last: Int64 = 0, rtt: Int64 = 0, avoid: Int64 = 0
+  }
+  private struct Pending {
+    let packet: String
+    let start: Int64
+    var at: Int64
+    var lane: UUID
+  }
+  private let key: SymmetricKey
+  private var paths: [UUID: Status] = [:]
+  private var waiting: [Int: Pending] = [:]
+  private var buffered: [Int: String] = [:]
+  private var next = 1, outgoing = 0, used = 0, pingID = 0
+  private let events: AsyncStream<BondEvent>.Continuation
+  let stream: AsyncStream<BondEvent>
+  private let primary: UUID
+  private let standby: Bool
+  var detached: Bool { paths[primary] == nil }
+  private var workers: [Task<Void, Never>] = []
+  private(set) var lastKind = BondLane.Kind.primary
+  private(set) var lastRTT: Int64 = 0
+  private var now: Int64 { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
+
+  init?(offer: JSONValue, socket: any BridgeSocket, standby: Bool, allowDirect: Bool = false,
+        startEdge: (BondEdge, BondEdge.Feed) -> [Task<Void, Never>] = { $0.start($1) }) {
+    self.standby = standby
+    guard let raw = offer.string("key"), let bytes = Base64URL.decode(raw), bytes.count == 32 else { return nil }
+    let edges = offer.array("edges").prefix(3).compactMap { BondEdge($0) }
+    let direct = allowDirect ? DirectQUIC(offer["direct"]) : nil
+    guard !edges.isEmpty || direct != nil else { return nil }
+    key = SymmetricKey(data: bytes)
+    let (stream, events) = AsyncStream.makeStream(of: BondEvent.self, bufferingPolicy: .bufferingOldest(512))
+    self.stream = stream; self.events = events
+    let (outbound, writer) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .bufferingOldest(256))
+    let lane = BondLane(kind: .primary, send: { packet in
+      if case .enqueued = writer.yield(packet) { return true }
+      return false
+    })
+    primary = lane.id
+    workers.append(Task {
+      do {
+        for await packet in outbound { try await socket.send(.string(packet)) }
+      } catch { events.yield(.down(lane.id)) }
+    })
+    workers.append(Task {
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        events.yield(.tick)
+      }
+    })
+    paths[lane.id] = Status(lane: lane); probe(lane.id)
+    if let direct { workers.append(direct.start(events)) }
+    for edge in edges { workers.append(contentsOf: startEdge(edge, events)) }
+  }
+
+  func stop() {
+    events.finish(); workers.forEach { $0.cancel() }; workers.removeAll()
+    paths.removeAll(); waiting.removeAll(); buffered.removeAll()
+  }
+  deinit { stop() }
+
+  func primaryLost() -> Bool {
+    paths.removeValue(forKey: primary)
+    return best(0) != nil
+  }
+  func primaryReceive(_ packet: String) { events.yield(.receive(primary, packet)) }
+
+  private func packet(_ type: String, _ n: Int, _ body: String = "") -> String {
+    let input = Data("C.\(type).\(n).\(body)".utf8)
+    let tag = HMAC<SHA256>.authenticationCode(for: input, using: key)
+    return "W1.\(type).\(n).\(Base64URL.encode(Data(tag))).\(body)"
+  }
+  private func best(_ size: Int, except: UUID? = nil) -> Status? {
+    let clock = now
+    var winner: Status?, score = Int64.max
+    if standby, except != primary, let direct = paths[primary], direct.avoid <= clock { return direct }
+    for s in paths.values {
+      let lane = s.lane
+      if lane.id == except || (lane.id != primary && (s.last == 0 || clock - s.last > 25_000)) { continue }
+      if lane.kind == .udp && size > 1200 || lane.kind == .tcp && size > 65536 { continue }
+      let cost: Int64 = lane.kind == .quic ? -2 : (lane.kind == .region ? 10 : (lane.id == primary ? 5 : 0))
+      let rank = (s.rtt == 0 ? 500 : s.rtt) + cost + (s.avoid > clock ? 10000 : 0)
+      if rank < score { score = rank; winner = s }
+    }
+    return winner
+  }
+  func send(_ sealed: String) throws {
+    outgoing += 1
+    let data = packet("d", outgoing, sealed)
+    used += data.utf8.count
+    guard waiting.count < 256, used <= 24 << 20, var selected = best(data.utf8.count) else {
+      throw BridgeClientError.disconnected
+    }
+    if !selected.lane.send(data) {
+      guard let other = best(data.utf8.count, except: selected.lane.id), other.lane.send(data) else {
+        throw BridgeClientError.disconnected
+      }
+      selected = other
+    }
+    waiting[outgoing] = Pending(packet: data, start: now, at: now, lane: selected.lane.id)
+  }
+  private func probe(_ id: UUID) {
+    guard var state = paths[id] else { return }
+    pingID += 1; state.ping = pingID; state.sent = now; paths[id] = state
+    _ = state.lane.send(packet("p", pingID))
+  }
+  func process(_ event: BondEvent) throws -> [String] {
+    switch event {
+    case .up(let lane): paths[lane.id] = Status(lane: lane); probe(lane.id)
+    case .down(let id): paths.removeValue(forKey: id)
+    case .tick:
+      let clock = now
+      for (id, s) in paths {
+        if (s.lane.kind == .udp || s.lane.kind == .tcp) && clock - max(s.last, s.born) > 30000 {
+          paths.removeValue(forKey: id); continue
+        }
+        if clock - s.sent > (s.last == 0 ? 1000 : 10000) { probe(id) }
+      }
+      guard best(0) != nil else { throw BridgeClientError.disconnected }
+      for (n, var item) in waiting {
+        if clock - item.start > 12000 { throw BridgeClientError.disconnected }
+        if let state = paths[item.lane], clock - item.at < max(250, state.rtt * 3) { continue }
+        let size = item.packet.utf8.count
+        guard let other = best(size, except: item.lane) ?? (clock - item.at >= 1200 ? best(size) : nil) else { continue }
+        paths[item.lane]?.avoid = clock + 10000
+        if other.lane.send(item.packet) { item.lane = other.lane.id; item.at = clock; waiting[n] = item }
+      }
+    case .receive(let id, let raw): return try receive(id, raw)
+    }
+    return []
+  }
+
+  private func receive(_ id: UUID, _ raw: String) throws -> [String] {
+    guard let state = paths[id], raw.utf8.count <= 10 << 20 else { return [] }
+    let f = raw.split(separator: ".", maxSplits: 4, omittingEmptySubsequences: false)
+    guard f.count == 5, f[0] == "W1", let n = Int(f[2]), n > 0, String(n) == String(f[2]),
+          f[3].count == 43, let tag = Base64URL.decode(String(f[3])), (f[1] == "d") == !f[4].isEmpty,
+          HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: Data("H.\(f[1]).\(n).\(f[4])".utf8), using: key)
+    else { return [] }
+    switch f[1] {
+    case "p":
+      _ = state.lane.send(packet("r", n))
+      if id != primary, state.last == 0, !state.seenProbe {
+        paths[id]?.seenProbe = true; probe(id)
+      }
+    case "r" where n == state.ping:
+      paths[id]?.last = now; paths[id]?.ping = 0; paths[id]?.rtt = max(1, now - state.sent)
+    case "a":
+      if let sent = waiting.removeValue(forKey: n) {
+        used -= sent.packet.utf8.count; lastKind = state.lane.kind; lastRTT = state.rtt
+      }
+    case "d":
+      guard n < next + 256, f[4].first == "{" else { return [] }
+      if n >= next, buffered[n] == nil {
+        used += f[4].utf8.count
+        guard used <= 24 << 20 else { throw BridgeClientError.disconnected }
+        buffered[n] = String(f[4])
+      }
+      _ = state.lane.send(packet("a", n))
+      var output: [String] = []
+      while let message = buffered.removeValue(forKey: next) {
+        next += 1; used -= message.utf8.count; output.append(message)
+      }
+      return output
+    default: break
+    }
+    return []
+  }
+}

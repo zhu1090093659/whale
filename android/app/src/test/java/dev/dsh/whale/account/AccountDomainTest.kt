@@ -529,6 +529,9 @@ class PairingVaultAndHostLedgerTest {
     fun hostMatchAndBridgePushPureRules() {
         val host = PairedHost("h1", "A", "wss://8957f5eb13560cdc.relay.chatwithai.icu", deviceId = "dev1", pairedAtEpochSeconds = 1, lastUsedAtEpochSeconds = 1)
         assertTrue(HostMatch.sameHost(host, null, "wss://8957f5eb13560cdc.dsh-market.com", null))
+        val dual = host.copy(origin = "ws://192.168.1.7:8099", relayOrigin = host.origin)
+        assertFalse(HostMatch.sameHost(dual, dual.origin, "wss://bbbbbbbbbbbbbbbb.dsh-market.com", null))
+        assertTrue(HostMatch.sameHost(dual, dual.origin, "wss://8957f5eb13560cdc.dsh-market.com", null))
         assertEquals("ws://192.168.1.2:8099", HostMatch.dialable("http://192.168.1.2:8099"))
 
         val reg = BridgePushRegistration.create(
