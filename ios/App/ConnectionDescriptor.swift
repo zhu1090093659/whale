@@ -13,23 +13,16 @@ struct ConnectionDescriptor: Sendable, Equatable {
   }
   @MainActor
   static func current() -> ConnectionDescriptor {
-    let stored = resolveStored()
-    let launched = ProcessInfo.processInfo.environment[environmentKey].flatMap(normalise)
-    let pair = OriginFailover.standard(stored: stored, relay: recordedRelay(), launched: launched)
-    return ConnectionDescriptor(origin: pair.relay, lan: pair.lan, pinned: pair.pinned)
-  }
-  @MainActor
-  private static func recordedRelay() -> URL? {
     let ledger = HostLedger()
-    guard let active = ledger.active else { return OriginLedger.relay() ?? AppModel.defaultOrigin }
-    return active.relayOrigin.flatMap(normalise)
-  }
-  @MainActor
-  private static func resolveStored() -> URL {
-    if let value = UserDefaults.standard.string(forKey: originKey), let url = normalise(value) { return url }
-    if let value = ProcessInfo.processInfo.environment[environmentKey],
-       let url = normalise(value) { return url }
-    return AppModel.defaultOrigin
+    let launched = ProcessInfo.processInfo.environment[environmentKey].flatMap(normalise)
+    let plan = OriginFailover.ledgerPlan(
+      active: ledger.active,
+      storedOrigin: UserDefaults.standard.string(forKey: originKey),
+      relayInDefaults: OriginLedger.relay(),
+      defaultOrigin: AppModel.defaultOrigin,
+      launchedOrigin: launched)
+    let pair = plan.pair
+    return ConnectionDescriptor(origin: pair.relay, lan: pair.lan, pinned: pair.pinned)
   }
   static func normalise(_ text: String) -> URL? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

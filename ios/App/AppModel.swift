@@ -67,10 +67,18 @@ final class AppModel {
       DebugLaunchHooks.seedHostsIfAsked(ledger: hosts, log: log)
       DebugLaunchHooks.standOnStaleHostIfAsked(ledger: hosts, log: log)
     #endif
-    let resolved = Self.resolveOrigin()
-    let pair = Self.pair(stored: resolved, relay: Self.recordedRelay(hosts))
+    let plan = OriginFailover.ledgerPlan(
+      active: hosts.active,
+      storedOrigin: UserDefaults.standard.string(forKey: Self.originKey),
+      relayInDefaults: OriginLedger.relay(),
+      defaultOrigin: Self.defaultOrigin,
+      launchedOrigin: Self.launchedOrigin())
+    let resolved = plan.activeOrigin
+    let pair = plan.pair
     activeOrigin = resolved
     originDraft = resolved.absoluteString
+    Self.storeOrigin(resolved)
+    OriginLedger.setRelay(pair.relay)
     relayOrigin = pair.relay
     lanOrigin = pair.lan
     let root = LaunchCache.makeDefault()
@@ -99,7 +107,7 @@ final class AppModel {
       relayTier: Self.relayTierPolicy(account: whaleAccount),
       log: log,
       secrets: secrets,
-      credentialVault: HostCredentialVault(hostID: hosts.activeID, secrets: secrets),
+      credentialVault: HostCredentialVault(hostID: plan.credentialHostID, secrets: secrets),
       launchCache: cache
     )
     store = wired.sessions
@@ -115,21 +123,10 @@ final class AppModel {
     attachBilling()
     accountGate.attach(account)
   }
-  private static func resolveOrigin() -> URL {
-    if let value = UserDefaults.standard.string(forKey: originKey),
-       let url = normalise(value) { return url }
-    if let value = ProcessInfo.processInfo.environment["DSH_REMOTE_ORIGIN"],
-       let url = normalise(value) { return url }
-    return defaultOrigin
-  }
   private static func storeOrigin(_ url: URL) { UserDefaults.standard.set(url.absoluteString, forKey: originKey) }
   var pair: OriginFailover { OriginFailover(relay: relayOrigin, lan: lanOrigin) }
   private static func pair(stored: URL, relay: URL?) -> OriginFailover {
     OriginFailover.standard(stored: stored, relay: relay, launched: launchedOrigin())
-  }
-  private static func recordedRelay(_ hosts: HostLedger) -> URL? {
-    guard let active = hosts.active else { return OriginLedger.relay() ?? defaultOrigin }
-    return active.relayOrigin.flatMap(normalise)
   }
   private static func launchedOrigin() -> URL? {
     let arguments = ProcessInfo.processInfo.arguments
@@ -276,22 +273,29 @@ final class AppModel {
     Task { @MainActor in
       await adoptHostsFromAccount()
       guard case .restored(let snapshot) = await vaultBridge.adopt() else { return }
-      if let legacy = ledger.hosts.first(where: { $0.vaultHostID.isEmpty }) {
+      let target: PairedHost? = OriginFailover.hostMatchingVaultOrigin(snapshot.origin, in: ledger.hosts)
+        ?? (ledger.hosts.count == 1 ? ledger.hosts.first(where: { $0.vaultHostID.isEmpty }) : nil)
+      if let target {
         do {
-          try HostCredentialVault(hostID: legacy.id, secrets: secrets)
+          try HostCredentialVault(hostID: target.id, secrets: secrets)
             .saveDeviceToken(snapshot.deviceToken, deviceID: snapshot.deviceID)
         } catch {
-          log.write("VAULT", "the account's pairing was not kept for \(legacy.alias): "
+          log.write("VAULT", "the account's pairing was not kept for \(target.alias): "
             + Self.sentence(for: error))
         }
+      } else {
+        log.write("VAULT", "the account's legacy pairing names no saved host; no host credential overwritten")
+      }
+      // A vault address only becomes LAN on a store serving that same host; never cross-dial on another host's token.
+      guard let active = ledger.active, OriginFailover.host(active, matches: snapshot.origin) else {
+        await store.adoptStoredToken()
+        log.write("VAULT", "saved vault address is not the active host; main link origin kept on \(ledger.active?.alias ?? "ledger")")
+        return
       }
       await store.adoptStoredToken()
       let adoption = VaultAdoption(relay: relayOrigin, lan: lanOrigin, vault: snapshot.origin, launched: Self.launchedOrigin())
       log.write("VAULT", adoption.sentence)
-      guard adoption.reason == .adoptedAsLan, adoption.lan != lanOrigin else {
-        Self.storeOrigin(activeOrigin)
-        return
-      }
+      guard adoption.reason == .adoptedAsLan, adoption.lan != lanOrigin else { return }
       lanOrigin = adoption.lan
       if let lan = adoption.lan {
         activeOrigin = lan
@@ -425,20 +429,28 @@ final class AppModel {
     }
     originError = nil
     originDraft = url.absoluteString
-    if LaunchCache.namesSameHost(activeOrigin, url) {
-      let pair = Self.pair(stored: url, relay: Self.recordedRelay(ledger))
-      relayOrigin = pair.relay
-      lanOrigin = pair.lan
-      log.write("APP", "origin names the same host (\(url.absoluteString)); reconnecting, saved copies kept")
-      await store.adoptLANAddress(pair.lan)
-      store.reconnect()
-      return
-    }
-    if let known = ledger.hosts.first(where: { host in
-      Self.normalise(host.origin).map { LaunchCache.namesSameHost($0, url) } ?? false
-    }), known.id != ledger.activeID {
+    if let known = ledger.hosts.first(where: { OriginFailover.host($0, matches: url) }), known.id != ledger.activeID {
       log.write("APP", "\(url.absoluteString) names \(known.alias); switching to it")
       await switchHost(to: known.id)
+      return
+    }
+    if let active = ledger.active, OriginFailover.host(active, matches: url) {
+      ledger.updateOrigin(url.absoluteString, for: active.id)
+      ledgerWrote()
+      let updated = ledger.host(id: active.id) ?? active
+      let pair = Self.pair(for: updated)
+      relayOrigin = pair.relay
+      lanOrigin = pair.lan
+      activeOrigin = url
+      Self.storeOrigin(url)
+      log.write("APP", "origin of \(active.alias) updated to \(url.absoluteString); credential stays on \(active.id)")
+      rebuildGeneration &+= 1
+      await rebuildStores(
+        pair: pair,
+        credentialVault: HostCredentialVault(hostID: active.id, secrets: secrets),
+        cache: cacheRoot?.forHost(active.id),
+        generation: rebuildGeneration,
+        reason: "active host origin updated")
       return
     }
     let pair = Self.pair(stored: url, relay: nil)
@@ -730,12 +742,7 @@ final class AppModel {
     }
   }
   private static func pair(for host: PairedHost) -> OriginFailover {
-    let relay = host.relayOrigin.flatMap(normalise)
-    let stored = normalise(host.origin) ?? relay ?? defaultOrigin
-    let launched = launchedOrigin().flatMap { named in
-      LaunchCache.namesSameHost(named, stored) ? named : nil
-    }
-    return OriginFailover.standard(stored: stored, relay: relay, launched: launched)
+    OriginFailover.forHost(host, launched: launchedOrigin(), fallback: defaultOrigin)
   }
   private var pushRegistrar: PushRegistrar? { PushRegistrar.current }
   private static func sentence(for error: any Error) -> String {
