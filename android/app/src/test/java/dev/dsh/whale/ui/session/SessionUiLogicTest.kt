@@ -754,6 +754,37 @@ class SessionUiLogicTest {
     }
 
     @Test
+    fun imDeliveredUserPromptIsPersonSpeechNotMachineNote() {
+        val imText = """
+            <im-chat key="lark:cli_x|oc_y" source="im-connector:bot-1" type="direct" />
+            <im-message seq="1" from="ou_user" time="16:43">整理一下Agent决策记录 &amp; 协作记录</im-message>
+        """.trimIndent()
+        val imRow = TranscriptItem(TranscriptItem.Kind.USER, imText, id = "im1", fromPerson = false, sourceKind = "im")
+        assertEquals(TranscriptItem.Author.PERSON, imRow.author)
+        assertFalse(isMachineNote(imRow))
+        assertEquals("整理一下Agent决策记录 & 协作记录", imRow.displayText)
+
+        fun tool(id: String) = TimelineItem.Row(
+            TranscriptItem(
+                TranscriptItem.Kind.TOOL_CALL, "{}", id = id,
+                card = dev.dsh.whale.session.model.ToolCard(
+                    "read", id, status = dev.dsh.whale.session.model.ToolCard.Status.OK,
+                ),
+            ),
+        )
+        val groups = toolRunGroups(listOf(tool("t1"), tool("t2"), TimelineItem.Row(imRow), tool("t3")))
+        assertEquals(1, groups.size)
+        assertEquals(listOf("row/t1", "row/t2"), groups[0].members.map { it.key })
+
+        val selfRow = TranscriptItem(TranscriptItem.Kind.USER, "<im-message self=\"true\">bot</im-message>", sourceKind = "im")
+        assertEquals(TranscriptItem.Author.HOST, selfRow.author)
+        val meterRow = TranscriptItem(TranscriptItem.Kind.USER, "[METER | ctx=1k]", sourceKind = "runtime-meter")
+        assertTrue(isMachineNote(meterRow))
+        val multi = "<im-message seq=\"1\" from=\"A\">&lt;a&gt;</im-message>\n<im-message seq=\"2\" from=\"B\">&amp;lt;</im-message>"
+        assertEquals("<a>\n&lt;", ImMessageEnvelope.displayBody(multi))
+    }
+
+    @Test
     fun nonDeepSeekBalanceRefusalIsNotAnError() {
         fun refusal(code: String) = UsageBalance.Unsupported(UsageBalanceRefusal("p1", code))
         assertFalse(showsUsageBalanceError(refusal(UsageBalanceRefusalCode.NOT_DEEPSEEK_ROUTE)))

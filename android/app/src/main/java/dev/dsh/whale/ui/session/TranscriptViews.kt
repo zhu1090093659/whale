@@ -598,14 +598,14 @@ private fun ProseItemCard(
     val isReply = item.kind == TranscriptItem.Kind.ASSISTANT
     var revealed by remember(item.id) { mutableStateOf(false) }
     val queued = waitsForTurn && item.delivery == null
-    val extraAttachments = remember(item.text, item.attachmentList) { OffloadedImages.attachmentsOutsideInline(item.text, item.attachmentList) }
+    val extraAttachments = remember(item.displayText, item.attachmentList) { OffloadedImages.attachmentsOutsideInline(item.displayText, item.attachmentList) }
     val body: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (extraAttachments.isNotEmpty()) {
                 MessageAttachmentsRow(attachments = extraAttachments, sessionStore = sessionStore, state = state)
             }
-            if (item.text.isNotBlank()) {
-                ProseSegments(body = item.text, markdown = isReply, sessionStore = sessionStore, state = state, sessionId = sessionId)
+            if (item.displayText.isNotBlank()) {
+                ProseSegments(body = item.displayText, markdown = isReply, sessionStore = sessionStore, state = state, sessionId = sessionId)
             }
             if (item.delivery != null) DeliveryStatusRow(item = item, state = state, sessionStore = sessionStore)
         }

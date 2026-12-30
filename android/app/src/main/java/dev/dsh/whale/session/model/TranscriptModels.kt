@@ -447,6 +447,86 @@ data class MessageActor(
     }
 }
 
+/**
+ * Parses the envelope rendered by dsh-im for source.kind == "im" user rows:
+ * an optional <im-chat ... /> header followed by <im-message ...>escaped body</im-message> elements.
+ * Pure JVM parser mirroring iOS IMMessageEnvelope.
+ */
+class ImMessageEnvelope private constructor(
+    val parts: List<Part>,
+) {
+    data class Part(val sender: String?, val time: String?, val isSelf: Boolean, val body: String)
+
+    companion object {
+        fun parse(text: String): ImMessageEnvelope? {
+            val parts = ArrayList<Part>()
+            var cursor = 0
+            while (true) {
+                val open = text.indexOf("<im-message", cursor)
+                if (open < 0) break
+                val afterName = open + "<im-message".length
+                val boundary = text.getOrNull(afterName)
+                if (boundary == null || (boundary != '>' && !boundary.isWhitespace())) {
+                    cursor = afterName
+                    continue
+                }
+                val tagEnd = text.indexOf('>', afterName)
+                if (tagEnd < 0) break
+                val attrs = text.substring(afterName, tagEnd)
+                val bodyStart = tagEnd + 1
+                val close = text.indexOf("</im-message>", bodyStart)
+                if (close < 0) break
+                parts += Part(
+                    sender = attribute("from", attrs)?.let(::unescape),
+                    time = attribute("time", attrs),
+                    isSelf = attribute("self", attrs) == "true",
+                    body = unescape(text.substring(bodyStart, close)).trim(),
+                )
+                cursor = close + "</im-message>".length
+            }
+            return if (parts.isEmpty()) null else ImMessageEnvelope(parts)
+        }
+
+        fun isHumanUser(text: String): Boolean {
+            val env = parse(text) ?: return true
+            return env.parts.any { !it.isSelf }
+        }
+
+        fun displayBody(text: String): String {
+            val env = parse(text) ?: return text
+            val bodies = env.parts.map { it.body }.filter { it.isNotEmpty() }
+            return if (bodies.isEmpty()) text else bodies.joinToString("\n")
+        }
+
+        private fun attribute(name: String, attributes: String): String? {
+            var i = 0
+            val n = attributes.length
+            while (i < n) {
+                while (i < n && attributes[i].isWhitespace()) i++
+                val eq = attributes.indexOf('=', i)
+                if (eq < 0 || eq == i) return null
+                val key = attributes.substring(i, eq)
+                if (key.any { it.isWhitespace() }) return null
+                val quoteIdx = eq + 1
+                if (quoteIdx >= n || attributes[quoteIdx] != '"') return null
+                val valueStart = quoteIdx + 1
+                val closeQuote = attributes.indexOf('"', valueStart)
+                if (closeQuote < 0) return null
+                if (key == name) return attributes.substring(valueStart, closeQuote)
+                i = closeQuote + 1
+            }
+            return null
+        }
+
+        private fun unescape(value: String): String =
+            if (!value.contains('&')) value else value
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&amp;", "&")
+    }
+}
+
 data class TranscriptItem(
     val kind: Kind,
     val text: String,
@@ -491,6 +571,7 @@ data class TranscriptItem(
     }
 
     val isFromPerson: Boolean get() = fromPerson == true
+    val displayText: String get() = if (sourceKind == "im") ImMessageEnvelope.displayBody(text) else text
     val isLiveThought: Boolean get() = kind == Kind.REASONING && streaming
     val attachmentList: List<MessageAttachment> get() = attachments ?: emptyList()
     val header: String get() = listOf(toolName, callId).filter { it.isNotEmpty() }.joinToString(" ")
@@ -504,6 +585,7 @@ data class TranscriptItem(
                 "user", "user-approval" ->
                     if (InjectedContext.isInjected(text, sourceKind)) Author.HOST else Author.PERSON
                 "ptc-mode", "tool", "tool-result", "tool-jobs" -> Author.TOOL
+                "im" -> if (kind == Kind.USER && ImMessageEnvelope.isHumanUser(text)) Author.PERSON else Author.HOST
                 "model", "agent-message", "subagent-settled" -> Author.AGENT
                 null -> when (kind) {
                     Kind.USER -> if (isFromPerson) Author.PERSON else Author.HOST

@@ -720,7 +720,7 @@ fun turnExcerpts(rows: List<TranscriptItem>, anchors: List<TurnAnchor>): Map<Str
         if (personText != null) continue
         val row = rows[rowIndex]
         if (anyText != null && row.author != TranscriptItem.Author.PERSON) continue
-        val trimmed = row.text.take(240).trim()
+        val trimmed = row.displayText.take(240).trim()
         if (trimmed.isEmpty()) continue
         if (anyText == null) anyText = trimmed
         if (row.author == TranscriptItem.Author.PERSON) personText = trimmed
