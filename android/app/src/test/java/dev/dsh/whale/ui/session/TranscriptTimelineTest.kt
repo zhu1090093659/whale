@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -127,19 +128,21 @@ class TranscriptTimelineTest {
         thought().assertDoesNotExist()
         header(3).assertIsDisplayed()
         rule.onNodeWithText("text of next").assertIsDisplayed()
-        // More tools in the same turn turn the apparent answer into progress, without reopening the sheet.
+        // More tools in the same turn must not absorb an assistant message into folded process content.
         rule.runOnIdle { state = state.copy(transcript = state.transcript + tool("four") + tool("five")) }
         thought().assertDoesNotExist()
-        rule.onNodeWithText("text of next").assertDoesNotExist()
-        header(3).assertDoesNotExist()
-        header(5).performClick()
+        rule.onNodeWithText("text of next").assertIsDisplayed()
+        header(3).assertIsDisplayed()
+        header(2).assertIsDisplayed()
+        header(3).performClick()
         thought().assertIsDisplayed()
         rule.onNodeWithText("text of next").assertIsDisplayed()
         rule.onNodeWithText(context.getString(R.string.session_activity_done)).performClick()
         val prompt = row("new", TranscriptItem.Kind.USER, source = "user").item
         rule.runOnIdle { state = state.copy(transcript = state.transcript + prompt + tool("six") + tool("seven")) }
-        header(5).assertIsDisplayed()
-        header(2).assertIsDisplayed()
+        header(3).assertIsDisplayed()
+        rule.onAllNodesWithText(context.getString(R.string.session_activity_more, context.getString(R.string.session_tool_kind_command), 2))
+            .assertCountEquals(2)
         rule.onNodeWithText("text of new").assertIsDisplayed()
     }
 

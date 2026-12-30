@@ -462,7 +462,7 @@ class ScreenRenderTest(private val dark: Boolean) {
         rule.onNode(hasText("Jump to a turn")).assertDoesNotExist()
     }
 
-    @Test fun conversationSingleThoughtAndProgressKeepTheFinalReplyVisible() {
+    @Test fun conversationSingleThoughtAndTrailingAssistantReportsStayVisible() {
         showConversation(workState(
             TranscriptItem(TranscriptItem.Kind.REASONING, "先确认名称和构建号。", id = "r", turn = 1),
             TranscriptItem(TranscriptItem.Kind.ASSISTANT, "本次构建包含 Android 和 iOS 两个平台。", id = "a", turn = 1),
@@ -471,15 +471,15 @@ class ScreenRenderTest(private val dark: Boolean) {
             call("work", "bash", "{}", done = false).copy(turn = 2),
             TranscriptItem(TranscriptItem.Kind.ASSISTANT, "Android 构建已通过。iOS 还在等待可用的构建机器。", id = "final", turn = 2),
         ).afterTurnEnd("s1", false))
-        rule.onNode(hasText("我先查看 CI 状态。")).assertDoesNotExist()
+        rule.onNode(hasText("我先查看 CI 状态。")).assertIsDisplayed()
         rule.onNode(hasText("先确认名称和构建号。")).assertDoesNotExist()
         rule.onNode(hasText("Android 构建已通过。iOS 还在等待可用的构建机器。")).assertIsDisplayed()
         rule.onNode(spinner).assertDoesNotExist()
         shoot("conversation-folded")
         tapText("思考过程"); awaitText("先确认名称和构建号。")
-        tapText("完成"); tapText("运行命令"); awaitText("我先查看 CI 状态。")
+        tapText("完成"); tapText("运行命令"); awaitText("未收到结果")
         rule.onNode(spinner).assertDoesNotExist()
-        awaitText("未收到结果")
+        tapText("完成"); awaitText("我先查看 CI 状态。")
     }
 
     private val spinner = SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate)

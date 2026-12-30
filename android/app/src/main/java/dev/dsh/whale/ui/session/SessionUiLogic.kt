@@ -561,7 +561,7 @@ fun isMachineNote(item: TranscriptItem): Boolean = when (item.kind) {
     else -> false
 }
 
-private fun isProcessRow(entry: TimelineItem, progress: Boolean = false): Boolean {
+private fun isProcessRow(entry: TimelineItem): Boolean {
     val row = entry as? TimelineItem.Row ?: return false
     val item = row.item
     if (row.waitsForTurn || item.task != null || item.jobNotice != null || item.delivery != null) return false
@@ -569,7 +569,7 @@ private fun isProcessRow(entry: TimelineItem, progress: Boolean = false): Boolea
     // Older cached rows have only the offload placeholder; it is still a picture, not host boilerplate.
     if (OffloadedImages.hasImages(item.text)) return false
     if (item.card != null) return item.card.name != "ui.present"
-    return progress || item.kind == TranscriptItem.Kind.REASONING || isMachineNote(item) || InjectedContext.isInjected(item.text, item.sourceKind)
+    return item.kind == TranscriptItem.Kind.REASONING || isMachineNote(item) || InjectedContext.isInjected(item.text, item.sourceKind)
 }
 
 /** Edge per entry, null for entries that are not process rows. A subagent thread hangs below its call, so it closes the run. */
@@ -600,10 +600,8 @@ fun activityLayout(
     turnActive: Boolean,
     questionCalls: Set<String> = emptySet(),
 ): ActivityLayout {
-    // Work after prose makes it a progress update. Trailing reply blocks and a new prompt stay visible.
-    val progress = HashSet<String>()
+    // Assistant prose is always chat content. Only live process rows in the current unfinished phase animate.
     val live = HashSet<String>()
-    var laterWork = false
     var tail = turnActive
     var turn: Int? = null
     for (row in entries.asReversed()) {
@@ -611,19 +609,11 @@ fun activityLayout(
         val item = row.item
         if ((turn != null && item.turn != null && turn != item.turn) ||
             (item.kind == TranscriptItem.Kind.USER && item.author == TranscriptItem.Author.PERSON)) {
-            laterWork = false
             tail = false
         }
         turn = item.turn ?: turn
         if (tail && (item.streaming || item.card?.status == ToolCard.Status.RUNNING)) live += row.key
-        when (item.kind) {
-            TranscriptItem.Kind.ASSISTANT -> {
-                if (laterWork && !item.streaming) progress += row.key
-                tail = false
-            }
-            TranscriptItem.Kind.REASONING, TranscriptItem.Kind.TOOL_CALL, TranscriptItem.Kind.TOOL_RESULT -> laterWork = true
-            else -> Unit
-        }
+        if (item.kind == TranscriptItem.Kind.ASSISTANT) tail = false
     }
 
     val groups = ArrayList<ToolRunGroup>()
@@ -636,7 +626,7 @@ fun activityLayout(
         groupTurn = null
     }
     for (entry in entries) {
-        if (entry !is TimelineItem.Row || entry.thread != null || !isProcessRow(entry, entry.key in progress)) {
+        if (entry !is TimelineItem.Row || entry.thread != null || !isProcessRow(entry)) {
             flush()
             continue
         }

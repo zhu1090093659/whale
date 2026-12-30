@@ -705,7 +705,7 @@ class SessionUiLogicTest {
     }
 
     @Test
-    fun activityFoldsSinglesAndProgressButOnlyTheCurrentUnfinishedPhaseAnimates() {
+    fun activityFoldsOnlyProcessRowsButOnlyTheCurrentUnfinishedPhaseAnimates() {
         fun tool(id: String, running: Boolean = false) = TimelineItem.Row(
             TranscriptItem(
                 TranscriptItem.Kind.TOOL_CALL, "", id = id,
@@ -717,9 +717,11 @@ class SessionUiLogicTest {
         val assistant = { id: String -> TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.ASSISTANT, "reply", id = id)) }
         val thought = { id: String -> TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.REASONING, "thinking", id = id)) }
         val entries = listOf(assistant("a1"), tool("t1", running = true), thought("r1"), tool("t2"), assistant("final"))
-        val group = activityLayout(entries, turnActive = true).groups.single()
-        assertEquals("row/a1", group.key)
-        assertEquals(listOf("row/a1", "row/t1", "row/r1", "row/t2"), group.members.map { it.key })
+        val layout = activityLayout(entries, turnActive = true)
+        val group = layout.groups.single()
+        assertEquals("row/t1", group.key)
+        assertEquals(listOf("row/t1", "row/r1", "row/t2"), group.members.map { it.key })
+        assertTrue(layout.groups.none { group -> group.members.any { it.item.kind == TranscriptItem.Kind.ASSISTANT } })
         assertEquals(2, group.toolCount)
         assertFalse(group.running)
         assertEquals(1, activityLayout(listOf(thought("r2"), tool("solo")), false).groups.single().toolCount)
