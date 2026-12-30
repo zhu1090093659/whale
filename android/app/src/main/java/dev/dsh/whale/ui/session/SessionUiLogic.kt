@@ -34,6 +34,7 @@ import dev.dsh.whale.session.model.SlashCommandItem
 import dev.dsh.whale.session.model.StepTiming
 import dev.dsh.whale.session.model.SubagentThread
 import dev.dsh.whale.session.model.TokenUsage
+import dev.dsh.whale.session.model.ToolCard
 import dev.dsh.whale.session.model.TopicThreadAnchors
 import dev.dsh.whale.session.model.TopicThreadPlacement
 import dev.dsh.whale.session.model.UsageBalance
@@ -560,7 +561,7 @@ fun isMachineNote(item: TranscriptItem): Boolean = when (item.kind) {
     else -> false
 }
 
-private fun isProcessRow(entry: TimelineItem): Boolean {
+private fun isProcessRow(entry: TimelineItem, progress: Boolean = false): Boolean {
     val row = entry as? TimelineItem.Row ?: return false
     val item = row.item
     if (row.waitsForTurn || item.task != null || item.jobNotice != null || item.delivery != null) return false
@@ -568,12 +569,12 @@ private fun isProcessRow(entry: TimelineItem): Boolean {
     // Older cached rows have only the offload placeholder; it is still a picture, not host boilerplate.
     if (OffloadedImages.hasImages(item.text)) return false
     if (item.card != null) return item.card.name != "ui.present"
-    return item.kind == TranscriptItem.Kind.REASONING || isMachineNote(item) || InjectedContext.isInjected(item.text, item.sourceKind)
+    return progress || item.kind == TranscriptItem.Kind.REASONING || isMachineNote(item) || InjectedContext.isInjected(item.text, item.sourceKind)
 }
 
 /** Edge per entry, null for entries that are not process rows. A subagent thread hangs below its call, so it closes the run. */
 fun runEdges(entries: List<TimelineItem>): List<RunEdge?> {
-    val process = entries.map(::isProcessRow)
+    val process = entries.map { isProcessRow(it) }
     return entries.indices.map { index ->
         if (!process[index]) return@map null
         val opens = index == 0 || !process[index - 1] || (entries[index - 1] as? TimelineItem.Row)?.thread != null
@@ -582,46 +583,75 @@ fun runEdges(entries: List<TimelineItem>): List<RunEdge?> {
     }
 }
 
-/** Adjacent steps share one activity sheet. Interactive rows and thread anchors stay in the chat. */
-data class ToolRunGroup(val key: String, val members: List<TimelineItem.Row>) {
+/** Only the newest unfinished phase of a live turn may animate. A missing tool result is not proof of work. */
+data class ToolRunGroup(val key: String, val members: List<TimelineItem.Row>, val running: Boolean) {
     val expansionKey: String = members.firstOrNull { it.item.callId.isNotEmpty() }
         ?.let { "call/${it.item.callId}" } ?: key
     val toolCount: Int get() = members.count { it.item.card != null }
-    val running: Boolean get() = members.any {
-        it.item.isLiveThought || it.item.card?.status == dev.dsh.whale.session.model.ToolCard.Status.RUNNING
-    }
 }
 
-fun toolRunGroups(entries: List<TimelineItem>): List<ToolRunGroup> {
+data class ActivityLayout(val groups: List<ToolRunGroup>, val liveKeys: Set<String>) {
+    fun displayItem(row: TimelineItem.Row): TranscriptItem =
+        if (row.item.streaming && row.key !in liveKeys) row.item.copy(streaming = false) else row.item
+}
+
+fun activityLayout(
+    entries: List<TimelineItem>,
+    turnActive: Boolean,
+    questionCalls: Set<String> = emptySet(),
+): ActivityLayout {
+    // Work after prose makes it a progress update. Trailing reply blocks and a new prompt stay visible.
+    val progress = HashSet<String>()
+    val live = HashSet<String>()
+    var laterWork = false
+    var tail = turnActive
+    var turn: Int? = null
+    for (row in entries.asReversed()) {
+        if (row !is TimelineItem.Row || row.waitsForTurn || row.item.delivery != null) continue
+        val item = row.item
+        if ((turn != null && item.turn != null && turn != item.turn) ||
+            (item.kind == TranscriptItem.Kind.USER && item.author == TranscriptItem.Author.PERSON)) {
+            laterWork = false
+            tail = false
+        }
+        turn = item.turn ?: turn
+        if (tail && (item.streaming || item.card?.status == ToolCard.Status.RUNNING)) live += row.key
+        when (item.kind) {
+            TranscriptItem.Kind.ASSISTANT -> {
+                if (laterWork && !item.streaming) progress += row.key
+                tail = false
+            }
+            TranscriptItem.Kind.REASONING, TranscriptItem.Kind.TOOL_CALL, TranscriptItem.Kind.TOOL_RESULT -> laterWork = true
+            else -> Unit
+        }
+    }
+
     val groups = ArrayList<ToolRunGroup>()
     val current = ArrayList<TimelineItem.Row>()
+    var groupTurn: Int? = null
     fun flush() {
-        if (current.size > 1) groups += ToolRunGroup(current.first().key, current.toList())
+        if (current.isEmpty()) return
+        groups += ToolRunGroup(current.first().key, current.toList(), current.any { it.key in live })
         current.clear()
+        groupTurn = null
     }
     for (entry in entries) {
-        if (entry !is TimelineItem.Row || !isProcessRow(entry) || entry.thread != null || entry.item.card?.name == "ask_user_question") {
+        if (entry !is TimelineItem.Row || entry.thread != null || !isProcessRow(entry, entry.key in progress)) {
             flush()
             continue
         }
-        val previous = current.lastOrNull()?.item?.turn
-        if (previous != null && entry.item.turn != null && previous != entry.item.turn) flush()
+        val item = entry.item
+        if (item.card?.name == "ask_user_question" && (item.callId in questionCalls ||
+                (item.card.status == ToolCard.Status.RUNNING && questionCalls.isNotEmpty()))) {
+            flush()
+            continue
+        }
+        if (groupTurn != null && item.turn != null && groupTurn != item.turn) flush()
+        groupTurn = item.turn ?: groupTurn
         current += entry
     }
     flush()
-    return groups
-}
-
-/** Only real speech starts a new phase. Queued prompts, trailing threads and host notices do not. */
-fun currentToolPhase(entries: List<TimelineItem>, byMember: Map<String, ToolRunGroup>): List<ToolRunGroup> = buildList {
-    for (entry in entries.asReversed()) {
-        if (entry !is TimelineItem.Row || entry.waitsForTurn) continue
-        val item = entry.item
-        if (item.delivery != null) continue
-        if (item.kind == TranscriptItem.Kind.ASSISTANT && item.text.isNotBlank()) break
-        if (item.kind == TranscriptItem.Kind.USER && item.author == TranscriptItem.Author.PERSON) break
-        byMember[entry.key]?.takeIf { it.key == entry.key }?.let { add(it) }
-    }
+    return ActivityLayout(groups, live)
 }
 
 /** The last reply of each turn. Only these keep their action row in view; every other message reveals it on a tap. */

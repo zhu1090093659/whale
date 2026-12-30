@@ -166,10 +166,13 @@ fun TranscriptTimeline(
     val shownItems = remember(timelineItems, hiddenKeys) { if (hiddenKeys.isEmpty()) timelineItems else timelineItems.filter { it.key !in hiddenKeys } }
     val footed = remember(timelineItems) { replyEnds(timelineItems) }
     // Built from the shown rows: a hidden first member would take the group's header down with it.
-    val toolGroups = remember(shownItems) { toolRunGroups(shownItems) }
+    val turnActive = state.isLive && state.selectedSessionId == sessionId &&
+        (state.turnRunning || (!state.rosterIsCached && state.openSessionRow?.agentRunning == true))
+    val layout = remember(shownItems, turnActive, sessionId, state.questions) {
+        activityLayout(shownItems, turnActive, state.questions.filter { it.sessionID == sessionId }.mapTo(HashSet()) { it.callID })
+    }
+    val toolGroups = layout.groups
     val toolGroupByMember = remember(toolGroups) { toolGroups.flatMap { group -> group.members.map { it.key to group } }.toMap() }
-    val phase = remember(shownItems) { currentToolPhase(shownItems, toolGroupByMember) }
-    val turnActive = state.turnRunning || state.sessions.any { it.id == sessionId && it.agentRunning }
     val displayItems = remember(timelineItems, toolGroupByMember) {
         timelineItems.filter { entry -> toolGroupByMember[entry.key]?.let { it.key == entry.key } != false }
     }
@@ -179,12 +182,13 @@ fun TranscriptTimeline(
         return displayItems.indexOfFirst { it.key == key }
     }
     var activityKey by remember(sessionId) { mutableStateOf<String?>(null) }
-    val activity = toolGroups.firstOrNull { it.expansionKey == activityKey }
+    val activity = toolGroupByMember[activityKey] ?: toolGroups.firstOrNull { it.expansionKey == activityKey }
     LaunchedEffect(activityKey, activity == null) { if (activity == null) activityKey = null }
     if (activity != null) {
         TurnActivitySheet(activity, onDismiss = { activityKey = null }) { row, edge ->
             TranscriptItemCard(
-                item = row.item, sessionStore = sessionStore, state = state, sessionId = sessionId,
+                item = layout.displayItem(row), sessionStore = sessionStore, state = state, sessionId = sessionId,
+                toolActive = row.key in layout.liveKeys,
                 contextMode = contextMode, onOpenSession = onOpenSession, onOpenQuestions = onOpenQuestions,
                 onForkFromRow = onForkFromRow, edge = edge,
             )
@@ -325,15 +329,15 @@ fun TranscriptTimeline(
                         if (entry.key in hiddenKeys) return@items
                         val group = toolGroupByMember[entry.key]
                         if (group != null) {
-                            val busy = group.running || (turnActive && group in phase)
-                            ActivitySummary(group, busy) { activityKey = group.expansionKey }
+                            ActivitySummary(group) { activityKey = group.expansionKey }
                             return@items
                         }
                         Box(modifier = Modifier.padding(top = 14.dp)) { when (entry) {
                             is TimelineItem.Row -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val inlineSurfaceKey = "$sessionId/${entry.item.callId}"
                                 TranscriptItemCard(
-                                    item = entry.item,
+                                    item = layout.displayItem(entry),
+                                    toolActive = entry.key in layout.liveKeys,
                                     sessionStore = sessionStore,
                                     state = state,
                                     sessionId = sessionId,
@@ -518,6 +522,7 @@ fun TranscriptItemCard(
     onForkFromRow: (TranscriptItem) -> Unit,
     edge: RunEdge = RunEdge.SINGLE,
     keepsFooter: Boolean = false,
+    toolActive: Boolean = true,
 ) {
     val task = item.task
     val jobNotice = item.jobNotice
@@ -539,6 +544,7 @@ fun TranscriptItemCard(
                     state = state,
                     rawText = item.text,
                     onOpenQuestions = onOpenQuestions,
+                    toolActive = toolActive,
                     edge = edge,
                 )
             }
@@ -550,6 +556,17 @@ fun TranscriptItemCard(
                 contextMode == ContextBlockMode.HIDDEN && InjectedContext.isInjected(item.text, item.sourceKind) -> Unit
                 item.kind == TranscriptItem.Kind.REASONING -> ReasoningRow(item = item, edge = edge)
                 isMachineNote(item) && item.attachmentList.isEmpty() && !OffloadedImages.hasImages(item.text) && item.delivery == null -> MachineNoteRow(item = item, edge = edge)
+                item.kind == TranscriptItem.Kind.ASSISTANT && LocalActivityItem.current != null -> {
+                    var expanded by remember(item.id) { mutableStateOf(false) }
+                    ProcessRow(
+                        edge = edge, icon = WhaleIcons.Agent, title = stringResource(R.string.session_role_agent),
+                        expanded = expanded, detail = if (expanded) null else firstLine(item.text),
+                        onToggle = { expanded = !expanded },
+                        content = if (expanded) {
+                            { ProseItemCard(item, sessionStore, state, sessionId, false, false, false, onForkFromRow) }
+                        } else null,
+                    )
+                }
                 else -> ProseItemCard(
                     item = item,
                     sessionStore = sessionStore,
@@ -934,6 +951,7 @@ fun ToolCardView(
     rawText: String,
     onOpenQuestions: () -> Unit,
     edge: RunEdge = RunEdge.SINGLE,
+    toolActive: Boolean = true,
 ) {
     var expanded by remember(callId, card.name) { mutableStateOf(false) }
     val imagePaths = remember(card.blocks) {
@@ -961,7 +979,7 @@ fun ToolCardView(
         titleColor = if (failed) WhaleTheme.colors.danger else WhaleTheme.colors.textMuted,
         status = stringResource(
             when (card.status) {
-                ToolCard.Status.RUNNING -> R.string.session_status_running_state
+                ToolCard.Status.RUNNING -> if (toolActive) R.string.session_status_running_state else R.string.session_activity_unconfirmed
                 ToolCard.Status.FAILED -> R.string.session_status_failed_cd
                 ToolCard.Status.OK -> R.string.session_status_finished_state
             },
@@ -976,14 +994,16 @@ fun ToolCardView(
             }
             Spacer(Modifier.width(6.dp))
             when (card.status) {
-                ToolCard.Status.RUNNING -> RowSpinner()
+                ToolCard.Status.RUNNING -> if (toolActive) RowSpinner() else {
+                    RowMetaText(stringResource(R.string.session_activity_unconfirmed), Modifier.widthIn(max = 112.dp))
+                }
                 ToolCard.Status.FAILED -> Icon(WhaleIcons.Error, contentDescription = null, tint = WhaleTheme.colors.danger, modifier = Modifier.size(15.dp))
                 ToolCard.Status.OK -> Unit
             }
         },
         content = if (!hasContent) null else {
             {
-                if (expanded) ToolCardDetail(card, rawText, sessionId, sessionStore, state)
+                if (expanded) ToolCardDetail(card, rawText, sessionId, sessionStore, state, toolActive)
                 for (path in brokenImages) {
                     val presentation = state.toolImagePresentation(path)
                     val sentence = presentation.sentence ?: continue
@@ -1233,6 +1253,7 @@ private fun SubagentThreadCard(
                             sessionId = thread.childId,
                             contextMode = ContextBlockMode.FOLDED,
                             compact = true,
+                            toolActive = thread.state == SubagentThread.State.RUNNING,
                             waitsForTurn = false,
                             onOpenSession = onOpenSession,
                             onOpenQuestions = onOpenQuestions,

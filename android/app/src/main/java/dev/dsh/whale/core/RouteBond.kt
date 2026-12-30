@@ -16,12 +16,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
-internal class BondLane(val kind: String, val send: (String) -> Boolean) {
+internal class BondLane(val kind: String, val datagramLimit: Int = 1200, val send: (String) -> Boolean) {
     val born = System.nanoTime() / 1_000_000
     var seenProbe = false
     var ping = 0L
     var sent = 0L
-    var last = 0L
+    @Volatile var last = 0L
     var rtt = 0L
     var avoid = 0L
 }
@@ -33,12 +33,14 @@ internal class RouteBond(
     private val directDialer: DirectDialer?,
     primarySend: (String) -> Boolean, private val deliver: (String) -> Unit,
     private val fail: () -> Unit, private val report: (String, Long) -> Unit,
+    private val automatic: AutomaticDirect? = null,
 ) : AutoCloseable {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]) + Dispatchers.IO)
-    private val primary = BondLane("primary", primarySend)
+    private val primary = BondLane("primary", send = primarySend)
     private val key = SecretKeySpec(Base64.getUrlDecoder().decode(requireNotNull(offer.string("key"))).also { require(it.size == 32) }, "HmacSHA256")
     private val edges = offer.array("edges").orEmpty().take(3).mapNotNull { BondEdge.parse(it as? JsonObject, localTest) }
     private val direct = DirectTarget.parse(offer.obj("direct"), localTest)
+    private val autoMode = offer.string("auto")?.takeIf { !standby && (it == "lan" || it == "all") }
     private val queue = Channel<() -> Unit>(512)
     private val lanes = mutableSetOf(primary)
     private class Pending(val raw: String, val start: Long, var lane: BondLane, var at: Long = start)
@@ -68,6 +70,7 @@ internal class RouteBond(
         }
         scope.launch { while (isActive) { delay(100); if (queue.trySend(::tick).isFailure) break } }
         if (direct != null) directDialer?.start(scope, direct, this)
+        if (automatic != null && autoMode != null) scope.launch { automatic.run(autoMode, this@RouteBond) }
         for (edge in edges) edge.start(scope, context, localTest, this)
     }
     fun up(lane: BondLane) { queue.trySend { lanes.add(lane); probe(lane) } }
@@ -126,7 +129,7 @@ internal class RouteBond(
         val now = now()
         if (standby && except !== primary && primary in lanes && primary.avoid <= now) return primary
         return lanes.filter { it !== except && (it === primary || it.last != 0L && now - it.last < 25000) &&
-            (it.kind != "udp" || raw.length <= 1200) && (it.kind != "tcp" || raw.length <= 65536)
+            (it.kind != "udp" || raw.length <= it.datagramLimit) && (it.kind != "tcp" || raw.length <= 65536)
         }.minByOrNull { lane ->
             (lane.rtt.takeIf { it > 0 } ?: 500L) + (if (lane.avoid > now) 10000 else 0) +
                 when (lane.kind) { "primary" -> 5; "region" -> 10; "quic" -> -2; else -> 0 }

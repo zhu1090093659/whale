@@ -356,12 +356,7 @@ internal class TranscriptController(
                     val settled = rows + queued
                     rows = TranscriptStream.settleStreamingRows(settled)
                     updateState { s ->
-                        s.copy(
-                            transcript = rows,
-                            queuedBehindTurn = emptyList(),
-                            turnRunning = queued.isNotEmpty(),
-                            busy = queued.isNotEmpty(),
-                        )
+                        s.afterTurnEnd(sessionId, queued.isNotEmpty()).copy(transcript = rows, queuedBehindTurn = emptyList())
                     }
                     persistCacheLocked(sessionId, readState().lastAlignedSeq, heldBaseline?.marker)
                     turnEndedSession = sessionId

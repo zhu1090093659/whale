@@ -128,6 +128,12 @@ fun BootstrapToken.Companion.parse(raw: String): BootstrapToken? {
             if (direct != null && relay != null) {
                 return BootstrapToken(token, direct.origin, relay.origin, listOf(direct, relay))
             }
+            // Without a LAN hint a custom relay has no recognizable DNS suffix. Keep the public
+            // QR entry as the fallback, not as an already established peer-to-peer connection.
+            if (relay != null && uri.rawPath == ProtocolV1.WS_PATH && uri.rawQuery == null &&
+                !RelaySuffixes.isOfficialOrigin(origin)) {
+                return BootstrapToken(token, relay.origin, relay.origin, listOf(relay))
+            }
         }
         return BootstrapToken(token, origin, candidates = listOfNotNull(origin?.let(RouteCandidate::legacyAuto)))
     }

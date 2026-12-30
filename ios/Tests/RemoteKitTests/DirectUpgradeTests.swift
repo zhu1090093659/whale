@@ -476,6 +476,78 @@ struct DirectUpgradeTests {
   private let secondRelayURL = URL(string: "wss://8957f5eb13560cdc.dsh-market.com")!
   private let lanURL = URL(string: "ws://192.168.31.220:64302")!
 
+  @Test("Automatic paths require an explicit offer on an eligible relay, not a standby or a legacy peer")
+  func autoDirectOffer() throws {
+    let fake = FakeBridgeSocket(taskIdentifier: 18)
+    let key = Base64URL.encode(Data(repeating: 7, count: 32))
+    let offer: JSONValue = .object(["key": .string(key), "edges": .array([]), "auto": .string("all")])
+    let old = RouteBond(offer: offer, socket: fake, standby: false)
+    let standby = RouteBond(offer: offer, socket: fake, standby: true, allowAuto: true)
+    #expect(old == nil && standby == nil)
+    let bond = try #require(RouteBond(offer: offer, socket: fake, standby: false, allowAuto: true))
+    defer { bond.stop() }
+    #expect(bond.lastKind == .primary)
+    #expect(!bond.primaryLost())
+  }
+
+  @Test("Direct candidates exclude metadata, private wide-area endpoints, broadcast and off-link LAN")
+  func autoDirectAddresses() throws {
+    let subnet = try #require(SubnetPrefix(cidr: "192.168.1.0/24"))
+    let lan = try #require(IPAddressInfo.parseIPv4Strict("192.168.1.5"))
+    #expect(AutoDirectIP.onLink(lan, [subnet]))
+    #expect(!AutoDirectIP.isPublic(lan))
+    for raw in ["192.168.1.0", "192.168.1.255", "192.168.2.1", "127.0.0.1", "169.254.169.254",
+                "100.64.0.2", "203.0.113.1", "198.18.0.5", "224.0.0.1", "::1", "::ffff:7f00:1",
+                "fd00::1", "fe80::2", "2001:db8::1", "2002:7f00:1::1"] {
+      let ip = try #require(IPAddressInfo.parseAddress(host: raw))
+      #expect(!AutoDirectIP.onLink(ip, [subnet]))
+      #expect(!AutoDirectIP.isPublic(ip))
+    }
+    for raw in ["8.8.8.8", "2606:4700:4700::1111"] {
+      let ip = try #require(IPAddressInfo.parseAddress(host: raw))
+      #expect(AutoDirectIP.isPublic(ip))
+    }
+  }
+
+  @Test("Discovery can omit FINGERPRINT but must reject a stale transaction or an invalid fingerprint")
+  func autoDirectBinding() throws {
+    let tx = Data(repeating: 3, count: 12)
+    let ip = try #require(IPAddressInfo.parseIPv4Strict("8.8.8.8"))
+    let mapped = UdpMappedAddress(ip: ip, port: 7711)
+    var signed = try STUNWire.encodeBindingSuccess(transactionID: tx, mapped: mapped)
+    var plain = Data(signed.dropLast(8))
+    plain[3] -= 8
+    let parsed = try STUNWire.discoveryBinding(plain, transactionID: tx)
+    #expect(parsed == mapped)
+    let strict = try? STUNWire.parseBindingResponse(plain, expectedTransactionID: tx)
+    #expect(strict == nil)
+    let stale = try? STUNWire.discoveryBinding(plain, transactionID: Data(repeating: 1, count: 12))
+    #expect(stale == nil)
+    let last = signed.count - 1
+    signed[last] ^= 1
+    let corrupt = try? STUNWire.discoveryBinding(signed, transactionID: tx)
+    #expect(corrupt == nil)
+  }
+
+  @Test("Automatic packets handle duplicates and reordering without retaining stale fragments")
+  func autoDirectPieces() {
+    var pieces = DirectPieces()
+    let block = String(repeating: "x", count: 1024)
+    func read(_ frame: String, _ now: Int64 = 0) -> String? { pieces.accept(frame, now: now) }
+    #expect(read("1.1.2.end.body") == nil)
+    #expect(read("1.1.2.changed") == nil)
+    #expect(read("1.0.3." + block) == nil)
+    #expect(read("1.0.2." + block) == block + "end.body")
+    for bad in ["+1.0.1.x", "1.-1.2.x", "1.2.2.x", "1.0.1.", "1.0.1." + block + "x", "1.0.2.x", "1.64.65.x"] {
+      #expect(read(bad) == nil)
+    }
+    for i in 1...8 { #expect(read(String(i) + ".0.2." + block) == nil) }
+    #expect(read("9.0.2." + block) == nil)
+    #expect(read("9.1.2.over") == nil)
+    #expect(read("1.1.2.after", 2001) == nil)
+    #expect(read("1.0.2." + block, 2002) == block + "after")
+  }
+
   @Test("QUIC direct validates the authenticated desktop origin and rejects a noncanonical slot")
   func directQUICOrigin() {
     let slot = Base64URL.encode(Data(repeating: 12, count: 32))

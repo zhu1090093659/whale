@@ -453,6 +453,7 @@
 "Review changes" = "查看改动";
 "Turn activity" = "本轮过程";
 "Reasoning" = "思考过程";
+"No result received" = "未收到结果";
 "Activity · %lld steps" = "过程 · %lld 步";
 "%@ · %lld calls" = "%@ 等 %lld 项";
 "Copy" = "复制";

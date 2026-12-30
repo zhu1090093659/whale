@@ -109,7 +109,7 @@ class TranscriptTimelineTest {
         val context = RuntimeEnvironment.getApplication()
         fun header(count: Int) = rule.onNodeWithText(context.getString(R.string.session_activity_more, context.getString(R.string.session_tool_kind_command), count))
         val start = listOf(row("a", TranscriptItem.Kind.ASSISTANT).item, tool("one"), row("thought", TranscriptItem.Kind.REASONING).item)
-        var state by mutableStateOf(reply(1, "").copy(transcript = start + tool("two", running = true)))
+        var state by mutableStateOf(reply(1, "").copy(selectedSessionId = "s", turnRunning = true, transcript = start + tool("two", running = true)))
         rule.setContent { TranscriptTimeline(store, state, "s", ContextBlockMode.FOLDED, {}, {}, {}) }
         fun thought() = rule.onNodeWithText("text of thought")
         thought().assertDoesNotExist()
@@ -126,10 +126,21 @@ class TranscriptTimelineTest {
         rule.onNodeWithText(context.getString(R.string.session_activity_done)).performClick()
         thought().assertDoesNotExist()
         header(3).assertIsDisplayed()
+        rule.onNodeWithText("text of next").assertIsDisplayed()
+        // More tools in the same turn turn the apparent answer into progress, without reopening the sheet.
         rule.runOnIdle { state = state.copy(transcript = state.transcript + tool("four") + tool("five")) }
         thought().assertDoesNotExist()
-        header(3).performClick()
+        rule.onNodeWithText("text of next").assertDoesNotExist()
+        header(3).assertDoesNotExist()
+        header(5).performClick()
         thought().assertIsDisplayed()
+        rule.onNodeWithText("text of next").assertIsDisplayed()
+        rule.onNodeWithText(context.getString(R.string.session_activity_done)).performClick()
+        val prompt = row("new", TranscriptItem.Kind.USER, source = "user").item
+        rule.runOnIdle { state = state.copy(transcript = state.transcript + prompt + tool("six") + tool("seven")) }
+        header(5).assertIsDisplayed()
+        header(2).assertIsDisplayed()
+        rule.onNodeWithText("text of new").assertIsDisplayed()
     }
 
     @Test fun neighbouringWorkSharesOneBlockAndSpeechBreaksIt() {

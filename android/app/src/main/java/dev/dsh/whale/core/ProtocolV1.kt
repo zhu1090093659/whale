@@ -41,6 +41,7 @@ object ProtocolV1 {
         const val TRANSPORT_ROUTES = "transport.routes.v1"
         const val TRANSPORT_BOND = "transport.bond.v1"
         const val DIRECT_QUIC = "transport.direct-quic.v1"
+        const val AUTO_DIRECT = "transport.auto-direct.v1"
         const val SECURE_SESSION = "secure.session.v1"
         const val TRANSPORT_RENDEZVOUS = "transport.rendezvous.v1"
         const val USAGE = "usage.v1"

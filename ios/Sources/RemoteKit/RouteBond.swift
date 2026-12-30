@@ -6,6 +6,8 @@ struct BondLane: Sendable {
   let id = UUID()
   let kind: Kind
   let send: @Sendable (String) -> Bool
+  var datagramLimit = 1200
+  var confirmed: (@Sendable () -> Void)?
 }
 
 enum BondEvent: Sendable {
@@ -35,6 +37,8 @@ final class RouteBond {
   let stream: AsyncStream<BondEvent>
   private let primary: UUID
   private let standby: Bool
+  private let autoMode: String?
+  private var autoTask: Task<Void, Never>?
   var detached: Bool { paths[primary] == nil }
   private var workers: [Task<Void, Never>] = []
   private(set) var lastKind = BondLane.Kind.primary
@@ -42,12 +46,16 @@ final class RouteBond {
   private var now: Int64 { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
 
   init?(offer: JSONValue, socket: any BridgeSocket, standby: Bool, allowDirect: Bool = false,
+        allowAuto: Bool = false,
         startEdge: (BondEdge, BondEdge.Feed) -> [Task<Void, Never>] = { $0.start($1) }) {
     self.standby = standby
     guard let raw = offer.string("key"), let bytes = Base64URL.decode(raw), bytes.count == 32 else { return nil }
     let edges = offer.array("edges").prefix(3).compactMap { BondEdge($0) }
     let direct = allowDirect ? DirectQUIC(offer["direct"]) : nil
-    guard !edges.isEmpty || direct != nil else { return nil }
+    let mode = offer.string("auto")
+    let discovery = allowAuto && !standby && (mode == "lan" || mode == "all") ? mode : nil
+    guard !edges.isEmpty || direct != nil || discovery != nil else { return nil }
+    autoMode = discovery
     key = SymmetricKey(data: bytes)
     let (stream, events) = AsyncStream.makeStream(of: BondEvent.self, bufferingPolicy: .bufferingOldest(512))
     self.stream = stream; self.events = events
@@ -73,7 +81,20 @@ final class RouteBond {
     for edge in edges { workers.append(contentsOf: startEdge(edge, events)) }
   }
 
+  func pauseAutomatic() {
+    // Never tear down the only remaining live lane just because the scene went inactive.
+    guard !detached else { return }
+    autoTask?.cancel(); autoTask = nil
+  }
+
+  func refreshAutomatic(subnets: [SubnetPrefix], exchange: @escaping AutomaticDirect.Exchange) {
+    guard let mode = autoMode, !detached else { return }
+    pauseAutomatic()
+    autoTask = AutomaticDirect(mode: mode, subnets: subnets, exchange: exchange).start(events)
+  }
+
   func stop() {
+    autoTask?.cancel(); autoTask = nil
     events.finish(); workers.forEach { $0.cancel() }; workers.removeAll()
     paths.removeAll(); waiting.removeAll(); buffered.removeAll()
   }
@@ -97,7 +118,7 @@ final class RouteBond {
     for s in paths.values {
       let lane = s.lane
       if lane.id == except || (lane.id != primary && (s.last == 0 || clock - s.last > 25_000)) { continue }
-      if lane.kind == .udp && size > 1200 || lane.kind == .tcp && size > 65536 { continue }
+      if lane.kind == .udp && size > lane.datagramLimit || lane.kind == .tcp && size > 65536 { continue }
       let cost: Int64 = lane.kind == .quic ? -2 : (lane.kind == .region ? 10 : (lane.id == primary ? 5 : 0))
       let rank = (s.rtt == 0 ? 500 : s.rtt) + cost + (s.avoid > clock ? 10000 : 0)
       if rank < score { score = rank; winner = s }
@@ -165,6 +186,7 @@ final class RouteBond {
       }
     case "r" where n == state.ping:
       paths[id]?.last = now; paths[id]?.ping = 0; paths[id]?.rtt = max(1, now - state.sent)
+      state.lane.confirmed?()
     case "a":
       if let sent = waiting.removeValue(forKey: n) {
         used -= sent.packet.utf8.count; lastKind = state.lane.kind; lastRTT = state.rtt

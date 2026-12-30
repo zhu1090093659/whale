@@ -24,35 +24,42 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.session.model.ToolBlock
+import dev.dsh.whale.session.model.ToolCard
 import dev.dsh.whale.session.model.ToolKind
 import dev.dsh.whale.session.model.TranscriptItem
 import dev.dsh.whale.ui.components.LocalInsetWell
-import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.components.WhaleSheet
 import dev.dsh.whale.ui.theme.WhaleTheme
 
 @Composable
-internal fun ActivitySummary(group: ToolRunGroup, busy: Boolean, open: () -> Unit) {
+internal fun ActivitySummary(group: ToolRunGroup, open: () -> Unit) {
     val colors = WhaleTheme.colors
     val kinds = group.members.mapNotNull { it.item.card?.kind }.distinct().take(2)
     val tools = kinds.map { toolKindLabel(it) }.joinToString(" · ")
     val label = when {
+        group.members.singleOrNull()?.item?.kind == TranscriptItem.Kind.REASONING -> stringResource(R.string.session_reasoning_label)
+        group.toolCount == 0 && group.members.size == 1 -> stringResource(R.string.session_turn_activity)
         group.toolCount == 0 -> stringResource(R.string.session_activity_steps, group.members.size)
         group.toolCount > 1 -> stringResource(R.string.session_activity_more, tools, group.toolCount)
         else -> tools
     }
-    val status = stringResource(if (busy) R.string.session_status_running_state else R.string.session_status_finished_state)
+    val status = stringResource(when {
+        group.running -> R.string.session_status_running_state
+        group.members.any { it.item.isError || it.item.card?.status == ToolCard.Status.FAILED } -> R.string.session_status_failed_cd
+        group.members.any { it.item.card?.status == ToolCard.Status.RUNNING } -> R.string.session_activity_unconfirmed
+        else -> R.string.session_status_finished_state
+    })
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open)
             .semantics { stateDescription = status }.heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (busy) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.5.dp, color = colors.running)
+        if (group.running) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.5.dp, color = colors.running)
         else Icon(WhaleIcons.Context, null, Modifier.size(16.dp), tint = colors.textMuted)
         Text(label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall,
             color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (group.members.any { it.item.isError || it.item.card?.status == dev.dsh.whale.session.model.ToolCard.Status.FAILED }) {
+        if (group.members.any { it.item.isError || it.item.card?.status == ToolCard.Status.FAILED }) {
             Icon(WhaleIcons.Error, stringResource(R.string.session_status_failed_cd), Modifier.size(15.dp), tint = colors.danger)
         }
         Icon(WhaleIcons.Forward, null, Modifier.size(15.dp), tint = colors.textFaint)
@@ -68,18 +75,12 @@ internal fun TurnActivitySheet(
     content: @Composable (TimelineItem.Row, RunEdge) -> Unit,
 ) {
     WhaleSheet(onDismissRequest = onDismiss, allowPartial = true) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 56.dp), contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.session_turn_activity), Modifier.padding(horizontal = 76.dp),
-                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            QuietButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp)) {
-                Text(stringResource(R.string.session_activity_done))
-            }
-        }
+        SessionSheetTitle(stringResource(R.string.session_turn_activity), onDismiss)
         HorizontalDivider(color = WhaleTheme.colors.hairline)
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(vertical = 12.dp)) {
             itemsIndexed(group.members, key = { _, row -> row.key }) { index, row ->
                 val edge = when (index) {
-                    0 -> RunEdge.FIRST
+                    0 -> if (group.members.size == 1) RunEdge.SINGLE else RunEdge.FIRST
                     group.members.lastIndex -> RunEdge.LAST
                     else -> RunEdge.MIDDLE
                 }

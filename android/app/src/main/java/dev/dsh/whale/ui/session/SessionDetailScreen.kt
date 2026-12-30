@@ -72,7 +72,8 @@ import dev.dsh.whale.session.model.TopicThread
 import dev.dsh.whale.session.model.WireSize
 import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.ui.components.IconAction
-import dev.dsh.whale.ui.components.MenuDivider
+import dev.dsh.whale.ui.components.ListRow
+import dev.dsh.whale.ui.components.RowDivider
 import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.StatusDot
 import dev.dsh.whale.ui.components.WhaleIcons
@@ -83,7 +84,7 @@ import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class DetailSheet { PERMISSION, MODEL, JOBS, USAGE, THREADS, TOPIC_THREADS, TURNS, GLOBAL_SEARCH, FILES, CHANGES }
+private enum class DetailSheet { MENU, PERMISSION, MODEL, JOBS, USAGE, THREADS, TOPIC_THREADS, TURNS, GLOBAL_SEARCH, FILES, CHANGES }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,7 +116,6 @@ internal fun SessionDetailPane(
     var autoOpenedQuestionKeys by remember(sessionId) { mutableStateOf<Set<String>>(emptySet()) }
     var showRename by remember(sessionId) { mutableStateOf(false) }
     var showArchive by remember(sessionId) { mutableStateOf(false) }
-    var overflowMenu by remember(sessionId) { mutableStateOf(false) }
     var localNotice by remember(sessionId) { mutableStateOf<SessionNoticeMessage?>(null) }
     var jumpRowId by remember(sessionId) { mutableStateOf<String?>(null) }
     var jumpNonce by remember(sessionId) { mutableStateOf(0) }
@@ -293,63 +293,7 @@ internal fun SessionDetailPane(
                 // Shown only when there is something behind them; both also live in the menu.
                 if (threads.isNotEmpty()) IconAction(WhaleIcons.Agent, stringResource(R.string.session_subagent_runs), { activeSheet = DetailSheet.THREADS }, flagged = threads.any { it.state == SubagentThread.State.RUNNING })
                 if (jobs.isNotEmpty()) IconAction(WhaleIcons.Jobs, stringResource(R.string.session_background_jobs), { activeSheet = DetailSheet.JOBS }, flagged = jobs.any { it.status == JobStatus.Running })
-                Box {
-                    IconAction(WhaleIcons.More, stringResource(R.string.session_menu_cd), { overflowMenu = true })
-                    WhaleMenu(expanded = overflowMenu, onDismissRequest = { overflowMenu = false }) {
-                        WhaleMenuItem(stringResource(R.string.session_jump_to_turn), { overflowMenu = false; activeSheet = DetailSheet.TURNS }, icon = WhaleIcons.Turn)
-                        WhaleMenuItem(stringResource(R.string.session_files), { overflowMenu = false; activeSheet = DetailSheet.FILES }, icon = WhaleIcons.Context)
-                        WhaleMenuItem(stringResource(R.string.session_review_changes), { overflowMenu = false; activeSheet = DetailSheet.CHANGES }, icon = WhaleIcons.EditFile)
-                        if (state.searchSupported) WhaleMenuItem(stringResource(R.string.ops_search_all_sessions), { overflowMenu = false; activeSheet = DetailSheet.GLOBAL_SEARCH }, icon = WhaleIcons.Search)
-                        if (state.queueSupported) WhaleMenuItem(stringResource(R.string.ops_host_queue), { overflowMenu = false; scope.launch { sessionStore.refreshQueue(sessionId) } }, icon = WhaleIcons.Queued)
-                        WhaleMenuItem(stringResource(R.string.session_subagent_runs), { overflowMenu = false; activeSheet = DetailSheet.THREADS }, icon = WhaleIcons.Agent)
-                        WhaleMenuItem(stringResource(R.string.session_background_jobs), { overflowMenu = false; activeSheet = DetailSheet.JOBS }, icon = WhaleIcons.Jobs)
-                        WhaleMenuItem(stringResource(R.string.session_topic_threads), { overflowMenu = false; activeSheet = DetailSheet.TOPIC_THREADS }, icon = WhaleIcons.Thread)
-                        WhaleMenuItem(
-                            label = stringResource(R.string.session_context_blocks_label, contextBlockModeDisplayName(contextMode)),
-                            icon = WhaleIcons.Context,
-                            onClick = { onContextModeChange(ContextBlockMode.entries[(contextMode.ordinal + 1) % ContextBlockMode.entries.size]) },
-                        )
-                        SessionOpsToolbarMenuItems(capabilities = state.effectiveCapabilities, onSelect = { overflowMenu = false; activeSessionOps = it })
-                        MenuDivider()
-                        WhaleMenuItem(stringResource(R.string.session_rename), { overflowMenu = false; showRename = true }, icon = WhaleIcons.Edit)
-                        WhaleMenuItem(
-                            label = stringResource(if (isPinned) R.string.session_unpin else R.string.session_pin),
-                            icon = if (isPinned) WhaleIcons.Unpin else WhaleIcons.Pin,
-                            onClick = {
-                                overflowMenu = false
-                                scope.launch {
-                                    val outcome = if (isPinned) sessionStore.unpinSession(sessionId) else sessionStore.pinSession(sessionId)
-                                    outcome.report?.let { localNotice = SessionNoticeMessage(it, isError = true) }
-                                }
-                            },
-                        )
-                        WhaleMenuItem(
-                            label = stringResource(R.string.session_fork_session),
-                            icon = WhaleIcons.Fork,
-                            onClick = {
-                                overflowMenu = false
-                                scope.launch {
-                                    val outcome = sessionStore.forkSession(
-                                        sessionId = sessionId,
-                                        entry = SessionForkEntry.SESSION_MENU,
-                                        openChild = false,
-                                    )
-                                    when (outcome) {
-                                        is SessionForkOutcome.Forked -> {
-                                            sessionStore.refreshSessions()
-                                            onOpenSession(outcome.value.id)
-                                        }
-                                        is SessionForkOutcome.NotForked -> {
-                                            localNotice = SessionNoticeMessage(outcome.report ?: context.getString(R.string.session_fork_failed), isError = true)
-                                        }
-                                    }
-                                }
-                            },
-                        )
-                        MenuDivider()
-                        WhaleMenuItem(stringResource(R.string.session_archive_action), { overflowMenu = false; showArchive = true }, icon = WhaleIcons.Archive, danger = true)
-                    }
-                }
+                IconAction(WhaleIcons.More, stringResource(R.string.session_menu_cd), { activeSheet = DetailSheet.MENU })
             },
         )
 
@@ -748,6 +692,66 @@ internal fun SessionDetailPane(
 
     // Non-question modal sheets (never overlap).
     when (activeSheet) {
+        DetailSheet.MENU -> SessionMenuSheet(
+            onDismiss = { activeSheet = null },
+            chat = {
+                ListRow(stringResource(R.string.session_jump_to_turn), onClick = { activeSheet = DetailSheet.TURNS }, icon = WhaleIcons.Turn)
+                ListRow(stringResource(R.string.session_files), onClick = { activeSheet = DetailSheet.FILES }, icon = WhaleIcons.Context)
+                ListRow(stringResource(R.string.session_review_changes), onClick = { activeSheet = DetailSheet.CHANGES }, icon = WhaleIcons.EditFile)
+                if (state.searchSupported) ListRow(stringResource(R.string.ops_search_all_sessions), onClick = { activeSheet = DetailSheet.GLOBAL_SEARCH }, icon = WhaleIcons.Search)
+                ListRow(stringResource(R.string.session_topic_threads), onClick = { activeSheet = DetailSheet.TOPIC_THREADS }, icon = WhaleIcons.Thread)
+                ListRow(
+                    title = stringResource(R.string.session_context_blocks_label, contextBlockModeDisplayName(contextMode)),
+                    icon = WhaleIcons.Context,
+                    onClick = { onContextModeChange(ContextBlockMode.entries[(contextMode.ordinal + 1) % ContextBlockMode.entries.size]) },
+                )
+            },
+            tools = {
+                if (state.queueSupported) ListRow(stringResource(R.string.ops_host_queue), onClick = { activeSheet = null; scope.launch { sessionStore.refreshQueue(sessionId) } }, icon = WhaleIcons.Queued)
+                ListRow(stringResource(R.string.session_subagent_runs), onClick = { activeSheet = DetailSheet.THREADS }, icon = WhaleIcons.Agent)
+                ListRow(stringResource(R.string.session_background_jobs), onClick = { activeSheet = DetailSheet.JOBS }, icon = WhaleIcons.Jobs)
+                SessionOpsToolbarMenuItems(capabilities = state.effectiveCapabilities, onSelect = { activeSheet = null; activeSessionOps = it })
+            },
+            manage = {
+                ListRow(stringResource(R.string.session_rename), onClick = { activeSheet = null; showRename = true }, icon = WhaleIcons.Edit)
+                ListRow(
+                    title = stringResource(if (isPinned) R.string.session_unpin else R.string.session_pin),
+                    icon = if (isPinned) WhaleIcons.Unpin else WhaleIcons.Pin,
+                    onClick = {
+                        activeSheet = null
+                        scope.launch {
+                            val outcome = if (isPinned) sessionStore.unpinSession(sessionId) else sessionStore.pinSession(sessionId)
+                            outcome.report?.let { localNotice = SessionNoticeMessage(it, isError = true) }
+                        }
+                    },
+                )
+                ListRow(
+                    title = stringResource(R.string.session_fork_session),
+                    icon = WhaleIcons.Fork,
+                    onClick = {
+                        activeSheet = null
+                        scope.launch {
+                            val outcome = sessionStore.forkSession(
+                                sessionId = sessionId,
+                                entry = SessionForkEntry.SESSION_MENU,
+                                openChild = false,
+                            )
+                            when (outcome) {
+                                is SessionForkOutcome.Forked -> {
+                                    sessionStore.refreshSessions()
+                                    onOpenSession(outcome.value.id)
+                                }
+                                is SessionForkOutcome.NotForked -> {
+                                    localNotice = SessionNoticeMessage(outcome.report ?: context.getString(R.string.session_fork_failed), isError = true)
+                                }
+                            }
+                        }
+                    },
+                )
+                RowDivider()
+                ListRow(stringResource(R.string.session_archive_action), onClick = { activeSheet = null; showArchive = true }, icon = WhaleIcons.Archive, danger = true)
+            },
+        )
         DetailSheet.FILES, DetailSheet.CHANGES -> SessionFilesSheet(
             work, sessionStore, state, sessionId, initiallyChanges = activeSheet == DetailSheet.CHANGES,
             onDismiss = { activeSheet = null },

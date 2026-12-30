@@ -4,6 +4,14 @@
 
 本文把本仓及仓外宿主参考实现的当前源码状态，与已经执行过的检查、待 GitHub CI 检查、待物理真机与生产验证严格分开。规范契约以 [protocol-v1](./protocol-v1.md) §41、[transport-p2p-v1](./transport-p2p-v1.md) 与 [transport-secure-v1](./transport-secure-v1.md) 为准；单次变更取舍见[架构决策记录](../.agents/notes/implemented/architecture/2026-12-25-p2p-transport-foundation.md)与 [CI 验证决策记录](../.agents/notes/implemented/process/2026-12-25-p2p-ci-verification.md)。
 
+## 扫码后自动加密直连（配套工作区版本）
+
+[协议 §41.9](./protocol-v1.md)与[架构决定](../.agents/notes/implemented/architecture/2026-12-30-automatic-device-direct.md)只取代下方关于必须部署区域节点或同机 QUIC 监听器才能尝试打洞的限制。默认保留中继，支持空的签名地址目录。使用中继公网码完成配对，保持自动选择，打开会话产生业务流量；诊断显示「UDP 直连」才说明相应消息走了这条路径。无需 `lanBind`、域名、端口映射、额外证书或 `whale-edge`。
+
+- 双端按同网段、原生公网 IPv6、STUN 辅助 IPv4 打洞的顺序尝试，原生 QUIC 仍是独立选项。默认第三方 `stun.cloudflare.com:3478` 可看到源 IP、端口和随机事务标识，不接收设备凭据及消息。宿主设置 `DSH_REMOTE_AUTO_DIRECT=lan` 只允许局域网自动 UDP，`off` 禁用本扩展；修改后需重新加载桥。手机临时选「仅中继」也不会发起自动探测。
+- Android JVM 与本地 JS 桥通过实际配对链接、设备签名、加密会话和两个独立的端口受限映射验证：无 LAN 提示的公网码、空目录、切断原 WebSocket 后读写、乱序和重复片、超大请求可靠回退、丢确认后单次写入、错误来源与事务拒绝、换网后再探测，以及关闭或限制探测。复跑见下方 `EncryptedRouteInteropTest`，自动用例仅需要 `WHALE_BRIDGE_DIR`，不请求公网。
+- 这不是两层物理 NAT，也不证明实际 STUN 服务、LAN、公网 IPv6、运营商或手机上的可达性。iOS 新增实现和测试在 Windows 仅作语法解析，仍需 Xcode 与物理设备验证。
+
 ## 宿主直连 QUIC 与共享 Rendezvous
 
 [协议 §41.7–41.8](./protocol-v1.md)及[决策记录](../.agents/notes/implemented/architecture/2026-12-30-direct-quic-shared-rendezvous.md)取代下方历史记录中对这两项能力的全局否定。
@@ -31,7 +39,7 @@
 | QUIC | 可选同机直连与区域 HTTP/3 分离，分别检查 TLS、ALPN 和数据交付。 | 物理手机系统实际协商与公网可用性；非持久化签名候选 tier 2 |
 | 在途故障与区域高可用 | 两个本地 Go 实例、真实桥与 JVM 客户端；模拟离开 LAN、封 UDP、断主 WS、停用正在承载数据的区域，保留写者；冷启动只在未升级前切换不可用后端。 | 多地域实网、共享控制面、跨宿主重启、所有线路同时断开或任意时延下无感 |
 
-生产部署默认关闭，复跑前先读[边缘服务](../Server/edge/README.md)。iOS 新增测试是源码，Windows 上语法解析不能代替 Xcode 或真机；Android 离屏渲染与 JVM 也不构成物理设备验收。
+本节的独立区域部署默认关闭，复跑前先读[边缘服务](../Server/edge/README.md)。iOS 新增测试是源码，Windows 上语法解析不能代替 Xcode 或真机；Android 离屏渲染与 JVM 也不构成物理设备验收。
 
 
 ## 1. 四层证据边界

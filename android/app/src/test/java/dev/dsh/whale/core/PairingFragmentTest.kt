@@ -22,6 +22,17 @@ class PairingFragmentTest {
         }
     }
 
+    @Test fun publicOnlyCustomQrIsAFallbackButDoesNotReclassifyAManualAddress() {
+        val qr = BootstrapToken.parse("wss://relay.example.com/ios/v1#token=sample")!!
+        assertEquals("wss://relay.example.com", qr.relayOrigin)
+        assertEquals(listOf(3), qr.candidates.map { it.tier })
+        assertTrue(qr.directOrigins.isEmpty())
+        assertTrue(!RelaySuffixes.isOfficialOrigin(qr.relayOrigin))
+        val manual = BootstrapToken.parse("wss://pc.example.org/ios/v1?token=sample")!!
+        assertEquals(listOf(1), manual.candidates.map { it.tier })
+        assertNull(manual.relayOrigin)
+    }
+
     @Test fun fragmentTokenUrlParsesTokenAndCleanOrigin() {
         val input = "wss://1bb8b6dd3624a967.dsh-market.com/ios/v1#token=Vsndb8lXQNsoR0nHm4oAO6hmGAkhE6HRRsnWS-NUPbc"
         val parsed = BootstrapToken.parse(input)

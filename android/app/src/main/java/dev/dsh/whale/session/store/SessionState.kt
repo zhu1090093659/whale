@@ -141,6 +141,16 @@ data class SessionState(
     val canCreateSession: Boolean get() = isLiveAndPaired && hasCapability(ProtocolV1.Capability.AGENTS)
     val unpaired: Boolean get() = (link is LinkState.Live && !link.paired) || authBroken
 
+    // A terminal delta is newer than the roster snapshot. Do not let the old flag keep this turn alive.
+    internal fun afterTurnEnd(sessionId: String, nextTurnQueued: Boolean): SessionState {
+        if (sessionId != selectedSessionId) return this
+        val index = sessions.indexOfFirst { it.id == sessionId && it.agentRunning }
+        val roster = if (index < 0) sessions else sessions.toMutableList().apply {
+            this[index] = this[index].copy(agentRunning = false)
+        }
+        return copy(sessions = roster, turnRunning = nextTurnQueued, busy = nextTurnQueued)
+    }
+
     val effectiveCapabilities: Set<String> get() = hostCapabilities - withdrawnCapabilities
     fun hasCapability(cap: String): Boolean = cap in effectiveCapabilities
 

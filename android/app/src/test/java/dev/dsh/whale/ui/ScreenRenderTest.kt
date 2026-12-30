@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
@@ -29,6 +31,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
@@ -61,6 +64,7 @@ import dev.dsh.whale.ops.DiagnosticsOpsStore
 import dev.dsh.whale.ops.FakeOpsTransport
 import dev.dsh.whale.ops.FileOpsStore
 import dev.dsh.whale.ops.JobOpsStore
+import dev.dsh.whale.ops.OpsCapability
 import dev.dsh.whale.ops.OpsMethod
 import dev.dsh.whale.orchestration.AgentDirectoryStore
 import dev.dsh.whale.orchestration.AgentDirectoryTransport
@@ -423,7 +427,78 @@ class ScreenRenderTest(private val dark: Boolean) {
         showConversation(conversation.copy(approvals = listOf(ApprovalPrompt("a2", "s1", "git push origin main", "bash")))); shoot("conversation-approval")
     }
 
-    @Test fun conversationMenu() { showConversation(conversation); tap("会话菜单"); awaitText("衍生会话"); shoot("conversation-menu") }
+    private val fullMenu get() = conversation.copy(hostCapabilities = setOf(
+        ProtocolV1.Capability.QUEUE, ProtocolV1.Capability.SEARCH, OpsCapability.JOBS_OUTPUT,
+        OpsCapability.FILES_READ, OpsCapability.TERMINAL, OpsCapability.SCHEDULE,
+    ))
+
+    @Test fun conversationMenu() {
+        showConversation(fullMenu)
+        tap("会话菜单"); awaitText("搜索全部会话")
+        rule.onNode(hasText("归档…")).assertDoesNotExist()
+        shoot("conversation-menu")
+        tapText("工具"); awaitText("定时任务")
+        rule.onNode(hasText("宿主队列")).assertIsDisplayed()
+        rule.onNode(hasText("定时任务")).performScrollTo().assertIsDisplayed()
+        shoot("conversation-tools")
+        tapText("管理"); awaitText("衍生会话")
+        rule.onNode(hasText("归档…")).performScrollTo().assertIsDisplayed()
+        shoot("conversation-manage")
+        tapText("完成"); rule.waitForIdle()
+        rule.onNode(hasText("衍生会话")).assertDoesNotExist()
+    }
+
+    @Config(qualifiers = "en-rUS-w320dp-h480dp-xhdpi")
+    @Test fun conversationMenuFitsShortScreen() {
+        showConversation(fullMenu)
+        tap("Session menu"); awaitText("Jump to a turn")
+        tapText("Tools"); awaitText("Scheduled tasks")
+        rule.onNode(hasText("Scheduled tasks")).performScrollTo().assertIsDisplayed()
+        shoot("conversation-tools-short-en")
+        tapText("Manage"); awaitText("Archive…")
+        rule.onNode(hasText("Archive…")).performScrollTo().assertIsDisplayed()
+        tapText("Chat"); awaitText("Session files")
+        tapText("Session files"); rule.waitForIdle()
+        rule.onNode(hasText("Jump to a turn")).assertDoesNotExist()
+    }
+
+    @Test fun conversationSingleThoughtAndProgressKeepTheFinalReplyVisible() {
+        showConversation(workState(
+            TranscriptItem(TranscriptItem.Kind.REASONING, "先确认名称和构建号。", id = "r", turn = 1),
+            TranscriptItem(TranscriptItem.Kind.ASSISTANT, "本次构建包含 Android 和 iOS 两个平台。", id = "a", turn = 1),
+            TranscriptItem(TranscriptItem.Kind.USER, "再帮我检查一下构建结果。", fromPerson = true, id = "b", turn = 2),
+            TranscriptItem(TranscriptItem.Kind.ASSISTANT, "我先查看 CI 状态。", id = "progress", turn = 2),
+            call("work", "bash", "{}", done = false).copy(turn = 2),
+            TranscriptItem(TranscriptItem.Kind.ASSISTANT, "Android 构建已通过。iOS 还在等待可用的构建机器。", id = "final", turn = 2),
+        ).afterTurnEnd("s1", false))
+        rule.onNode(hasText("我先查看 CI 状态。")).assertDoesNotExist()
+        rule.onNode(hasText("先确认名称和构建号。")).assertDoesNotExist()
+        rule.onNode(hasText("Android 构建已通过。iOS 还在等待可用的构建机器。")).assertIsDisplayed()
+        rule.onNode(spinner).assertDoesNotExist()
+        shoot("conversation-folded")
+        tapText("思考过程"); awaitText("先确认名称和构建号。")
+        tapText("完成"); tapText("运行命令"); awaitText("我先查看 CI 状态。")
+        rule.onNode(spinner).assertDoesNotExist()
+        awaitText("未收到结果")
+    }
+
+    private val spinner = SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate)
+
+    @Test fun conversationEndStopsBothSummaryAndOpenSheetWithoutReopening() {
+        val raw = workState(call("single", "bash", "{}", done = false))
+        var current by mutableStateOf(raw)
+        page(0, bar = false) {
+            SessionDetailPane(sessionStore, current, "s1", "", {}, ContextBlockMode.FOLDED, {}, {}, {}, {}, {}, {}, {}, null, {})
+        }
+        rule.onNode(spinner).assertExists()
+        tapText("运行命令"); awaitText("本轮过程")
+        rule.runOnIdle { current = raw.afterTurnEnd("s1", false) }
+        awaitText("未收到结果")
+        rule.onNode(spinner).assertDoesNotExist()
+        shoot("conversation-ended")
+        tapText("完成"); rule.waitForIdle()
+        rule.onNode(spinner).assertDoesNotExist()
+    }
 
     @Test fun ptcSubtoolsStayHiddenUntilTheirCardExpands() {
         val state = conversation.copy(
@@ -475,6 +550,7 @@ class ScreenRenderTest(private val dark: Boolean) {
 
     @Test fun programOutputIsSplitIntoFilesAndShortened() {
         showConversation(workState(call("w1", "code_run", "{\"code\":\"await tools.read({ file_path: 'packages/web/account-quota.ts' }); await tools.bash({ command: 'git status --short' })\",\"description\":\"读取额度工具\"}", result = listing)))
+        tapText("运行代码"); awaitText("本轮过程")
         tapText("读取额度工具"); awaitText("account-quota.ts")
         assertTrue(rule.onAllNodes(hasText("line40", substring = true)).fetchSemanticsNodes().isEmpty())
         shoot("work-code-output")

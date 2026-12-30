@@ -758,7 +758,7 @@ public final class SessionStore {
       turnCursor.turnEnded()
       let nextTurnQueued = settleQueuedBehindTurn()
       turnRunning = nextTurnQueued; busy = nextTurnQueued
-      markStreaming(false)
+      settleTurnRows()
       noteTurnEnd(nextTurnQueued: nextTurnQueued)
       persistCache(
         sessionID: rowsOwnerSessionID, lastSeq: lastAlignedSeq, marker: heldBaseline?.marker)
@@ -1304,9 +1304,11 @@ public final class SessionStore {
   private func recomputeTranscriptUsage() {
     transcriptUsage = transcript.isEmpty ? UsageTotals() : UsageTotals.folded(from: transcript)
   }
-  private func markStreaming(_ value: Bool) {
-    guard !value else { return }
+  private func settleTurnRows() {
     streamIndex.settleStreamingRows(in: &transcript)
+    if let owner = rowsOwnerSessionID, let index = sessions.firstIndex(where: { $0.id == owner && $0.agentRunning }) {
+      sessions[index].agentRunning = false
+    }
   }
 
   // MARK: - Actions
@@ -2494,8 +2496,9 @@ public final class SessionStore {
         "sessionId": .string(sessionID),
       ]))
       log.write("ACTION", String(format: "session.interrupt ok in %.0fms", Date().timeIntervalSince(started) * 1000))
+      guard selectedSessionID == sessionID else { return }
       landStreamBuffer(reason: "interrupt")
-      markStreaming(false)
+      settleTurnRows()
       turnRunning = settleQueuedBehindTurn(); busy = turnRunning; errorMessage = nil
       if turnRunning {
         turnActivity.openTurn(at: now())
@@ -2919,6 +2922,7 @@ public final class SessionStore {
   public func foregrounded() {
     let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
     backgroundedAt = nil
+    Task { await client.setDirectForeground(true) }
     turnActivity.restartClock(at: now())
     dropTurnStall("the app came back")
     syncTurnWatch()
@@ -2938,6 +2942,7 @@ public final class SessionStore {
   }
   public func backgrounded() {
     if backgroundedAt == nil { backgroundedAt = Date() }
+    Task { await client.setDirectForeground(false) }
     log.write("LIFE", "scene went to the background; the socket will be reclaimed")
     disarmTurnWatch()
     log.writeTrafficSummary()

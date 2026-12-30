@@ -232,7 +232,9 @@ private fun encodeStunMessage(
     return out
 }
 
-fun parseStunDatagram(packet: ByteArray): ParsedStunDatagram? {
+fun parseStunDatagram(packet: ByteArray): ParsedStunDatagram? = parseStunDatagram(packet, discovery = false)
+
+internal fun parseStunDatagram(packet: ByteArray, discovery: Boolean): ParsedStunDatagram? {
     if (!isStunDatagram(packet)) return null
     val type = readU16(packet, 0)
     val bodyLength = readU16(packet, 2)
@@ -268,6 +270,8 @@ fun parseStunDatagram(packet: ByteArray): ParsedStunDatagram? {
 
     val txId = packet.copyOfRange(8, 20)
     val xorAttr = attrs.firstOrNull { it.first == STUN_ATTR_XOR_MAPPED_ADDRESS }
+    if (discovery && (xorAttr == null || xorAttr.second.size != 8 || xorAttr.second[0].toInt() != 0 ||
+            attrs.count { it.first == STUN_ATTR_XOR_MAPPED_ADDRESS } != 1)) return null
     val mapped: InetSocketAddress? = if (xorAttr != null) {
         decodeXorMappedAddress(xorAttr.second, txId) ?: return null
     } else {

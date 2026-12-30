@@ -78,9 +78,7 @@ class HostDomainAndPushTest {
             log = dev.dsh.whale.core.EventLog(),
             scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()),
         )
-        val method = BridgeClient::class.java.getDeclaredMethod("clientHelloPayload", Boolean::class.javaPrimitiveType)
-        method.isAccessible = true
-        val hello = method.invoke(client, false) as JsonObject
+        val hello = client.clientHelloPayload(secureSession = false, relayAead = false)
         val caps = (hello["cap"] as JsonArray).map { (it as JsonPrimitive).content }.toSet()
         assertTrue("push.prefs.v1" in caps)
         assertFalse("push.fcm.v1" in caps)
@@ -94,9 +92,7 @@ class HostDomainAndPushTest {
             log = dev.dsh.whale.core.EventLog(), scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()),
             fcmEnabled = true,
         )
-        val method = BridgeClient::class.java.getDeclaredMethod("clientHelloPayload", Boolean::class.javaPrimitiveType)
-        method.isAccessible = true
-        val hello = method.invoke(client, false) as JsonObject
+        val hello = client.clientHelloPayload(secureSession = false, relayAead = false)
         val caps = (hello["cap"] as JsonArray).map { (it as JsonPrimitive).content }
         assertEquals(1, caps.count { it == "push.fcm.v1" })
         assertTrue("push.prefs.v1" in caps)

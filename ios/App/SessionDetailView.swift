@@ -584,44 +584,9 @@ struct SessionDetailView: View {
           Label { Text("Review changes") } icon: { DSGlyph(.editPencil, size: 15) }
         }
         Button {
-          startTopicThread(atSeq: nil, summary: nil, entry: .sessionMenu)
-        } label: {
-          Label { Text("Start a topic thread") } icon: { DSGlyph(.gitFork, size: 15) }
-        }
-        .disabled(model.store.forkRefusal != nil).accessibilityIdentifier("session-start-topic-thread")
-        .accessibilityHint(
-          model.store.forkRefusal?.localizedSentence ?? String(localized: "Forks this conversation into a session of its own")
-        )
-        Button {
-          showingThreads = true
-        } label: {
-          Label { Text(threadsMenuTitle(run)) } icon: { DSGlyph(.group, size: 15) }
-        }
-        Button {
           showingTopicThreads = true
         } label: {
           Label { Text(topicThreadsMenuTitle) } icon: { DSGlyph(.gitFork, size: 15) }
-        }
-        Button { showingWorkspaceFiles = true } label: {
-          Label { Text("Workspace files") } icon: { DSGlyph(.folder, size: 15) }
-        }
-        Button { showingTerminals = true } label: {
-          Label { Text("Terminals") } icon: { DSGlyph(.terminal, size: 15) }
-        }
-        if !model.jobs.availability.isUnavailable {
-          Button {
-            showingJobs = true
-          } label: {
-            Label { Text(jobsMenuTitle) } icon: { DSGlyph(.terminal, size: 15) }
-          }
-        }
-        if model.store.queueAvailable {
-          Button {
-            showingQueue = true
-          } label: {
-            Label { Text("Message queue") } icon: { DSGlyph(.list, size: 15) }
-          }
-          .accessibilityIdentifier("session-menu-queue")
         }
         if model.store.globalSearchAvailable {
           Button {
@@ -631,6 +596,45 @@ struct SessionDetailView: View {
           }
           .accessibilityIdentifier("session-menu-global-search")
         }
+        Menu {
+          Button {
+            showingThreads = true
+          } label: {
+            Label { Text(threadsMenuTitle(run)) } icon: { DSGlyph(.group, size: 15) }
+          }
+          if !model.jobs.availability.isUnavailable {
+            Button {
+              showingJobs = true
+            } label: {
+              Label { Text(jobsMenuTitle) } icon: { DSGlyph(.terminal, size: 15) }
+            }
+          }
+          if model.store.queueAvailable {
+            Button {
+              showingQueue = true
+            } label: {
+              Label { Text("Message queue") } icon: { DSGlyph(.list, size: 15) }
+            }
+            .accessibilityIdentifier("session-menu-queue")
+          }
+          Button { showingWorkspaceFiles = true } label: {
+            Label { Text("Workspace files") } icon: { DSGlyph(.folder, size: 15) }
+          }
+          Button { showingTerminals = true } label: {
+            Label { Text("Terminals") } icon: { DSGlyph(.terminal, size: 15) }
+          }
+        } label: {
+          Label { Text("Tools") } icon: { DSGlyph(.terminal, size: 15) }
+        }
+        Button {
+          startTopicThread(atSeq: nil, summary: nil, entry: .sessionMenu)
+        } label: {
+          Label { Text("Start a topic thread") } icon: { DSGlyph(.gitFork, size: 15) }
+        }
+        .disabled(model.store.forkRefusal != nil).accessibilityIdentifier("session-start-topic-thread")
+        .accessibilityHint(
+          model.store.forkRefusal?.localizedSentence ?? String(localized: "Forks this conversation into a session of its own")
+        )
       } label: {
         DSGlyph(.moreHorizCircle, size: 17).foregroundStyle(DSColor.accent)
           .frame(width: DS.Metric.barGlyphSlot, height: DS.Metric.tapTarget).contentShape(Rectangle())
@@ -812,8 +816,13 @@ struct SessionDetailView: View {
     let heads = TopicThreadAnchors.byRowID(headPlacements, of: model.store.transcript)
     let threadByCallID = buildThreadByCallID()
     let attached = model.store.transcript.compactMap { threadByCallID[$0.callID] == nil ? nil : $0.id }
-    let layout = ActivityLayout(rows: model.store.transcript, boundaries: Set(heads.keys).union(attached),
-                                context: HostContextDisplay(stored: contextDisplay))
+    let store = model.store
+    let remoteRunning = !store.rosterIsCached && store.sessions.contains { $0.id == sessionID && $0.agentRunning }
+    let layout = ActivityLayout(
+      rows: store.transcript, boundaries: Set(heads.keys).union(attached), context: HostContextDisplay(stored: contextDisplay),
+      turnActive: store.link.isLive && store.selectedSessionID == sessionID && (store.turnRunning || remoteRunning),
+      questionCalls: Set(store.questions.filter { $0.sessionID == sessionID }.map { $0.callID })
+    )
     let trailingCards = UISurfaceRowSource.orphanSurfaces(
       store: model.store,
       sessionID: sessionID,
@@ -882,7 +891,8 @@ struct SessionDetailView: View {
                   addQuote(action, selection, seq: item.seq)
                 },
                 sessionID: sessionID,
-                runningChildIDs: runningChildIDs
+                runningChildIDs: runningChildIDs,
+                toolActive: layout.liveIDs.contains(item.id)
               )
               .id(item.id).transition(rowTransition)
               .modifier(
@@ -956,7 +966,7 @@ struct SessionDetailView: View {
           case .files, .changes:
             SessionFilesView(work: work, sessionID: sessionID, initialPanel: panel)
           case .activity(let key):
-            if let activity = layout.runs.values.first(where: { $0.id == key }) {
+            if let activity = layout.activity(matching: key) {
               ActivitySheet(activity: activity, sessionID: sessionID) { seq, summary in
                 workPanel = nil
                 startTopicThread(atSeq: seq, summary: summary, entry: .messageRow)
@@ -1788,6 +1798,7 @@ struct TranscriptRow: View {
   var sessionID: String = ""
   var runningChildIDs: Set<String> = []
   var waitsForTurn: Bool = false
+  var toolActive = true
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.widthClass) private var widthClass
   @State private var expandedByHand: Bool?
@@ -1801,7 +1812,7 @@ struct TranscriptRow: View {
       JobNoticeRow(notice: notice, time: item.time)
     } else if let card = item.card {
       VStack(alignment: .leading, spacing: DS.Space.xs) {
-        ToolCallRowCard(card: card, callID: item.callID, sessionID: sessionID)
+        ToolCallRowCard(card: card, callID: item.callID, sessionID: sessionID, active: toolActive)
         if let thread {
           SubagentThreadView(
             thread: thread.thread,

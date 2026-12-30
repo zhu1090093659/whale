@@ -54,7 +54,9 @@ private const val MATCH_PREVIEW_FILES = 6
 
 /** Everything an expanded tool card shows. Each block sits in the same [WellFrame]; a command and its output share one. */
 @Composable
-internal fun ToolCardDetail(card: ToolCard, rawText: String, sessionId: String, sessionStore: SessionStore, state: SessionState) {
+internal fun ToolCardDetail(
+    card: ToolCard, rawText: String, sessionId: String, sessionStore: SessionStore, state: SessionState, toolActive: Boolean,
+) {
     val blocks = card.blocks
     val command = blocks.firstOrNull() as? ToolBlock.Code
     when {
@@ -68,7 +70,7 @@ internal fun ToolCardDetail(card: ToolCard, rawText: String, sessionId: String, 
         blocks.isNotEmpty() -> blocks.forEach { ToolBlockView(it, card.kind, sessionId, sessionStore, state) }
         rawText.isNotBlank() && card.kind != ToolKind.CODE -> OutputWell(rawText)
         else -> Text(
-            stringResource(if (card.status == ToolCard.Status.RUNNING) R.string.session_tool_no_output_yet else R.string.session_tool_no_output),
+            stringResource(if (toolActive && card.status == ToolCard.Status.RUNNING) R.string.session_tool_no_output_yet else R.string.session_tool_no_output),
             style = MaterialTheme.typography.bodySmall,
             color = WhaleTheme.colors.textFaint,
             modifier = Modifier.padding(start = 26.dp),

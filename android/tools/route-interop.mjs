@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
-import { fixture } from './bond-interop.mjs'
+import { automaticFixture, fixture } from './bond-interop.mjs'
 
 const load = file => import(pathToFileURL(join(process.env.WHALE_BRIDGE_DIR, file)).href)
 const { makeBareHub } = await load('tests/support/harness.ts')
@@ -18,13 +18,15 @@ const dir = await mkdtemp(join(tmpdir(), 'whale-routes-'))
 const file = join(dir, 'transport.pk8')
 const rosterFile = join(dir, 'devices.json')
 const direct = new Set()
-let online = true
+const publicOnly = process.argv.includes('CUT') || process.argv.includes('ROAM')
+let online = !publicOnly
 let wan = false
 const catalog = createRouteCatalog({ file, get directOrigins() { return wan ? 'wss://[2001:db8::7]:443' : '' }, log: () => {},
   lan: () => online ? { address: '192.168.20.5', port: 8099 } : undefined,
 })
 const { hub, pairing, roster, gateway } = makeBareHub({ rosterFile, routeCatalog: catalog })
-const test = process.argv.includes('--bond') ? await fixture(process.env.WHALE_EDGE_TEST) : undefined
+const automatic = process.argv.includes('--auto') ? await automaticFixture(process.argv.includes('ROAM')) : undefined
+const test = automatic ?? (process.argv.includes('--bond') ? await fixture(process.env.WHALE_EDGE_TEST) : undefined)
 const quicTest = process.argv.includes('--quic')
 let quic
 if (quicTest) {
@@ -54,6 +56,8 @@ server.on('upgrade', (req, socket, head) => {
   const lookup = createAeadSecretLookup(pairing, roster)
   serveUpgrade({ socket, secWebSocketKey: req.headers['sec-websocket-key'], head, hub,
     quic, edges: quicTest ? [] : test?.edges,
+    auto: automatic && !process.argv.includes('OFF')
+      ? { mode: process.argv.includes('LAN_ONLY') ? 'lan' : 'all', loopbackStunPort: automatic.port } : false,
     aead: { required: true, resolveSecret(rid) {
       const match = lookup(rid)
       if (match?.deviceId) auth = { deviceId: match.deviceId, aeadDevice: true }
@@ -66,11 +70,12 @@ server.listen(0, '127.0.0.1')
 await once(server, 'listening')
 const messages = createInterface({ input: process.stdin })
 let pairingLink
-makePairTokenHandler({ pairing, log: () => {}, realtime: () => 'https://relay.test',
-  lan: () => ({ address: '192.168.20.5', port: 8099 }),
+makePairTokenHandler({ pairing, log: () => {},
+  realtime: () => process.argv.includes('CUT') ? 'https://8957f5eb13560cdc.dsh-market.com' : 'https://relay.test',
+  lan: () => online ? { address: '192.168.20.5', port: 8099 } : undefined,
 })({ socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1' }, method: 'GET' },
   { writeHead() {}, end(body) { pairingLink = JSON.parse(body).pairingUrl } })
-process.stdout.write(`${server.address().port} ${pairingLink}\n`)
+process.stdout.write(`${server.address().port} ${pairingLink} ${automatic?.port ?? 0}\n`)
 try {
   for await (const message of messages) {
     if (message === 'end') break

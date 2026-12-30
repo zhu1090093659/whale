@@ -149,6 +149,9 @@
     <string name="session_subagent_runs">子代理</string>
     <string name="session_background_jobs">后台任务</string>
     <string name="session_menu_cd">会话菜单</string>
+    <string name="session_menu_chat">会话</string>
+    <string name="session_menu_tools">工具</string>
+    <string name="session_menu_manage">管理</string>
     <string name="session_topic_threads">话题线程</string>
     <string name="session_jump_to_turn">跳转到指定回合</string>
     <string name="session_context_blocks_label">上下文块：%1$s</string>
@@ -312,6 +315,7 @@
     <string name="session_turn_activity">本轮过程</string>
     <string name="session_activity_steps">过程 · %1$d 步</string>
     <string name="session_activity_more">%1$s 等 %2$d 项</string>
+    <string name="session_activity_unconfirmed">未收到结果</string>
     <string name="session_activity_done">完成</string>
     <string name="session_plan">任务进度</string>
     <string name="session_plan_pending">待处理</string>
