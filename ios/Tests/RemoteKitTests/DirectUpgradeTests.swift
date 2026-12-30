@@ -490,6 +490,16 @@ struct DirectUpgradeTests {
     #expect(!bond.primaryLost())
   }
 
+  @Test("Only transport closures may detach the primary relay while an alternate lane stays live")
+  func primaryClosePolicy() {
+    for code in [nil, 1000, 1001, 1012, 1013, 4001, 4002] {
+      #expect(primaryCloseAllowsAlternatePath(code))
+    }
+    for code in [1002, 1003, 1007, 1008, 1009, 1010, 1011, 1015, 3000] {
+      #expect(!primaryCloseAllowsAlternatePath(code))
+    }
+  }
+
   @Test("Direct candidates exclude metadata, private wide-area endpoints, broadcast and off-link LAN")
   func autoDirectAddresses() throws {
     let subnet = try #require(SubnetPrefix(cidr: "192.168.1.0/24"))

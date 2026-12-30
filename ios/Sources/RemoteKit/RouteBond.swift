@@ -1,6 +1,13 @@
 import CryptoKit
 import Foundation
 
+// A clean transport close can remove only the primary lane; an authenticated alternate may keep the AEAD session.
+// Policy or protocol failures must still end the whole session even when a direct lane happens to be warm.
+func primaryCloseAllowsAlternatePath(_ code: Int?) -> Bool {
+  guard let code else { return true }
+  return [1000, 1001, 1012, 1013, 4001, 4002].contains(code)
+}
+
 struct BondLane: Sendable {
   enum Kind: String, Sendable { case primary, region, udp, tcp, quic }
   let id = UUID()

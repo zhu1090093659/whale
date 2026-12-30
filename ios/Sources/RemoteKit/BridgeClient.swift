@@ -2731,8 +2731,10 @@ public actor BridgeClient {
       let message: URLSessionWebSocketTask.Message
       do { message = try await socket.receive() }
       catch {
+        let closeRecord = transport?.takeClose(task: socket.taskIdentifier)
+        let peerCloseCode = closeRecord?.code ?? (socket.closeCode == .invalid ? nil : socket.closeCode.rawValue)
         if !Task.isCancelled, !stopped, generation == connectionGeneration, self.socket === socket,
-           socket.closeCode == .invalid, let bondPump, bond?.primaryLost() == true {
+           primaryCloseAllowsAlternatePath(peerCloseCode), let bondPump, bond?.primaryLost() == true {
           await bondPump.value
         }
         if !Task.isCancelled, !stopped, generation == connectionGeneration {
@@ -2743,7 +2745,7 @@ public actor BridgeClient {
             connectionFailure = specific; socketFailure = specific; aeadFailure = aeadFailure ?? specific
           }
           log.write("LINK", "socket died: \(Self.describe(error)) (since=\(String(format: "%.1f", MonotonicClock.seconds(since: lastReceivedAtNanos)))s)")
-          noteRelayClose(of: socket)
+          noteRelayClose(of: socket, close: closeRecord)
           failAllPending(reason: connectionFailure ?? .disconnected(method: "connection"))
         }
         if negotiatingSecure?.generation == generation {
@@ -2915,7 +2917,9 @@ public actor BridgeClient {
       connectionFailure = specific; socketFailure = specific; aeadFailure = aeadFailure ?? specific
     }
     noteRelayClose(of: socket, close: close)
-    failAllPending(reason: connectionFailure ?? .disconnected(method: "connection"))
+    if bond == nil || !primaryCloseAllowsAlternatePath(close.code) {
+      failAllPending(reason: connectionFailure ?? .disconnected(method: "connection"))
+    }
   }
   private func noteRelayClose(of socket: any BridgeSocket, close: WebSocketClose? = nil) {
     guard dialRelayFailure == nil else { return }
