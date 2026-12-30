@@ -8,6 +8,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PairingFragmentTest {
+    @Test fun encryptedPublicLinkKeepsPrivateLanAndCountsOfficialFallback() {
+        val url = "wss://8957f5eb13560cdc.dsh-market.com/ios/v1#token=sample&lan="
+        val parsed = BootstrapToken.parse(url + "ws%3A%2F%2F192.168.1.7%3A8099")!!
+        assertEquals(listOf("ws://192.168.1.7:8099"), parsed.directOrigins)
+        assertEquals(parsed.directOrigins.first(), parsed.origin)
+        assertEquals("wss://8957f5eb13560cdc.dsh-market.com", parsed.relayOrigin)
+        assertTrue(RelaySuffixes.isOfficialOrigin(parsed.relayOrigin))
+        assertEquals("sample", parsed.token)
+        for (invalid in listOf("ws://127.0.0.1:8099", "ws://0.0.0.0:88", "ws://192.168.1.8:90/path",
+                "ws://192.168.1.8:90?secret", "ws://10.example.org:80", "wss://other.example.org:443")) {
+            assertTrue(BootstrapToken.parse(url + invalid)!!.directOrigins.isEmpty())
+        }
+    }
+
     @Test fun fragmentTokenUrlParsesTokenAndCleanOrigin() {
         val input = "wss://1bb8b6dd3624a967.dsh-market.com/ios/v1#token=Vsndb8lXQNsoR0nHm4oAO6hmGAkhE6HRRsnWS-NUPbc"
         val parsed = BootstrapToken.parse(input)

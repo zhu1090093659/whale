@@ -70,6 +70,9 @@ class EventLog(private val capacity: Int = 500) {
             }
             val topic = if (kind == "ev") methodOrTopic else null
             val method = if (kind == "req") methodOrTopic else resolvedMethod
+            if (method == ProtocolV1.Method.TRANSPORT_BOND || obj.obj("r")?.get("edges") != null) {
+                return "bond control (omitted)"
+            }
             val category = suppressionCategory(topic, method)
             if (category != null) {
                 return buildJsonObject {

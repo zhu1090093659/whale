@@ -117,6 +117,18 @@ fun BootstrapToken.Companion.parse(raw: String): BootstrapToken? {
             ?: fragment["token"]?.takeIf { it.isNotEmpty() }
             ?: return null
         val origin = originOf(text)?.takeUnless { isLoopbackOrigin(it) }
+        if (query["token"].isNullOrEmpty() && scheme == "wss" && origin != null && uri.userInfo == null) {
+            val relay = RouteCandidate.legacyRelay(origin)
+            val raw = fragment["lan"]
+            val direct = raw?.let(RouteCandidate::legacyDirect)?.takeIf { endpoint ->
+                val address = URI.create(endpoint.origin)
+                endpoint.origin == raw && endpoint.tier == 0 && address.scheme == "ws" &&
+                    address.port in 1..65535 && isIpv4Literal(address.host) && !isLoopbackHost(address.host)
+            }
+            if (direct != null && relay != null) {
+                return BootstrapToken(token, direct.origin, relay.origin, listOf(direct, relay))
+            }
+        }
         return BootstrapToken(token, origin, candidates = listOfNotNull(origin?.let(RouteCandidate::legacyAuto)))
     }
     if (text.any(Char::isWhitespace)) return null

@@ -422,7 +422,7 @@ object HostMatch {
         val candidateRelay = dialable(relay)
         val stored = dialable(host.origin) ?: return false
         if (candidateRelay != null) {
-            if (heldRelay != null && namesSameHost(heldRelay, candidateRelay)) return true
+            if (heldRelay != null) return namesSameHost(heldRelay, candidateRelay)
             // A host paired through a relay stores that relay in origin rather than relayOrigin.
             if (namesSameHost(stored, candidateRelay)) return true
         }

@@ -108,6 +108,8 @@ On bridges that advertise minor 23 capabilities, Whale adds host operations over
 ### Pairing, Hosts and Security
 
 - **One-time pairing**: the host issues a token that lasts 30 seconds and works once. The phone signs a P-256 challenge and receives its own revocable device token.
+- **Automatic routes**: With `lanBind` enabled and a public endpoint ready, one scan can save both LAN and public fallback addresses. Paired phones receive signed direct routes over the encrypted connection and upgrade when possible. In Settings → Connection & diagnostics, inspect the active route, encryption and timing or restrict this connection. LAN-only pairing does not provide off-site access.
+- **Optional redundant paths**: Paired phones can connect directly to a [desktop QUIC listener](Server/edge/README.md), or use authenticated UDP, simultaneous TCP dialing and regional fallback. Direct QUIC needs a reachable UDP port, a trusted certificate and compatible system APIs. Self-hosted [Rendezvous replicas](Server/go/README.md) can share leases, signed directories and token digests in PostgreSQL.
 - **Keys stay on the device**: signing keys live in the Secure Enclave or Android Keystore when available, and device tokens in the Keychain or Keystore-wrapped storage.
 - **Several hosts**: each host keeps its own credentials and cache. An optional encrypted vault syncs pairings between phones; the server stores ciphertext only. A foreground pool aggregates pending approvals, questions and failed jobs across non-active hosts. Push preferences (`push.prefs`) sync per host; local **Forget** and remote **Revoke** are separate actions, and a `host.readiness` preflight runs before supported long runs.
 

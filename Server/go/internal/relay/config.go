@@ -20,6 +20,7 @@ const (
 
 type Config struct {
 	DatabasePath, Host         string
+	RendezvousPostgresURL      string
 	Port                       int
 	BuildRev                   *string
 	PublicSuffix, ConnectorURL string
@@ -32,8 +33,16 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 	env := netutil.Env{Lookup: lookup}
 	var problems []string
 	dbPath := env.Trim("DATABASE_PATH")
-	if dbPath == "" {
+	pg := env.Trim("RELAY_RENDEZVOUS_POSTGRES_URL")
+	if pg == "" && dbPath == "" {
 		problems = append(problems, "DATABASE_PATH is required: absolute path of the relay SQLite file, e.g. /var/lib/whale-go/relay.db")
+	} else if pg != "" {
+		if _, err := postgresURL(pg); err != nil {
+			problems = append(problems, err.Error())
+		}
+		if dbPath != "" || env.Trim("RELAY_RENDEZVOUS_SNAPSHOT_PATH") != "" {
+			problems = append(problems, "共享目录不能同时配置 DATABASE_PATH 或 RELAY_RENDEZVOUS_SNAPSHOT_PATH")
+		}
 	}
 	port := env.Port(DefaultPort, &problems)
 	suffix := env.Trim("RELAY_PUBLIC_SUFFIX")
@@ -64,13 +73,14 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		host = DefaultHost
 	}
 	cfg := &Config{
-		DatabasePath:   dbPath,
-		Host:           host,
-		Port:           port,
-		PublicSuffix:   suffix,
-		ConnectorURL:   connectorURL,
-		InternalSecret: env.Trim("RELAY_INTERNAL_SECRET"),
-		GrantURL:       grantURL,
+		DatabasePath:          dbPath,
+		RendezvousPostgresURL: pg,
+		Host:                  host,
+		Port:                  port,
+		PublicSuffix:          suffix,
+		ConnectorURL:          connectorURL,
+		InternalSecret:        env.Trim("RELAY_INTERNAL_SECRET"),
+		GrantURL:              grantURL,
 	}
 	if rev := env.Trim("BUILD_REV"); rev != "" {
 		cfg.BuildRev = &rev

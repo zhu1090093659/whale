@@ -102,7 +102,17 @@ public struct BootstrapToken: Sendable, Equatable {
           guard pair.count == 2, pair[0] == "token" else { continue }
           let rawValue = String(pair[1])
           let value = rawValue.removingPercentEncoding ?? rawValue
-          if !value.isEmpty { return BootstrapToken(token: value, origin: origin(of: text)) }
+          guard !value.isEmpty else { continue }
+          let primary = origin(of: text)
+          if scheme == "wss", let primary, BridgeClient.isPublicAEADOrigin(primary), url.user == nil,
+             let field = fragment.split(separator: "&").first(where: { $0.hasPrefix("lan=") }),
+             let rawLAN = String(field.dropFirst(4)).removingPercentEncoding,
+             let direct = URL(string: rawLAN), let host = direct.host, let port = direct.port,
+             (1...65535).contains(port), let ip = IPAddressInfo.parseAddress(host: host), ip.isIPv4, ip.isLANRange,
+             rawLAN == "ws://\(ip.canonicalString):\(port)" {
+            return BootstrapToken(token: value, origin: direct, relayOrigin: primary)
+          }
+          return BootstrapToken(token: value, origin: primary)
         }
       }
       return nil

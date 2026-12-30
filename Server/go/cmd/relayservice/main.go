@@ -81,7 +81,15 @@ func loadConnectivityOptions(lookup func(string) (string, bool)) (connectivityOp
 }
 
 func serve(cfg *relay.Config, log *obs.Logger, extra ...connectivityOptions) int {
-	leases, err := relay.OpenLeases(cfg.DatabasePath)
+	var leases *relay.LeaseStore
+	var err error
+	storeName := cfg.DatabasePath
+	if cfg.RendezvousPostgresURL != "" {
+		storeName = "PostgreSQL"
+		leases, err = relay.OpenPostgresLeases(cfg.RendezvousPostgresURL)
+	} else {
+		leases, err = relay.OpenLeases(cfg.DatabasePath)
+	}
 	if err != nil {
 		log.Error("启动失败", "detail", err.Error())
 		return 1
@@ -91,7 +99,7 @@ func serve(cfg *relay.Config, log *obs.Logger, extra ...connectivityOptions) int
 	if cfg.InternalSecret != "" {
 		gate = "configured via " + cfg.GrantURL
 	}
-	log.Info("中继租约台账已就绪", "databasePath", cfg.DatabasePath, "publicSuffix", cfg.PublicSuffix, "connectorUrl", cfg.ConnectorURL, "grantGate", gate)
+	log.Info("中继租约台账已就绪", "databasePath", storeName, "publicSuffix", cfg.PublicSuffix, "connectorUrl", cfg.ConnectorURL, "grantGate", gate)
 	if cfg.InternalSecret == "" {
 		log.Warn("未设置 RELAY_INTERNAL_SECRET：claim 不按档位准入且不写配额；请在账号服务设置同名变量以启用档位准入")
 	}
