@@ -156,7 +156,7 @@ private struct ActivityStep: View {
       if card.kind == .command, case .code(let command)? = card.blocks.first, command.language != nil { return command.text }
       return card.summary
     }
-    return String(item.text.prefix(220))
+    return String(item.displayText.prefix(220))
   }
   var body: some View {
     if item.card == nil, let block = InjectedContext.parse(item.text, sourceKind: item.sourceKind) {
@@ -214,7 +214,7 @@ private struct ActivityStep: View {
     } else if item.kind == .reasoning || item.kind == .assistant {
       DSMarkdown(item.text)
     } else {
-      Text(item.text).font(DS.Typography.l3.monospaced()).textSelection(.enabled).dsMultiline()
+      Text(item.displayText).font(DS.Typography.l3.monospaced()).textSelection(.enabled).dsMultiline()
     }
   }
 }

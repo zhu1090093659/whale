@@ -116,6 +116,20 @@ public struct HostLedger: Sendable {
     persist(rows)
     makeActive(id, origin: rows[index].origin)
   }
+  public func updateOrigin(_ origin: String, for id: String) {
+    let clean = origin.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return }
+    var rows = stored
+    guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+    rows[index].origin = clean
+    if let relay = rows[index].relayOrigin.flatMap(OriginFailover.normaliseOrigin),
+       let next = OriginFailover.normaliseOrigin(clean),
+       !OriginFailover.sameDialHost(relay, next) {
+      rows[index].relayOrigin = nil
+    }
+    persist(rows)
+    if activeID == id { origins.storeOrigin(clean) }
+  }
   public func rename(_ id: String, to alias: String) {
     let wanted = alias.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !wanted.isEmpty else { return }

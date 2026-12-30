@@ -179,3 +179,83 @@ public struct InjectedContext: Equatable, Sendable {
     return text[first..<text.index(after: last)]
   }
 }
+
+/// Parses the envelope rendered by `@deepseek-ai/dsh-im` for `source.kind == "im"` user rows:
+/// an optional `<im-chat ... />` header line followed by one or more
+/// `<im-message seq="..." from="..." time="..." [self="true"]>escaped body</im-message>` elements.
+/// `dsh-im` escapes `&` and `<` in bodies and `& < > "` in attributes, so tag delimiters never appear inside values.
+public struct IMMessageEnvelope: Equatable, Sendable {
+  public struct Part: Equatable, Sendable {
+    public let sender: String?
+    public let time: String?
+    public let isSelf: Bool
+    public let body: String
+  }
+
+  public let parts: [Part]
+
+  public init?(text: String) {
+    var rest = text[...]
+    var parsed: [Part] = []
+    while let openRange = rest.range(of: "<im-message") {
+      let afterName = rest[openRange.upperBound...]
+      guard let boundary = afterName.first, boundary == ">" || boundary.isWhitespace else {
+        rest = afterName
+        continue
+      }
+      guard let tagEnd = afterName.firstIndex(of: ">") else { break }
+      let attrs = rest[openRange.upperBound..<tagEnd]
+      let bodyStart = rest.index(after: tagEnd)
+      guard let closeRange = rest[bodyStart...].range(of: "</im-message>") else { break }
+      parsed.append(Part(
+        sender: Self.attribute("from", in: attrs).map(Self.unescape),
+        time: Self.attribute("time", in: attrs),
+        isSelf: Self.attribute("self", in: attrs) == "true",
+        body: Self.unescape(String(rest[bodyStart..<closeRange.lowerBound]))
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+      ))
+      rest = rest[closeRange.upperBound...]
+    }
+    guard !parsed.isEmpty else { return nil }
+    self.parts = parsed
+  }
+
+  /// Human chat input unless every parsed `<im-message>` is the bot's own (`self="true"`).
+  /// Custom `delivery.content` without `<im-message>` tags still carries `source.kind == "im"` and counts as human.
+  public static func isHumanUser(text: String) -> Bool {
+    guard let envelope = IMMessageEnvelope(text: text) else { return true }
+    return envelope.parts.contains { !$0.isSelf }
+  }
+
+  /// Clean message bodies for display without the routing envelope; falls back to raw text.
+  public static func displayBody(text: String) -> String {
+    guard let envelope = IMMessageEnvelope(text: text) else { return text }
+    let bodies = envelope.parts.map(\.body).filter { !$0.isEmpty }
+    return bodies.isEmpty ? text : bodies.joined(separator: "\n")
+  }
+
+  private static func attribute(_ name: String, in attributes: Substring) -> String? {
+    var rest = attributes
+    while true {
+      while let first = rest.first, first.isWhitespace { rest = rest.dropFirst() }
+      guard let eq = rest.firstIndex(of: "=") else { return nil }
+      let key = rest[..<eq]
+      guard !key.isEmpty, !key.contains(where: { $0.isWhitespace }) else { return nil }
+      let afterEq = rest.index(after: eq)
+      guard afterEq < rest.endIndex, rest[afterEq] == "\"" else { return nil }
+      let valueStart = rest.index(after: afterEq)
+      guard let closeQuote = rest[valueStart...].firstIndex(of: "\"") else { return nil }
+      if key == name { return String(rest[valueStart..<closeQuote]) }
+      rest = rest[rest.index(after: closeQuote)...]
+    }
+  }
+
+  private static func unescape(_ value: String) -> String {
+    guard value.contains("&") else { return value }
+    return value
+      .replacingOccurrences(of: "&lt;", with: "<")
+      .replacingOccurrences(of: "&gt;", with: ">")
+      .replacingOccurrences(of: "&quot;", with: "\"")
+      .replacingOccurrences(of: "&amp;", with: "&")
+  }
+}

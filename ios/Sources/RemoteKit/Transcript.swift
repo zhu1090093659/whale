@@ -434,6 +434,7 @@ public struct TranscriptItem: Identifiable, Sendable, Equatable, Codable {
     if task != nil { return .agent }
     switch sourceKind {
     case "user", "user-approval": return InjectedContext.isInjected(text, sourceKind: sourceKind) ? .host : .person
+    case "im": return kind == .user && IMMessageEnvelope.isHumanUser(text: text) ? .person : .host
     case "ptc-mode", "tool", "tool-result", "tool-jobs": return .tool
     case "model", "agent-message", "subagent-settled": return .agent
     case .some: return .host
@@ -445,6 +446,10 @@ public struct TranscriptItem: Identifiable, Sendable, Equatable, Codable {
       case .notice: return .host
       }
     }
+  }
+  /// Text shown for prose rows: strips the `dsh-im` routing envelope while leaving other rows untouched.
+  public var displayText: String {
+    sourceKind == "im" ? IMMessageEnvelope.displayBody(text: text) : text
   }
   public var attachmentList: [MessageAttachment] { attachments ?? [] }
   public func attaching(result: String, isError: Bool, meta: JSONValue?) -> TranscriptItem {

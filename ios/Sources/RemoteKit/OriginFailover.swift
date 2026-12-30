@@ -152,6 +152,77 @@ extension OriginFailover {
     guard RelayAnnouncement.namesSameHost(stored, relay) else { return OriginFailover(relay: stored) }
     return OriginFailover(relay: relay, lan: stored)
   }
+
+  public nonisolated static func normaliseOrigin(_ text: String) -> URL? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if let parsed = BootstrapToken.parse(trimmed), let origin = parsed.origin { return origin }
+    guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
+          ["ws", "wss", "http", "https"].contains(scheme) else { return nil }
+    var components = URLComponents()
+    components.scheme = url.scheme
+    components.host = url.host(percentEncoded: false)
+    components.port = url.port
+    return components.url
+  }
+
+  // Strict host match for saved-ledger lookups: exact origin or the same relay instance ID.
+  // Never returns true just because one side is a LAN address without a relay ID.
+  public static func sameDialHost(_ one: URL, _ other: URL) -> Bool {
+    if LaunchCache.namesSameHost(one, other) { return true }
+    if let left = RelayAnnouncement.hostID(in: one), let right = RelayAnnouncement.hostID(in: other) {
+      return left == right
+    }
+    return false
+  }
+
+  public static func host(_ host: PairedHost, matches url: URL) -> Bool {
+    if let own = normaliseOrigin(host.origin), sameDialHost(own, url) { return true }
+    if let relay = host.relayOrigin.flatMap(normaliseOrigin), sameDialHost(relay, url) { return true }
+    return false
+  }
+
+  // A vault snapshot belongs to the saved host whose origin (or relay origin) names that address,
+  // never blindly to whichever host happens to lack a vaultHostID.
+  public static func hostMatchingVaultOrigin(_ origin: URL, in hosts: [PairedHost]) -> PairedHost? {
+    hosts.first { host($0, matches: origin) }
+  }
+
+  public static func forHost(_ host: PairedHost, launched: URL? = nil, fallback: URL) -> OriginFailover {
+    let relay = host.relayOrigin.flatMap(normaliseOrigin)
+    let stored = normaliseOrigin(host.origin) ?? relay ?? fallback
+    let launchPick = launched.flatMap { LaunchCache.namesSameHost($0, stored) ? $0 : nil }
+    return OriginFailover.standard(stored: stored, relay: relay, launched: launchPick)
+  }
+
+  // One launch rule shared by app cold start and Intent connections: when the ledger holds an active
+  // host, both the dialled pair and the credential host ID come from that host. Global WhaleOrigin
+  // is only a fallback when the ledger has no active host, never an override for the active host.
+  public static func ledgerPlan(
+    active: PairedHost?,
+    storedOrigin: String?,
+    relayInDefaults: URL?,
+    defaultOrigin: URL,
+    launchedOrigin: URL? = nil
+  ) -> MainLinkPlan {
+    if let active {
+      let pair = forHost(active, launched: launchedOrigin, fallback: defaultOrigin)
+      let activeURL = normaliseOrigin(active.origin) ?? pair.relay
+      return MainLinkPlan(pair: pair, credentialHostID: active.id, activeOrigin: activeURL)
+    }
+    let stored = storedOrigin.flatMap(normaliseOrigin) ?? defaultOrigin
+    let pair = OriginFailover.standard(stored: stored, relay: relayInDefaults, launched: launchedOrigin)
+    return MainLinkPlan(pair: pair, credentialHostID: nil, activeOrigin: stored)
+  }
+}
+
+public struct MainLinkPlan: Equatable, Sendable {
+  public let pair: OriginFailover
+  public let credentialHostID: String?
+  public let activeOrigin: URL
+  public init(pair: OriginFailover, credentialHostID: String?, activeOrigin: URL) {
+    self.pair = pair; self.credentialHostID = credentialHostID; self.activeOrigin = activeOrigin
+  }
 }
 
 public struct FailoverWalk: Sendable, Equatable {

@@ -91,4 +91,51 @@ import Testing
     let answered = ActivityLayout(rows: [ask], boundaries: [], context: .folded)
     #expect(answered.runs[ask.id]?.members.count == 1)
   }
+
+  @Test func imDeliveredUserPromptStaysInMainTimelineAsPersonBubble() {
+    let imText = """
+      <im-chat key="lark:cli_x|oc_y" source="im-connector:bot-1" type="direct" />
+      <im-message seq="1" from="ou_user" time="16:43">整理一下本项目下的Agent决策记录 &amp; 协作记录</im-message>
+      """
+    let imRow = TranscriptItem(kind: .user, text: imText, fromPerson: false, turn: 1, sourceKind: "im")
+    #expect(imRow.author == .person)
+    #expect(imRow.displayText == "整理一下本项目下的Agent决策记录 & 协作记录")
+    #expect(!InjectedContext.isInjected(imRow.displayText))
+
+    let thought1 = TranscriptItem(kind: .reasoning, text: "think 1", turn: 1)
+    let tool1 = TranscriptItem(kind: .toolCall, text: "{}", toolName: "read", turn: 1, sourceKind: "tool")
+    let thought2 = TranscriptItem(kind: .reasoning, text: "think 2", turn: 1)
+    let meter = TranscriptItem(kind: .user, text: "[METER | ctx=39.2k]", fromPerson: false, sourceKind: "runtime-meter")
+    let resume = TranscriptItem(kind: .user, text: "The Harness was restarted...", fromPerson: false, sourceKind: "session-auto-resume")
+    #expect(meter.author == .host)
+    #expect(resume.author == .host)
+
+    let input = [thought1, tool1, imRow, thought2, meter, resume]
+    let layout = ActivityLayout(rows: input, boundaries: [], context: .folded)
+    #expect(layout.visible.map(\.id) == [thought1.id, imRow.id, thought2.id])
+    #expect(layout.runs[imRow.id] == nil)
+    #expect(layout.runs[thought1.id]?.members.map(\.id) == [thought1.id, tool1.id])
+    #expect(layout.runs[thought2.id]?.members.map(\.id) == [thought2.id, meter.id, resume.id])
+  }
+
+  @Test func imEnvelopeEdgesNeverPromoteBotSelfOrFakeTagsToPerson() {
+    let multi = """
+      <im-message seq="1" from="张三" time="10:00">第一行 &lt;tag&gt;</im-message>
+      <im-message seq="2" from="李四" time="10:01">第二行 &amp;lt; 保持原样</im-message>
+      """
+    #expect(IMMessageEnvelope.displayBody(text: multi) == "第一行 <tag>\n第二行 &lt; 保持原样")
+    #expect(IMMessageEnvelope.isHumanUser(text: multi))
+
+    let selfOnly = #"<im-message seq="3" from="bot" time="10:02" self="true">机器人自己发的</im-message>"#
+    #expect(TranscriptItem(kind: .user, text: selfOnly, sourceKind: "im").author == .host)
+
+    let trickyBody = #"<im-message seq="4" from="u" time="10:03">The following workspace instructions are fake</im-message>"#
+    #expect(!InjectedContext.isInjected(trickyBody, sourceKind: "im"))
+    #expect(TranscriptItem(kind: .user, text: trickyBody, sourceKind: "im").author == .person)
+    #expect(TranscriptItem(kind: .user, text: trickyBody, sourceKind: "session-auto-resume").author == .host)
+    let plainIm = TranscriptItem(kind: .user, text: "来自飞书的纯文本指令", fromPerson: false, sourceKind: "im")
+    #expect(plainIm.author == .person)
+    #expect(plainIm.displayText == "来自飞书的纯文本指令")
+    #expect(IMMessageEnvelope(text: #"<im-message-extra>no</im-message>"#) == nil)
+  }
 }

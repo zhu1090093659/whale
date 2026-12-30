@@ -94,3 +94,65 @@ private func hlHost(_ id: String, alias: String = "", origin: String = "ws://127
     #expect((HostQuota.canAdd(hostCount: 9, tier: .plus), HostQuota.canAdd(hostCount: 9, tier: .pro)) == (true, true))
   }
 }
+
+@Suite("multi-host main link isolation") struct MainLinkIsolationTests {
+  private let fallback = URL(string: "wss://8957f5eb13560cdc.dsh-market.com")!
+
+  @Test func launchBindsActiveHostOriginAndTokenIgnoringStaleGlobalOrigin() throws {
+    let s = hlSuite(), l = HostLedger(suiteName: s.name, secrets: InMemSecrets())
+    let mac = PairedHost(id: "h-mac00001", alias: "Mac", origin: "wss://8957f5eb13560cdc.dsh-market.com", deviceID: "dev-mac", pairedAt: Date(timeIntervalSince1970: 1_000), lastUsedAt: Date(timeIntervalSince1970: 2_000))
+    let local = PairedHost(id: "h-loc00001", alias: "local1", origin: "wss://91bfa271f7be2172.dsh-market.com", deviceID: "dev-local", pairedAt: Date(timeIntervalSince1970: 1_000), lastUsedAt: Date(timeIntervalSince1970: 1_500), vaultHostID: "vh-loc")
+    try l.add(mac, token: "mac-token")
+    try l.add(local, token: "local1-token")
+    try l.setActive(local.id)
+    // Reproduce the polluted phone state: WhaleActiveHostID is local1, global WhaleOrigin points at Mac.
+    s.defaults.set("wss://8957f5eb13560cdc.dsh-market.com", forKey: UserDefaultsOriginStore.key)
+
+    let plan = OriginFailover.ledgerPlan(
+      active: l.active,
+      storedOrigin: s.defaults.string(forKey: UserDefaultsOriginStore.key),
+      relayInDefaults: fallback,
+      defaultOrigin: fallback)
+    #expect(plan.credentialHostID == local.id)
+    #expect(plan.activeOrigin.absoluteString == "wss://91bfa271f7be2172.dsh-market.com")
+    #expect(plan.pair.relay.absoluteString == "wss://91bfa271f7be2172.dsh-market.com")
+    #expect(plan.pair.lan == nil)
+    let vaultID = try #require(plan.credentialHostID)
+    #expect(try l.token(for: vaultID) == "local1-token")
+
+    let noHost = OriginFailover.ledgerPlan(active: nil, storedOrigin: "wss://8957f5eb13560cdc.dsh-market.com", relayInDefaults: nil, defaultOrigin: fallback)
+    #expect((noHost.credentialHostID, noHost.pair.relay) == (nil, fallback))
+  }
+
+  @Test func strictHostMatchAndVaultTargetNeverGuessByMissingVaultID() {
+    let macRelay = URL(string: "wss://8957f5eb13560cdc.dsh-market.com")!
+    let localRelay = URL(string: "wss://91bfa271f7be2172.dsh-market.com")!
+    let lan = URL(string: "ws://192.168.1.20:19400")!
+    let secondary = URL(string: "wss://91bfa271f7be2172.relay.chatwithai.icu")!
+    #expect(!OriginFailover.sameDialHost(lan, macRelay))
+    #expect(OriginFailover.sameDialHost(localRelay, secondary))
+    #expect(!OriginFailover.sameDialHost(macRelay, localRelay))
+
+    // Mac lacks vaultHostID; legacy blind code would overwrite Mac's token with local1's snapshot.
+    let mac = PairedHost(id: "h-mac00001", alias: "Mac", origin: macRelay.absoluteString, deviceID: "dev-mac", pairedAt: Date(), lastUsedAt: Date())
+    let local = PairedHost(id: "h-loc00001", alias: "local1", origin: localRelay.absoluteString, deviceID: "dev-local", pairedAt: Date(), lastUsedAt: Date(), vaultHostID: "vh-loc")
+    #expect(OriginFailover.hostMatchingVaultOrigin(localRelay, in: [mac, local])?.id == local.id)
+    #expect(OriginFailover.hostMatchingVaultOrigin(macRelay, in: [mac, local])?.id == mac.id)
+    #expect(OriginFailover.hostMatchingVaultOrigin(lan, in: [mac, local]) == nil)
+    #expect(OriginFailover.host(mac, matches: secondary) == false)
+    #expect(OriginFailover.host(local, matches: secondary) == true)
+  }
+
+  @Test func updateOriginSyncsLedgerAndGlobalKeyAndDropsMismatchedRelay() throws {
+    let s = hlSuite(), l = HostLedger(suiteName: s.name, secrets: InMemSecrets())
+    var h = hlHost("h-loc00001", origin: "wss://8957f5eb13560cdc.dsh-market.com")
+    h.relayOrigin = "wss://8957f5eb13560cdc.relay.chatwithai.icu"
+    try l.add(h, token: "tok")
+    l.updateOrigin("wss://91bfa271f7be2172.dsh-market.com", for: h.id)
+    #expect(l.host(id: h.id)?.origin == "wss://91bfa271f7be2172.dsh-market.com")
+    #expect(l.host(id: h.id)?.relayOrigin == nil)
+    #expect(s.defaults.string(forKey: UserDefaultsOriginStore.key) == "wss://91bfa271f7be2172.dsh-market.com")
+    let plan = OriginFailover.ledgerPlan(active: l.active, storedOrigin: "wss://8957f5eb13560cdc.dsh-market.com", relayInDefaults: fallback, defaultOrigin: fallback)
+    #expect(plan.pair.relay.absoluteString == "wss://91bfa271f7be2172.dsh-market.com")
+  }
+}

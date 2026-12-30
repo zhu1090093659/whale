@@ -1579,7 +1579,7 @@ struct SessionDetailView: View {
       if personText != nil { continue }
       let row = rows[rowIndex]
       if anyText != nil, row.author != .person { continue }
-      let trimmed = row.text.prefix(240).trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmed = row.displayText.prefix(240).trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmed.isEmpty else { continue }
       if anyText == nil { anyText = trimmed }
       if row.author == .person { personText = trimmed }
@@ -1857,7 +1857,7 @@ struct TranscriptRow: View {
             : String(localized: "Expands the reasoning"))
       } else { header(showsChevron: false, author: author, isPersonBubble: isPersonBubble) }
       if !item.attachmentList.isEmpty { MessageAttachmentRow(attachments: item.attachmentList) }
-      if !item.text.isEmpty, isExpanded {
+      if !item.displayText.isEmpty, isExpanded {
         if item.isLiveThought {
           liveThoughtWindow
         } else { bodyText }
@@ -1874,7 +1874,7 @@ struct TranscriptRow: View {
   }
   private var bodyText: some View {
     VStack(alignment: .leading, spacing: DS.Space.s) {
-      ForEach(Array(OffloadedImages.segments(of: item.text).enumerated()), id: \.offset) { _, segment in
+      ForEach(Array(OffloadedImages.segments(of: item.displayText).enumerated()), id: \.offset) { _, segment in
         switch segment {
         case .text(let run): prose(run)
         case .image(let image): OffloadedImageCard(image: image)

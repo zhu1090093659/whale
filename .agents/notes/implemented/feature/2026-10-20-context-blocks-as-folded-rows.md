@@ -47,7 +47,16 @@ snapshot、skills 目录、可用工具清单，以及各种 `<system-reminder>`
   收起的理由。技能块不用摘要：名字加描述首段比字符数更能回答「要不要展开」。
 - [TranscriptItem.author](../../../../ios/Sources/RemoteKit/Transcript.swift) 在 `sourceKind`
   为 `user` / `user-approval` 时先问一次解析器：能解析成注入块就是 `.host`，否则仍是
-  `.person`。真人消息里提到标签不会改变归属。
+  `.person`。真人消息里提到标签不会改变归属。`sourceKind` 为 `im`（官方 `@deepseek-ai/dsh-im`
+  投递时在 `MessageSourceMap` 注册的 `source.kind`）的 `.user` 行走 [IMMessageEnvelope](../../../../ios/Sources/RemoteKit/InjectedContext.swift)：
+  它不是宿主提醒，而是 IM 会话发言，桥按冻结规则把非 `user`/`user-approval` 的 `source.kind` 归成
+  `actor.kind = system`，若按通用 `.some -> .host` 兜底会把真人的飞书提问判成机器备注，再被
+  [ActivityLayout](../../../../ios/Sources/RemoteKit/SessionWork.swift) 折叠进「本轮过程」。
+  除整条消息全部由 `self="true"` 的 `<im-message>`（机器人自己发出的回显）组成时记为 `.host` 外，
+  这类行记为 `.person`，作为主时间线的用户气泡留在过程折叠之外并打断相邻过程组，与
+  [会话过程收进时间线](2026-12-30-session-work-surfaces.md) 的「进入会话先看发言与回复」一致；
+  气泡与摘要预览用 `displayText` 去掉 `<im-chat>` / `<im-message>` 外层标签并按 `&lt;`、`&gt;`、
+  `&quot;`、`&amp;` 顺序还原一次实体（`&amp;` 最后替换，`&amp;lt;` 不会变成 `<`），其余行 `displayText` 即 `text`。
 - [TranscriptRow](../../../../ios/App/SessionDetailView.swift) 加一条分支，用同文件的
   `ContextBlockRow` 画：默认收起，展开状态是视图局部 `@State`（不持久化），行头是字形 +
   种类标签 + 摘要 + `DSFoldChevron`，点开用 `Text` 画完整正文、可选中、不截断。标识符
@@ -57,6 +66,9 @@ snapshot、skills 目录、可用工具清单，以及各种 `<system-reminder>`
 
 - **在线路或缓存里加一个 kind 字段**：线路已冻结，加字段等于改协议；旧缓存没有该字段，还要
   写迁移。而被放弃的正是「渲染时推导」这条零成本的路径。
+- **把 `source.kind` 里所有非 `user` 的值都当人话**：`session-auto-resume`、`runtime-meter` 与各类注入
+  同样是非 `user` 的 `source.kind`，放开会把重启恢复提示和计量行放回主时间线当真人话；只对官方
+  `dsh-im` 注册的 `im` 值开例外，并由 `self="true"` 排除机器人自发回显。
 - **只按 `source.kind` 分类**：宿主确实会给出 `runtime-context`、`skill-catalog` 这类值，
   但注入块经常戴的就是 `user`（这条改动的验收用例本身也以 `sourceKind: "user"` 断言归属）。
   只看 sourceKind 会漏掉这些块，整段 XML 仍然挂在「You」下面。
