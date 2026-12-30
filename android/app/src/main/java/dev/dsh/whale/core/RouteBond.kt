@@ -26,6 +26,13 @@ internal class BondLane(val kind: String, val datagramLimit: Int = 1200, val sen
     var avoid = 0L
 }
 
+// A clean transport close can remove only the primary lane; an authenticated alternate may keep the AEAD session.
+// Policy or protocol failures must still end the whole session even when a direct lane happens to be warm.
+internal fun primaryCloseAllowsAlternatePath(code: Int?): Boolean = when (code) {
+    null, 1000, 1001, 1012, 1013, 4001, 4002 -> true
+    else -> false
+}
+
 // Serializes both directions outside the writer lock. Never re-seal an outstanding request.
 internal class RouteBond(
     parent: CoroutineScope, offer: JsonObject, private val context: Context?, private val localTest: Boolean,

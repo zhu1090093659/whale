@@ -1859,11 +1859,12 @@ class BridgeClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (keepBondAfterPrimaryClosed(connection, code)) return
                 terminate(connection, PathCandidateException("socket closed ($code): $reason"))
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (response == null && connection.bond?.primaryLost() == true) return
+                if (response == null && keepBondAfterPrimaryClosed(connection, null)) return
                 val status = response?.code
                 val suffix = status?.let { " HTTP $it" }.orEmpty()
                 val error = if (status == 401 || status == 403) {
@@ -1875,6 +1876,14 @@ class BridgeClient(
             }
         })
         return connection
+    }
+
+    private fun keepBondAfterPrimaryClosed(connection: SocketConnection, code: Int?): Boolean {
+        if (!primaryCloseAllowsAlternatePath(code)) return false
+        val bond = synchronized(writerLock) {
+            if (active === connection && connection.writerActive) connection.bond else null
+        } ?: return false
+        return bond.primaryLost()
     }
 
     private suspend fun awaitAeadReady(connection: SocketConnection) {
