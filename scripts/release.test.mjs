@@ -17,6 +17,7 @@ import {
   scanSourceForForbiddenImports,
   scanOtoolForForbiddenLibs,
   planAndroidReleaseTrigger,
+  evaluateSnapshotBaseline,
   evaluateIosReadiness,
   parseWorktreePorcelain,
   parseCliArgs,
@@ -212,6 +213,113 @@ test("公开快照：同一提交不分叉，不同历史只向本地回合，�
   assert.equal(git("diff", "--name-only", "origin/main...main"), "");
 });
 
+test("evaluateSnapshotBaseline 拦截未包含最新 origin/main 的回退或覆盖型快照", () => {
+  const ancestor = evaluateSnapshotBaseline({ ancestorOfHead: true, hasCommonBase: true, remoteChangedPaths: ["android/a.kt"], snapshotDiffPaths: ["android/a.kt", "ios/b.swift"] });
+  assert.equal(ancestor.ok, true);
+  assert.deepEqual(ancestor.overwrittenPaths, []);
+
+  const disjoint = evaluateSnapshotBaseline({ ancestorOfHead: false, hasCommonBase: true, remoteChangedPaths: ["README.md"], snapshotDiffPaths: ["ios/b.swift", "ios/new.swift"] });
+  assert.equal(disjoint.ok, true);
+
+  const regression = evaluateSnapshotBaseline({
+    ancestorOfHead: false,
+    hasCommonBase: true,
+    remoteChangedPaths: ["android/a.kt", "Server/edge/main.go", "ios/deleted-later.swift"],
+    snapshotDiffPaths: ["ios/local.swift", "ios/deleted-later.swift", "android/a.kt", "android/a.kt"],
+  });
+  assert.equal(regression.ok, false);
+  assert.deepEqual(regression.overwrittenPaths, ["ios/deleted-later.swift", "android/a.kt"]);
+  assert.match(regression.reason, /2 个文件/);
+
+  const orphan = evaluateSnapshotBaseline({ ancestorOfHead: false, hasCommonBase: false, remoteChangedPaths: [], snapshotDiffPaths: [] });
+  assert.equal(orphan.ok, false);
+});
+
+test("公开快照基线保护：本地树未同步 origin/main 时在生成前拒绝，同步后放行", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "whale-snapshot-base-"));
+  const local = path.join(dir, "local");
+  fs.mkdirSync(local);
+  const config = path.join(dir, "gitconfig");
+  fs.writeFileSync(config, "");
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+    GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file",
+    GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+    GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+  };
+  const runIn = (workdir, exe, args) => execFileSync(exe, args, { cwd: workdir, env, encoding: "utf8", stdio: "pipe" }).trim();
+  const git = (...args) => runIn(local, "git", args);
+  const rev = ref => git("rev-parse", ref);
+  const snapshot = (...args) => runIn(local, process.execPath, ["scripts/release.mjs", "snapshot", ...args]);
+
+  git("init", "--bare", "-b", "main", "../origin.git");
+  git("init", "-b", "main");
+  git("remote", "add", "origin", "../origin.git");
+  const files = [".github/workflows/android.yml", "android/tools/release-version.mjs", "ios/project.yml", "AGENTS.md"];
+  for (const file of files) {
+    fs.mkdirSync(path.dirname(path.join(local, file)), { recursive: true });
+    fs.writeFileSync(path.join(local, file), "fixture\n");
+  }
+  fs.mkdirSync(path.join(local, "scripts"));
+  fs.copyFileSync(path.join(root, "scripts/release.mjs"), path.join(local, "scripts/release.mjs"));
+  git("add", "--", ...files, "scripts/release.mjs");
+  git("commit", "-m", "base");
+  git("branch", "public-main");
+  git("push", "origin", "main");
+  git("fetch", "origin", "main");
+  const base = rev("HEAD");
+  assert.equal(rev("origin/main"), base);
+
+  // 协作者克隆同一远端并推送新提交（改已有文件 + 新增文件），本地 main 尚未同步。
+  const collab = path.join(dir, "collab");
+  runIn(dir, "git", ["clone", "origin.git", "collab"]);
+  fs.appendFileSync(path.join(collab, "AGENTS.md"), "collaborator remote update\n");
+  fs.writeFileSync(path.join(collab, "remote-new.txt"), "new remote file\n");
+  runIn(collab, "git", ["add", "--", "AGENTS.md", "remote-new.txt"]);
+  runIn(collab, "git", ["commit", "-m", "collaborator remote work"]);
+  runIn(collab, "git", ["push", "origin", "main"]);
+  const remoteTip = runIn(collab, "git", ["rev-parse", "HEAD"]);
+
+  git("fetch", "origin", "main");
+  assert.equal(rev("origin/main"), remoteTip);
+  assert.equal(rev("main"), base);
+  fs.writeFileSync(path.join(local, "local-note.txt"), "local only change\n");
+  git("add", "--", "local-note.txt");
+  git("commit", "-m", "local unpublished work");
+
+  const pubBefore = rev("public-main");
+  const originRefBefore = rev("origin/main");
+  const bareMainBefore = git("--git-dir=../origin.git", "rev-parse", "main");
+  // 阻断 push URL：若保护失效走到推送会以 push 错误失败，而不是基线保护消息。
+  git("remote", "set-url", "--push", "origin", "../no-such-push-remote.git");
+
+  for (const extra of [[], ["--push"]]) {
+    assert.throws(
+      () => snapshot("--no-fetch", ...extra),
+      err => {
+        assert.match(err.message, /的树未包含最新 origin\/main/);
+        assert.match(err.message, /已在生成快照前拒绝/);
+        assert.match(err.message, /git merge origin\/main/);
+        assert.match(err.message, /remote-new\.txt/);
+        assert.doesNotMatch(err.message, /git push origin public-main:main/);
+        return true;
+      },
+    );
+  }
+  assert.equal(rev("public-main"), pubBefore);
+  assert.equal(rev("origin/main"), originRefBefore);
+  assert.equal(git("--git-dir=../origin.git", "rev-parse", "main"), bareMainBefore);
+  assert.equal(git("status", "--porcelain"), "");
+
+  // 显式 merge 最新 origin/main 后包含远端改动，快照恢复放行（仅生成本地快照，不推送）。
+  git("merge", "--no-ff", "origin/main", "-m", "sync origin main");
+  snapshot("--no-fetch");
+  const syncedSnapshot = rev("public-main");
+  assert.notEqual(syncedSnapshot, pubBefore);
+  assert.equal(git("show", "-s", "--format=%P", syncedSnapshot), remoteTip);
+  assert.equal(rev("public-main^{tree}"), rev("main^{tree}"));
+  assert.equal(git("--git-dir=../origin.git", "rev-parse", "main"), bareMainBefore);
+});
 test("evaluateIosReadiness 只有 VALID + 合规已答 + IN_BETA_TESTING 才算内部可装", () => {
   assert.equal(evaluateIosReadiness({ processingState: "PROCESSING" }).phase, "processing");
   assert.equal(evaluateIosReadiness({ processingState: "FAILED" }).ok, false);
