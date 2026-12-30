@@ -375,9 +375,9 @@ public actor BridgeClient {
     let live = activeSocketPairedAuth && currentState.isLive && socket != nil
     return RouteDiagnostics(
       mode: routeMode, tier: live ? activeRouteTier() : nil,
-      carrier: bond?.lastKind.rawValue ?? "websocket",
       encrypted: live && (aeadSession?.ready == true || isSecureActive(generation: connectionGeneration)),
       handshakeMs: routeHandshakeMs, roundTripMs: routeRoundTripMs,
+      carrier: bond?.lastKind.rawValue ?? "websocket",
       directCandidates: learnedCandidates.filter { ($0.expiresAt ?? .max) > currentTimeMs() }.count)
   }
 
