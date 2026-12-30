@@ -204,19 +204,6 @@ class BridgeClientRoutingTest {
     private fun lanCandidate(server: RecordingServer): RouteCandidate = RouteCandidate.legacyDirect(server.origin())!!
     private fun relayCandidate(server: RecordingServer): RouteCandidate = RouteCandidate.legacyRelay(server.origin())!!
 
-    @Test fun modeFiltersNeverTurnAnUnavailablePathIntoAnImplicitFallback() {
-        val lan = RouteCandidate.legacyDirect("ws://192.168.1.8:8099")!!
-        val wan = RouteCandidate.legacyDirect("wss://direct.example.org:443")!!
-        val relay = RouteCandidate.legacyRelay("wss://relay.example.org:443")!!
-        val pool = listOf(lan, wan, relay)
-        assertEquals(pool, pool.filter { RouteMode.AUTO.allows(it, null) })
-        assertEquals(listOf(lan), pool.filter { RouteMode.LAN_ONLY.allows(it, null) })
-        assertEquals(listOf(lan, wan), pool.filter { RouteMode.DIRECT_ONLY.allows(it, null) })
-        assertEquals(listOf(relay), pool.filter { RouteMode.RELAY_ONLY.allows(it, null) })
-        assertEquals(listOf(wan), pool.filter { RouteMode.CURRENT_ONLY.allows(it, wan.origin) })
-        assertTrue(pool.none { RouteMode.CURRENT_ONLY.allows(it, null) })
-    }
-
     @Test fun legacyOriginProviderApiStillWorksAndAdvertisesOnlyImplementedCapabilities() = routingTest {
         val host = server("legacy")
         host.enqueueHello()
@@ -494,8 +481,6 @@ class BridgeClientRoutingTest {
         val promptCall = async { client.request(ProtocolV1.Method.SESSION_PROMPT, buildJsonObject { put("text", "hello") }) }
         try {
             val promptId = withTimeout(4_000) { relay.pendingPrompt.await() }
-            assertFalse(client.selectRouteMode(RouteMode.LAN_ONLY))
-            assertEquals(RouteMode.AUTO, client.routeMode.value)
             awaitTrue(5_000) { lan.server.requestCount >= 2 }
             delay(700)
             assertFalse(promptCall.isCompleted)

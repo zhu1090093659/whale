@@ -46,9 +46,6 @@ import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.account.ServiceAddressStore
 import dev.dsh.whale.account.ServiceAddressVault
 import dev.dsh.whale.account.ServiceAddresses
-import dev.dsh.whale.core.ActiveRoute
-import dev.dsh.whale.core.RouteMode
-import dev.dsh.whale.ui.components.ListGroup
 import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.ProtocolV1
@@ -790,39 +787,6 @@ class ScreenRenderTest(private val dark: Boolean) {
         rule.runOnIdle { assertEquals("s3", opened) }
     }
 
-
-    @Test fun showsConfirmedPunchedAndRegionalLanes() {
-        val state = mutableStateOf(ActiveRoute("peer", "wss://relay.test", 3, "relay", carrier = "udp",
-            connectionGeneration = 1L, writerGeneration = 2L, encrypted = true, roundTripMs = 27L))
-        page(4, bar = false) {
-            ListGroup(title = "链路信息") { RouteDetails(state.value, RouteMode.AUTO) {} }
-        }
-        awaitText("UDP 直连")
-        shoot("connection-bond")
-        rule.runOnIdle { state.value = state.value.copy(carrier = "tcp") }
-        awaitText("TCP 直连")
-        rule.runOnIdle { state.value = state.value.copy(carrier = "quic") }
-        awaitText("QUIC 直连")
-        shoot("connection-quic")
-        rule.runOnIdle { state.value = state.value.copy(carrier = "region") }
-        awaitText("区域中继")
-    }
-
-    @Test fun connectionRouteShowsEncryptionAndChangesMode() {
-        val mode = mutableStateOf(RouteMode.AUTO)
-        val route = ActiveRoute("local", "ws://192.168.1.7:8099", 0, "lan", connectionGeneration = 1L, writerGeneration = 1L,
-            encrypted = true, handshakeMs = 68L, roundTripMs = 12L, directCandidates = 2)
-        page(4, bar = false) {
-            ListGroup(title = "链路信息") { RouteDetails(route, mode.value) { mode.value = it } }
-        }
-        awaitText("会话已加密")
-        awaitText("12 毫秒")
-        tapText("本次连接策略")
-        awaitText("仅直连")
-        tapText("仅直连")
-        rule.runOnIdle { assertEquals(RouteMode.DIRECT_ONLY, mode.value) }
-        shoot("connection-route")
-    }
 
     @Test fun settings() {
         val host = PairedHost("h1", "书房电脑", "ws://192.168.1.20:8099", deviceId = "d1", pairedAtEpochSeconds = 1, lastUsedAtEpochSeconds = 1)

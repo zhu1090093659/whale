@@ -125,12 +125,8 @@ jobs:
           xcodebuild -version
           xcrun swift --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build Swift package and tests on macOS host
-        timeout-minutes: 24
-        run: xcrun swift build --build-tests --jobs 2
       - name: Swift package tests on macOS host
-        timeout-minutes: 6
-        run: xcrun swift test --skip-build --no-parallel
+        run: xcrun swift test --no-parallel
       - name: Resolve Xcode Swift packages into isolated cache
         run: |
           for attempt in 1 2 3; do
@@ -174,12 +170,8 @@ jobs:
           xcodebuild -version
           xcrun swift --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build Swift package and tests on macOS host
-        timeout-minutes: 24
-        run: xcrun swift build --build-tests --jobs 2
       - name: Swift package tests on macOS host
-        timeout-minutes: 6
-        run: xcrun swift test --skip-build --no-parallel
+        run: xcrun swift test --no-parallel
       - name: Resolve Xcode Swift packages into isolated cache
         run: |
           for attempt in 1 2 3; do

@@ -38,9 +38,6 @@ object ProtocolV1 {
         const val SQUADS = "squads.v1"
         const val PUSH = "push.v1"
         const val TRANSPORT_P2P = "transport.p2p.v1"
-        const val TRANSPORT_ROUTES = "transport.routes.v1"
-        const val TRANSPORT_BOND = "transport.bond.v1"
-        const val DIRECT_QUIC = "transport.direct-quic.v1"
         const val SECURE_SESSION = "secure.session.v1"
         const val TRANSPORT_RENDEZVOUS = "transport.rendezvous.v1"
         const val USAGE = "usage.v1"
@@ -73,7 +70,6 @@ object ProtocolV1 {
         Capability.WORKSPACE, Capability.SESSION_ADMIN, Capability.SQUADS,
         Capability.PUSH, Capability.USAGE, Capability.USAGE_STATS,
         Capability.UI, Capability.UI_LIST, Capability.PUSH_PREFS, Capability.TRANSPORT_P2P,
-        Capability.TRANSPORT_ROUTES, Capability.TRANSPORT_BOND,
         Capability.APPROVALS_QUERY, Capability.QUEUE, Capability.QUEUE_EDIT,
         Capability.SEARCH, Capability.SESSION_FILE_REFERENCES, Capability.PROMPT_FILE,
         Capability.HOST_OPS, Capability.JOBS_OUTPUT, Capability.JOBS_KILL,
@@ -125,8 +121,6 @@ object ProtocolV1 {
         const val PAIR_BEGIN = "pair.begin"
         const val PAIR_FINISH = "pair.finish"
         const val TRANSPORT_RENDEZVOUS = Capability.TRANSPORT_RENDEZVOUS
-        const val TRANSPORT_ROUTES = Capability.TRANSPORT_ROUTES
-        const val TRANSPORT_BOND = Capability.TRANSPORT_BOND
         const val RELAY_GRANT = "relay.grant"
         const val APPROVAL_RESOLVE = "approval.resolve"
         const val QUESTION_ANSWER = "question.answer"

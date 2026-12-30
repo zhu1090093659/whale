@@ -73,8 +73,7 @@ CGO_ENABLED=0 go build -trimpath -o relay-service ./cmd/relayservice
 
 | 变量 | 必需 | 缺省 | 说明 |
 |---|---|---|---|
-| `DATABASE_PATH` | 条件必需 | 无 | 账号服务与单机中继使用 SQLite；共享中继不能设置此项 |
-| `RELAY_RENDEZVOUS_POSTGRES_URL` | 否 | 无 | 中继专用。启用后租约与 Rendezvous 使用同一 PostgreSQL，不能混用本机快照 |
+| `DATABASE_PATH` | 是 | 无 | SQLite 文件路径；缺了启动即失败 |
 | `APPLE_BUNDLE_ID` | 是 | 无 | Apple identityToken 的 `aud`，同时决定两个产品 ID 的后缀 |
 | `PORT` | 否 | `8787` | 0 表示临时端口 |
 | `HOST` | 否 | `127.0.0.1` | 监听地址 |
@@ -123,10 +122,6 @@ CGO_ENABLED=0 go build -trimpath -o relay-service ./cmd/relayservice
 
 协议层不动：`proto` 仍 1、`minor` 仍 21。`hello.r` 的能力名 `relay.tier.v1`、`hello.r.relay`、`relay.grant` 帧与名册 schema 4 都在宿主与手机那一侧；Go 中继只是透传管道，它读的只有 claim 正文里那一个 `grant` 键。
 
-## 可选多区边缘服务
-
-原有中继不需升级 Go 版本。另见独立的[边缘服务](../edge/README.md)（Go 1.26+），提供已配对会话内的 UDP/TCP 观测、HTTP/3 转发与多个独立区域的热备，另可在升级前选择同一宿主的可用自建 WSS 后端。它不复用此处的鉴权密钥和快照，也不新增读取 `readToken` 的渠道。
-
 ## 候选 Rendezvous 控制面（`internal/relay/rendezvous.go`）
 
 最小候选会合挂在 `relayservice` 裸控制面上（不走子域名实例解析，也不改 `/ios/v1`、claim/attach 限流桶与租约表结构），路径与 wire 字段对齐 `docs/transport-p2p-v1.md`：`PUT` / `GET /rendezvous/v1/bundles/{hostIdentity}`。默认随进程开启；未显式设置 `RELAY_RENDEZVOUS_SNAPSHOT_PATH` 时全部状态在内存（最多 1024 个 `hostIdentity` 各留一份未过期快照，进程重启即丢，不共享多副本），不需要新环境变量或账号凭据。显式配置 `RELAY_RENDEZVOUS_SNAPSHOT_PATH` 可开启单进程单写者的 JSON 快照持久化（见下文「快照持久化与单进程文件锁」）。
@@ -137,22 +132,11 @@ CGO_ENABLED=0 go build -trimpath -o relay-service ./cmd/relayservice
 - **读取凭据（与发布凭据分离）**：读取只认 `Authorization: Bearer <rendezvousReadToken>`，查询串 `?token=` 与租约 secret 均不作数。GET 也先过 `tls-required` 检查与 IP 桶；路径参数非 43 位格式先回 404 `bundle-unavailable`；无 Bearer 头回 401 `auth-failed`；快照不存在或已过 `expiresAt` 回 404 `{"error":"bundle-unavailable"}`（含 dummy 常数时间比对）；token 摘要错（常数时间比对）或已过期回 401 `auth-failed`。首次发布或旧 token 已过期时缺省由服务端生成 32 字节随机 `readToken`（无填充 base64url 43 字符），只在首次/自带自定义头/轮换时于 200 响应里返回明文 `readToken` 与 `readTokenExpiresAt`；后续普通刷新保留原摘要与原 `readTokenExpiresAt`（**不延长令牌寿命**），只回 `readTokenExpiresAt`，不回明文。发布方也可通过请求头 `X-Rendezvous-Read-Token` 自带或轮换令牌（`^[A-Za-z0-9_-]{32,86}$` 且严格 base64url 解码 ≥16 字节，非法回 400 `invalid-params`），一经普通新写入提交旧令牌立即失效且 `readTokenExpiresAt` 重置为 `now + 24h`。服务端只存令牌的 SHA-256 摘要；令牌有效期为 24h（独立过期，快照过期仍不可读）。返回体为 `{"bundle":<完整原签名包>}`，可另带 `"observed":{"ip":...,"port":...}`（取自 `RemoteAddr` 的连接来源观测，绝不写回签名包或候选）。
 - **限流与资源上限**：Rendezvous 使用独立窗口桶，不碰 claim 的 6 次/分钟 `id` 桶与 attach 桶：PUT 按来源 IP 120 次/分钟 + 按 `hostIdentity` 30 次/分钟，且 host 桶只在租约归属检查通过后扣费（其它租约无法用垃圾请求挤爆某宿主的发布配额）；GET 按来源 IP 300 次/分钟 + 按 `hostIdentity` 120 次/分钟，且 host 桶只在读取令牌校验通过后扣费。桶超限回 429 `rate-limited`（带 `retryAfterMs`）；存储满（默认 1024 个 `hostIdentity`，每 1s 或满容量时清扫）且无可清扫过期项、或 nonce 表满 256 个时回 429 `rate-limited`（不附 `retryAfterMs`）。转发头只在 socket 对端为回环时采信（`X-Real-IP` 优先，其次 `X-Forwarded-For` 最后一段）。
 
-### 多副本共享目录（PostgreSQL，显式启用）
-
-在所有 `relayservice` 副本的安全进程环境中设置同一 `RELAY_RENDEZVOUS_POSTGRES_URL`。例如 `postgresql://whale@pg.example.org:5432/whale_relay?sslmode=verify-full&sslrootcert=/run/secrets/ca.crt`。用户名、口令和证书通过部署系统提供，不要提交真实 URL。远程只接受 `verify-full`；只有显式回环 IP 可用 `sslmode=disable`。此模式下**不要同时设置** `DATABASE_PATH` 或 `RELAY_RENDEZVOUS_SNAPSHOT_PATH`。单机 SQLite 和可选 JSON 快照的原行为不变。账号服务仍独立使用自己的 SQLite。
-
-- 共享数据库须可写，建议使用独立数据库与受限账号，并为建表和索引授予必要权限。启动时在 PostgreSQL 事务锁下建表。各副本要连接同一个逻辑写主库，不能把权限判断和令牌读取分到有延迟的只读库。启用数据库 TLS、备份和故障切换由操作者负责。
-- `relay_leases` 存租约与配额配置；`whale_rv_entries` 按宿主存签名目录、令牌 SHA-256 摘要、代次、nonce 窗口、过期时间、观测和完整性摘要；`whale_rv_rates` 用数据库时钟与原子 UPSERT 共享 Rendezvous 的 IP 及宿主读写预算。读取复验签名与元数据，不持久化明文读取令牌或租约口令。
-- 写事务内复查租约并持有行锁；同宿主发布、续期和令牌轮换由事务级锁排序，新宿主插入时另校验全局容量。释放租约和删除目录在同一事务提交，旧凭据不能因重新 claim 而恢复。断库或损坏时拒绝相关读取和发布，不从内存回退或返回未提交的令牌。
-- 仅共享控制面，不共享活跃 socket、单机的流量计数、账号登录状态或设备 AEAD 会话。已存在的长连接、claim/attach 限流和跨区入口仍需按原有部署做路由；数据库 HA 与异地网络切换需另行演练。
-- 从本地模式迁移时，先备份并暂停原发布者，保证只有一个权威存储。不会自动导入旧 SQLite 或 JSON；空库上线前必须在隔离入口让可信宿主重新 claim、重新发布并通过原安全通道刷新读令牌。不要在对外开放的空库中抢注已有宿主 ID。
-- 复跑：独立测试库设置 `WHALE_TEST_POSTGRES_URL`，在本目录执行 `go test -race -count=1 ./...`。测试会创建表并写随机测试租约，**不要指向生产库**。未设置时会跳过数据库集成用例。验证包括并发冲突、nonce 重放、轮换、释放、过期、断库、新副本接管和损坏拒绝。
-
 ### 快照持久化与单进程文件锁（`RELAY_RENDEZVOUS_SNAPSHOT_PATH`）
 
 Rendezvous 缺省仍是纯内存模式；只有显式设置 `RELAY_RENDEZVOUS_SNAPSHOT_PATH` 才启用 JSON 文件快照持久化（实现见 `internal/relay/rendezvous_store.go`，由 `cmd/relayservice` 在启动 HTTP 监听前调用 `ConfigureRendezvousSnapshot` 接线，并在退出时调用 `app.Close()`）。该能力仅用于**单进程、单写者**的自建中继，**不支持多副本，也不是多副本协调机制**。
 
-- **显式快照路径**：未启用 PostgreSQL 且快照环境变量未设置或全为空白时保持内存模式（不写盘、不需要快照目录）；非空时必须为绝对路径（相对路径在配置加载与存储打开两层都会被拒绝，`relayservice` 以退出码 1 失败关闭）。父目录不存在时以 `0700` 自动创建（已存在目录不强制改权限）；快照目标不能是符号链接或目录，单文件上限 64 MiB。
+- **显式快照路径**：环境变量未设置或全为空白时保持内存模式（不写盘、不需要快照目录）；非空时必须为绝对路径（相对路径在配置加载与存储打开两层都会被拒绝，`relayservice` 以退出码 1 失败关闭）。父目录不存在时以 `0700` 自动创建（已存在目录不强制改权限）；快照目标不能是符号链接或目录，单文件上限 64 MiB。
 - **`0600` 权限**：快照文件与锁文件权限均强制为 `0600`（新建临时文件、原子重命名落盘后以及打开已存在快照时都会执行 `Chmod(0600)`）。`0600` 权限位在非 Windows 文件系统上精确生效；Windows 下仍需依靠受控用户目录与 NTFS ACL 做隔离。快照只保存 `readToken` 的 SHA-256 摘要（`readTokenSha256`），**明文 `readToken` 与租约 secret 绝不写入快照文件**。
 - **原子保存与写失败 fail-closed**：每次保存先写同目录临时文件 `.<文件名>.tmp-*`，设 `0600` 后 `fsync` 并关闭，再原子 `rename` 替换目标文件（非 Windows 下再 `fsync` 目录，Windows 忽略目录 `fsync` 不支持的错误），并发读者不会读到写了一半的文件。快照外层信封带 `schema=whale.relay.rendezvous`、`version=1`、SHA-256 `checksum` 与 `state`，解码使用 `DisallowUnknownFields` 且拒绝尾随 JSON 值。条目与限流桶变更及落盘在同一把 `rendezvousStore.mu` 下串行提交；运行期只要有一次保存失败就会锁存 `storageErr`，此后 PUT/GET（含进入处理前的 IP 限流扣费路径）一律回 503 `unavailable`，即使磁盘随后恢复也不再继续写或放行请求（须重启进程并从最后一次成功落盘的快照恢复）。
 - **单进程文件锁不是多副本锁**：打开存储时以 `O_CREATE|O_EXCL` 创建排他锁文件 `<path>.lock`（权限 `0600`，内容记录当前 pid）。若 `.lock` 已存在——无论是同机另一个写者正在使用，还是上次进程崩溃遗留的陈旧锁——本次打开直接报错拒绝启动（fail closed），**不会抢锁，也不会删除别人或陈旧的 `.lock`**；若打开成功但恢复/对账失败，本次创建的新锁会在 `Close()` 时清理，且不会覆盖原快照文件。正常退出（`app.Close()`）删除 `.lock`；进程崩溃后重启前，必须由运维确认原进程确已退出再手动删除陈旧的 `<path>.lock`。**该锁只是本机文件系统上的占位文件，不是跨主机租约、不是分布式锁，也不提供 NFS 等共享文件系统上的可靠互斥；严禁多个 `relayservice` 副本并发指向同一快照路径或共享目录。**

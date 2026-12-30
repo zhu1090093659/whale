@@ -37,7 +37,7 @@ var leaseColumns = []struct{ name, ddl string }{
 
 const claimSQL = `
 INSERT INTO relay_leases (id, secret_sha256, hostname, mode, created_at, claimed_at, released_at, plugin_version, stream_limit, daily_bytes)
-VALUES ($1, $2, $3, 'bridge', $4, $5, NULL, $6, $7, $8)
+VALUES (?, ?, ?, 'bridge', ?, ?, NULL, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   hostname = excluded.hostname, plugin_version = excluded.plugin_version, claimed_at = excluded.claimed_at,
   released_at = NULL, stream_limit = excluded.stream_limit, daily_bytes = excluded.daily_bytes
@@ -56,10 +56,7 @@ func (l Lease) Quota() LeaseQuota {
 	return LeaseQuota{StreamLimit: l.StreamLimit, DailyBytes: l.DailyBytes}
 }
 
-type LeaseStore struct {
-	db     *sql.DB
-	shared *sharedDirectory
-}
+type LeaseStore struct{ db *sql.DB }
 
 func OpenLeases(path string) (*LeaseStore, error) {
 	db, err := netutil.OpenSQLite(path)
@@ -115,7 +112,7 @@ func (s *LeaseStore) Lookup(ctx context.Context, id string) (Lease, bool, error)
 	var releasedAt sql.NullInt64
 	var pluginVersion sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, secret_sha256, hostname, mode, created_at, claimed_at, released_at, plugin_version, stream_limit, daily_bytes FROM relay_leases WHERE id = $1", id).
+		"SELECT id, secret_sha256, hostname, mode, created_at, claimed_at, released_at, plugin_version, stream_limit, daily_bytes FROM relay_leases WHERE id = ?", id).
 		Scan(&l.ID, &l.SecretSHA256, &l.Hostname, &l.Mode, &l.CreatedAt, &l.ClaimedAt, &releasedAt, &pluginVersion, &l.StreamLimit, &l.DailyBytes)
 	if err == sql.ErrNoRows {
 		return Lease{}, false, nil
@@ -147,24 +144,14 @@ func (s *LeaseStore) Claim(ctx context.Context, id, secretSHA256, hostname strin
 }
 
 func (s *LeaseStore) Release(ctx context.Context, id string, releasedAt int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "UPDATE relay_leases SET released_at = COALESCE(released_at, $1) WHERE id = $2", releasedAt, id); err != nil {
+	if _, err := s.db.ExecContext(ctx, "UPDATE relay_leases SET released_at = COALESCE(released_at, ?) WHERE id = ?", releasedAt, id); err != nil {
 		return fmt.Errorf("release lease %s: %w", id, err)
 	}
-	if s.shared != nil {
-		if _, err = tx.ExecContext(ctx, "DELETE FROM whale_rv_entries WHERE lease_id=$1", id); err != nil {
-			return fmt.Errorf("revoke directory: %w", err)
-		}
-	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *LeaseStore) Prune(ctx context.Context, cutoff int64) (int64, error) {
-	res, err := s.db.ExecContext(ctx, "DELETE FROM relay_leases WHERE claimed_at < $1", cutoff)
+	res, err := s.db.ExecContext(ctx, "DELETE FROM relay_leases WHERE claimed_at < ?", cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("prune relay_leases: %w", err)
 	}

@@ -50,10 +50,8 @@ import dev.dsh.whale.account.HostQuota
 import dev.dsh.whale.account.HostQuotaException
 import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.additionalHostIssue
-import dev.dsh.whale.core.ActiveRoute
 import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.LinkState
-import dev.dsh.whale.core.RouteMode
 import dev.dsh.whale.core.PairingOutcome
 import dev.dsh.whale.core.PairingService
 import dev.dsh.whale.core.parse
@@ -68,8 +66,6 @@ import dev.dsh.whale.ui.components.ListGroup
 import dev.dsh.whale.ui.components.ListRow
 import dev.dsh.whale.ui.components.MetaTag
 import dev.dsh.whale.ui.components.NoticeBanner
-import dev.dsh.whale.ui.components.WhaleMenu
-import dev.dsh.whale.ui.components.WhaleMenuItem
 import dev.dsh.whale.ui.components.NoticeTone
 import dev.dsh.whale.ui.components.PrimaryButton
 import dev.dsh.whale.ui.components.QuietButton
@@ -88,57 +84,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
-private val RouteMode.labelRes: Int
-    get() = when (this) {
-        RouteMode.AUTO -> R.string.connection_route_auto
-        RouteMode.LAN_ONLY -> R.string.connection_route_lan_only
-        RouteMode.DIRECT_ONLY -> R.string.connection_route_direct_only
-        RouteMode.RELAY_ONLY -> R.string.connection_route_relay_only
-        RouteMode.CURRENT_ONLY -> R.string.connection_route_current_only
-    }
-
-@Composable
-internal fun RouteDetails(route: ActiveRoute?, mode: RouteMode, onMode: (RouteMode) -> Unit) {
-    var choosingRoute by remember { mutableStateOf(false) }
-    Box {
-        ListRow(stringResource(R.string.connection_route_mode), icon = WhaleIcons.Host,
-            value = stringResource(mode.labelRes), chevron = true,
-            subtitle = if (mode == RouteMode.AUTO) null else stringResource(R.string.connection_route_limit),
-            onClick = { choosingRoute = true })
-        WhaleMenu(expanded = choosingRoute, onDismissRequest = { choosingRoute = false }) {
-            RouteMode.entries.forEach { option ->
-                WhaleMenuItem(label = stringResource(option.labelRes), checked = option == mode,
-                    enabled = route != null || option == RouteMode.AUTO, onClick = {
-                        choosingRoute = false
-                        onMode(option)
-                    })
-            }
-        }
-    }
-    RowDivider(49.dp)
-    route?.let { active ->
-        val label = when {
-            active.carrier == "quic" -> R.string.connection_route_quic
-            active.carrier == "udp" -> R.string.connection_route_udp
-            active.carrier == "tcp" -> R.string.connection_route_tcp
-            active.carrier == "region" -> R.string.connection_route_edge
-            active.tier == 0 -> R.string.connection_route_lan
-            active.tier == 1 -> R.string.connection_route_direct
-            else -> R.string.connection_route_relay
-        }
-        val security = if (active.encrypted) R.string.connection_route_sealed else R.string.connection_route_legacy
-        ListRow(stringResource(R.string.connection_route_kind), icon = WhaleIcons.Permission,
-            subtitle = stringResource(security), value = stringResource(label))
-        RowDivider(49.dp)
-        val elapsed = active.roundTripMs
-        ListRow(stringResource(if (elapsed == null) R.string.connection_route_handshake else R.string.connection_route_delay),
-            icon = WhaleIcons.Refresh, value = stringResource(R.string.connection_route_ms, elapsed ?: active.handshakeMs))
-        RowDivider(49.dp)
-        ListRow(stringResource(R.string.connection_route_count), icon = WhaleIcons.Host, value = active.directCandidates.toString())
-        RowDivider(49.dp)
-    }
-}
-
 @Composable
 fun ConnectionScreen(
     core: CoreContainer,
@@ -153,9 +98,6 @@ fun ConnectionScreen(
     officialUsed: Int = 0,
 ) {
     val link by core.bridge.link.collectAsState()
-    val route by core.bridge.route.collectAsState()
-    val mode by core.bridge.routeMode.collectAsState()
-    val routeError = stringResource(R.string.connection_route_unavailable)
     val records by core.log.records.collectAsState()
     var origin by remember { mutableStateOf(core.origin) }
     var credential by remember { mutableStateOf(core.credentials.load()) }
@@ -179,7 +121,7 @@ fun ConnectionScreen(
                                 StatusDot(link.color, live = link == LinkState.Connecting || link is LinkState.Retrying)
                                 Text(link.label, style = MaterialTheme.typography.titleMedium)
                             }
-                            Text(route?.origin ?: core.origin, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(core.origin, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         IconAction(WhaleIcons.Refresh, stringResource(R.string.session_reconnect), { core.bridge.reconnectNow("connection screen") })
                     }
@@ -216,11 +158,6 @@ fun ConnectionScreen(
                 }
 
                 ListGroup(title = stringResource(R.string.connection_details)) {
-                    if (paired != null) {
-                        RouteDetails(route, mode) { option ->
-                            error = if (core.bridge.selectRouteMode(option)) null else routeError
-                        }
-                    }
                     ListRow(
                         stringResource(R.string.connection_traffic_label), icon = WhaleIcons.Jobs,
                         value = stringResource(R.string.connection_traffic_value, WireSize.text(core.log.traffic.receivedBytes), WireSize.text(core.log.traffic.sentBytes)),
@@ -416,7 +353,7 @@ private fun fallbackPairingHooks(
             core.updatePairingRoutes(parsed.directOrigins, parsed.relayOrigin)
         }
         core.credentials.clear()
-        parsed.origin?.let { onSwitchOrigin(it) } ?: core.bridge.restart()
+        parsed.origin?.let { onSwitchOrigin(it) }
     }
     override suspend fun awaitLive(timeoutMillis: Long): LinkState.Live =
         withTimeout(timeoutMillis) { core.bridge.link.first { it is LinkState.Live } as LinkState.Live }

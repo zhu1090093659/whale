@@ -36,8 +36,7 @@ private func boardBody(revision: Int, token: String, tasks: [JSONValue]) -> JSON
     let f1 = FakeBoardTransport(snapshots: [.body(F.snapshot(revision: 3, tasks: [F.task(id: "t1", status: "todo")]))], applies: [.body(F.snapshot(revision: 4, tasks: [F.task(id: "t1", status: "done")])), .body(F.snapshot(revision: 5, tasks: [F.task(id: "t1", status: "done")]))])
     let s1 = BoardStore(transport: f1); await s1.load(); await f1.holdNextReplies()
     let w1 = Task { await s1.apply(.move(taskID: "t1", status: .done)) }
-    await boardWait { await f1.applyCalls == 1 }
-    #expect(s1.snapshot?.task(id: "t1")?.status == "done")
+    await boardWait { s1.snapshot?.task(id: "t1")?.status == "done" }
     #expect((s1.revision, s1.groups[3].tasks.map(\.id), s1.applying) == (3, ["t1"], true))
     let queuedArchive = Task { await s1.apply(.archive(taskID: "t1")) }
     for _ in 0..<20 { await Task.yield() }
@@ -51,9 +50,7 @@ private func boardBody(revision: Int, token: String, tasks: [JSONValue]) -> JSON
     let f2 = FakeBoardTransport(snapshots: [.body(F.snapshot(revision: 5, tasks: [F.task(id: "t1", status: "todo")]))], applies: [.failure(.init(code: ProtocolV1.Code.boardRefused, message: "archived task is read-only"))])
     let s2 = BoardStore(transport: f2); await s2.load(); await f2.holdNextReplies()
     let w2 = Task { await s2.apply(.archive(taskID: "t1")) }
-    await boardWait { await f2.applyCalls == 1 }
-    #expect(s2.snapshot?.task(id: "t1")?.isArchived == true)
-    await f2.release()
+    await boardWait { s2.snapshot?.task(id: "t1")?.isArchived == true }; await f2.release()
     #expect((await w2.value, s2.snapshot?.task(id: "t1")?.isArchived, s2.revision, s2.errorMessage, s2.groups[1].tasks.map(\.id)) == (false, false, 5, "board.apply archive: board-refused — archived task is read-only", ["t1"]))
     let s3 = BoardStore(transport: FakeBoardTransport(snapshots: [.body(F.snapshot(revision: 5, tasks: [F.task(id: "t1", status: "todo"), F.task(id: "t2", status: "todo")]))], applies: [.body(F.snapshot(revision: 6, tasks: [F.task(id: "t2", status: "todo")]))]))
     await s3.load(); #expect((await s3.apply(.delete(taskID: "t1")), s3.snapshot?.task(id: "t1") == nil, s3.revision, s3.groups[1].tasks.map(\.id)) == (true, true, 6, ["t2"]))
@@ -62,20 +59,11 @@ private func boardBody(revision: Int, token: String, tasks: [JSONValue]) -> JSON
     let launched: JSONValue = .object(["revision": .int(4), "snapshot": .object(["revision": .int(4), "tasks": .array([.object(["id": .string("t1"), "title": .string("t1"), "status": .string("todo"), "executions": .array([.object(["id": .string("e1"), "startedAt": .int(1_757_000_000_000)])])])])])])
     let f5 = FakeBoardTransport(snapshots: [.body(F.snapshot(revision: 3, tasks: [F.task(id: "t1", status: "todo")]))], applies: [.body(launched)]), s5 = BoardStore(transport: f5)
     await s5.load(); await f5.holdNextReplies()
-    let w5 = Task { await s5.apply(.run(taskID: "t1")) }
-    // `applying` is set when the write is queued, before the transport sees the command.
-    await boardWait { await f5.applyCalls == 1 }
-    #expect(s5.applying)
-    #expect(s5.snapshot?.task(id: "t1")?.hasOpenExecution == false)
-    await f5.release()
-    let ran = await w5.value
+    let w5 = Task { await s5.apply(.run(taskID: "t1")) }; await boardWait { await f5.applyCalls == 1 }
+    #expect(s5.snapshot?.task(id: "t1")?.hasOpenExecution == false); await f5.release()
+    let ok = await w5.value
     let cmd = await f5.applied.first
-    #expect(ran)
-    #expect(s5.revision == 4)
-    #expect(s5.snapshot?.task(id: "t1")?.hasOpenExecution == true)
-    #expect(cmd?.action.kind == "run")
-    #expect(cmd?.requestID.count == 36)
-    #expect(cmd?.payload["action"]?["taskId"]?.stringValue == "t1")
+    #expect((ok, s5.revision, s5.snapshot?.task(id: "t1")?.hasOpenExecution, cmd?.action.kind, cmd?.requestID.count, cmd?.payload["action"]?["taskId"]?.stringValue) == (true, 4, true, "run", 36, "t1"))
     let s6 = BoardStore(transport: FakeBoardTransport(snapshots: [.body(F.snapshot(revision: 3, tasks: [F.task(id: "t1", status: "todo")]))], applies: [.failure(.init(code: ProtocolV1.Code.boardRefused, message: "no")), .failure(.init(code: ProtocolV1.Code.boardRefused, message: "still")), .body(F.snapshot(revision: 4, tasks: [F.task(id: "t1", status: "done")]))]))
     await s6.load(); _ = await s6.apply(.settle(taskID: "t1")); #expect(s6.errorMessage != nil)
     s6.clearError(); #expect(s6.errorMessage == nil)

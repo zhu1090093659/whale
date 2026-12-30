@@ -4,36 +4,6 @@
 
 本文把本仓及仓外宿主参考实现的当前源码状态，与已经执行过的检查、待 GitHub CI 检查、待物理真机与生产验证严格分开。规范契约以 [protocol-v1](./protocol-v1.md) §41、[transport-p2p-v1](./transport-p2p-v1.md) 与 [transport-secure-v1](./transport-secure-v1.md) 为准；单次变更取舍见[架构决策记录](../.agents/notes/implemented/architecture/2026-12-25-p2p-transport-foundation.md)与 [CI 验证决策记录](../.agents/notes/implemented/process/2026-12-25-p2p-ci-verification.md)。
 
-## 宿主直连 QUIC 与共享 Rendezvous
-
-[协议 §41.7–41.8](./protocol-v1.md)及[决策记录](../.agents/notes/implemented/architecture/2026-12-30-direct-quic-shared-rendezvous.md)取代下方历史记录中对这两项能力的全局否定。
-
-- [同机监听器](../Server/edge/README.md)支持 `whale-v1` 和 `h3` 两种 QUIC 流。Android 会话与真实宿主在无区域服务器时完成配对、断开引导 WS、继续加密写入和读取。跨仓用例以真实 Go QUIC 客户端替代 JVM 缺少的系统引擎；另测错证书、槽位抢占和撤销。iOS 原生源码尚未在 Xcode 构建，Android APK 已编译，手机系统实际协商与公网直达仍需真机验证。
-- [共享存储](../Server/go/README.md)用独立 PostgreSQL 17 测试并发冲突、防重放、授权、令牌轮换、限流、过期与故障。另用编译版中继进程 A 认领、B 发布、停止 B、C 接管发布；A 拒绝回滚，释放后 C 拒绝旧令牌。这不证明生产数据库自身高可用或数据面流量配额跨机共享。
-
-## 当前公开桥的加密选路增量（2026-12-30）
-
-本节取代下文对**本次工作区组合**中可用宿主能力的推断；§2、§5、§6 仍记录历史阶段桥和独立 WSEC / Rendezvous 的边界。实现与取舍见[协议 §41.5](./protocol-v1.md)和[决策记录](../.agents/notes/implemented/architecture/2026-12-30-sealed-route-catalog.md)。
-
-- 本次宿主在设备 AEAD 确认后按能力下发和刷新签名目录，无需向公网文本帧叠加二进制握手。两端验签并按网络代次、单活 writer 和已有回退策略切线。扫码私网提示、Bonjour/NSD 不是信任根。
-- `lanBind` 需要宿主明确启用；可选 `transportMdns` 广播只提供身份提示。`DSH_REMOTE_DIRECT_ORIGINS` 接受用户配置的 WSS（含 IPv6）。`transportNat` 是需要用户证书、域名和网关的可选 NAT-PMP 被动 TCP 映射，不是双端打洞。
-- 回环复跑：在 Android 目录设置 `WHALE_BRIDGE_DIR` 为配套 `dsh-remote-bridge` 包绝对路径（已安装依赖、Node 24），运行 `./gradlew testDebugUnitTest --tests "*EncryptedRouteInteropTest" --rerun-tasks`。未配置时仅此跨仓测试跳过。夹具从真实桥签发的二维码开始，通过测试拦截器将逻辑线路重定向到回环，不拨实际公网或家庭设备。
-- 回环结果不能证明真实 iOS 构建、手机切网、生产 TLS、运营商 IPv6、组播或物理网关支持。
-
-## 本次增量：同一 AEAD 会话的打洞与多区热备
-
-本节和[协议 §41.6](./protocol-v1.md)取代下方历史矩阵中关于现行公开桥不能承载 UDP/TCP 打洞业务和备用区域的结论。实现取舍见[决策记录](../.agents/notes/implemented/architecture/2026-12-30-bonded-device-session.md)。
-
-| 路径 | 实际实现与验证 | 尚不能证明 |
-| --- | --- | --- |
-| UDP | 双端和桥在已配对会话内通过 Go 观测服务交换地址，保留同一端口；Android JVM ↔ 宿主桥经两条独立端口限制映射传递密文。夹具重复发包并丢确认，`session.interrupt` 到测试网关仅一次。 | 物理手机、运营商公网、端点相关映射、受限 CGNAT 和 IPv6-only |
-| TCP 同时打开 | Android 复用 `TcpPunchCoordinator`，iOS 使用原生套接字，宿主主动出站；Go 协调两侧实际端口。Android ↔ 宿主经测试网关验证双方主动连接、原源端口与业务收发。 | 双端操作系统真正交叉 SYN、家用路由器和蜂窝网络适配 |
-| QUIC | 可选同机直连与区域 HTTP/3 分离，分别检查 TLS、ALPN 和数据交付。 | 物理手机系统实际协商与公网可用性；非持久化签名候选 tier 2 |
-| 在途故障与区域高可用 | 两个本地 Go 实例、真实桥与 JVM 客户端；模拟离开 LAN、封 UDP、断主 WS、停用正在承载数据的区域，保留写者；冷启动只在未升级前切换不可用后端。 | 多地域实网、共享控制面、跨宿主重启、所有线路同时断开或任意时延下无感 |
-
-生产部署默认关闭，复跑前先读[边缘服务](../Server/edge/README.md)。iOS 新增测试是源码，Windows 上语法解析不能代替 Xcode 或真机；Android 离屏渲染与 JVM 也不构成物理设备验收。
-
-
 ## 1. 四层证据边界
 
 | 层级 | 本文含义 | 能证明什么 | 不能证明什么 |
@@ -124,10 +94,10 @@ CI 覆盖空档：仓外 `dsh-web` 的 `dsh-remote-bridge` **不在本仓工作�
 
 以下缺口不能用“源码已接线”抹掉，也不得在发布说明中写成已支持：
 
-1. **直连 QUIC 的边界**：仅在明确配置且协商的同机路径上生效。历史签名目录 `carrier:quic` 仍不独立拨号，尚无任意 NAT 下的 QUIC 成功率实测。
-2. **无缝迁移边界**：多路径会话能保留逻辑连接，但不同 AEAD 会话之间仍走原子 writer 切换和 Gap + 基线恢复。
-3. **共享范围**：旧 JSON 快照仍只支持单机。多副本改用 PostgreSQL；数据库自身的 HA、连接迁移、流量配额统一扣减与跨地域延迟未验收。
-4. **真机同时打开**：会话内出站协调和同端口业务已接线，签名包内的 `simultaneous-open` 枚举仍不接受；交叉 SYN 和生产 NAT 条件未验收。
+1. **标准 QUIC 数据面缺口**：没有 QUIC/TLS 1.3 传输栈，也没有 QUIC 上的 `/ios/v1`（或 HTTP/3 WebSocket）映射。`UdpPunchClient` 是 STUN Binding 加私有 UDP cookie 探测，**不是 QUIC**；`transport.quic.v1` 继续严禁公告，tier 2 继续不参与实际选路。
+2. **无缝 handover 缺口**：当前切换是 **reconnect-style migration**（写入门内原子撤销旧 writer 租约并授予新 writer → 锁外关闭旧 socket → Gap + `snapshot.since` 或整窗快照恢复），不是零中断 make-before-break。writer 原子切换保证不会双写，但新基线恢复完成前存在短暂重连式对齐窗口；也不把未知结果业务写自动重放到新链路。
+3. **多副本与共享存储缺口**：Rendezvous 的可选 JSON 快照文件是单机单写者方案（独占 `.lock`），不支持多副本共享、跨副本 `readToken` 一致校验、在线扩容或故障自动接管。生产若直接放在无粘性的多副本负载均衡后，各副本快照与令牌摘要不一致；目前必须单副本部署，或未来另行实现共享持久层。
+4. **`simopen` 与真实 NAT 打洞集成缺口**：Android `TcpPunchCoordinator`（`transport.tcp.simopen.v1`）只在模块内部做能力交集与本轮验证后才自报该能力，**未接入 `BridgeClient` 业务传输**，iOS 没有对应的 TCP simultaneous-open 运行时协调器；Go Rendezvous 仍因无规范 `tier` 映射把 `tcpMode = simultaneous-open` 候选按 `invalid-candidate` 拒绝，并拒绝 `transport.nat-hole-punch.v1` 能力公告。双端 `UdpPunchClient` 也未接入 `BridgeClient` 主传输。UPnP/NAT-PMP/PCP 端口映射（外部桥 `transportNat`）只是为被动 WebSocket 监听申请入站映射并验证外部可达，不等于同时打开或打洞。
 5. **真实运营商 / 网络矩阵缺口**：尚无物理 iPhone 17 与 Android 真机在蜂窝 4G/5G（含 CGNAT、IPv6-only/464XLAT）、家庭对称 NAT、端口限制锥形 NAT、NAT hairpin 失效、AP/client isolation、Wi-Fi↔蜂窝来回切换、锁屏/后台挂起与重连、多运营商/多地区公网路径下的成功率、时延、耗电与回退 Relay 矩阵证据。Linux `netns` + `iptables` 集成测试只覆盖受控拓扑。
 6. **跨仓安全基线缺口**：当前 Whale 同时兼容旧公网 AEAD 与新 WSEC，但仓外阶段桥只含 WSEC，上游公开桥已含公网 AEAD；两边尚未形成同一构建组合。尤其旧公网 AEAD 只接受文本密封帧，不能承载二进制 WSEC Flight，因此 Relay-only 下经 WSEC 获取 `readToken` 仍不可宣称可用。需要先完成 dsh-web 基线整合与跨仓互操作，再验收 Relay→Rendezvous→直连升级。
 7. **生产安全与部署缺口**：外部桥 `transportDirect` 默认关闭，开启后的防火墙/端口暴露/TLS 证书或局域网明文边界、Rendezvous 公网 HTTPS 基址与限流容量、租约 secret 与 `readToken` 的实际生命周期、`securePinned` 跨端首次固定与撤销重配对运维流程，均未在本轮生产验收。`secure.session.v1` 不是 Noise、TLS 或 VPN；首次明文 `ws://` 配对仍可能暴露 Bearer/配对凭据，Active 后外层帧长度与时序元数据仍可见。

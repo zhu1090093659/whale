@@ -600,9 +600,6 @@ public final class SessionStore {
     date.formatted(.iso8601.year().month().day().dateSeparator(.dash)
       .time(includingFractionalSeconds: false))
   }
-  public func routeDiagnostics() async -> RouteDiagnostics { await client.routeDiagnostics() }
-  public func selectRouteMode(_ mode: RouteMode) async -> Bool { await client.selectRouteMode(mode) }
-
   public func start() {
     guard signalTask == nil else { return }
     signalTask = Task { [weak self] in

@@ -444,8 +444,6 @@ struct OriginView: View {
   @Environment(\.widthClass) private var widthClass
   @State private var showingPairing = false
   @State private var showingLog = false
-  @State private var route: RouteDiagnostics?
-  @State private var routeError = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     @Bindable var model = model
@@ -464,7 +462,6 @@ struct OriginView: View {
           VStack(alignment: .leading, spacing: DS.Space.s) {
             sectionLabel("current")
             VStack(spacing: 0) {
-              routeRows
               field("dialling", model.store.diallingOrigin?.absoluteString ?? model.relayOrigin.absoluteString)
               divider
               field("lan", model.lanOrigin?.absoluteString ?? String(localized: "none"))
@@ -528,86 +525,12 @@ struct OriginView: View {
         .padding(.horizontal, DS.Metric.contentInset).padding(.vertical, DS.Space.l).dsLeading()
       }
       .dsCanvas()
-      .task(id: ObjectIdentifier(model.store)) {
-        let store = model.store
-        route = nil; routeError = false
-        while !Task.isCancelled {
-          let snapshot = await store.routeDiagnostics()
-          guard !Task.isCancelled, store === model.store else { return }
-          if route != snapshot { route = snapshot }
-          do { try await Task.sleep(for: .seconds(2)) } catch { return }
-        }
-      }
       .sheet(isPresented: $showingPairing) { PairingView() }
       #if DEBUG
         .sheet(isPresented: $showingLog) { LogView() }
       #endif
     }
   }
-  private func modeName(_ mode: RouteMode) -> String {
-    switch mode {
-    case .automatic: String(localized: "Automatic")
-    case .directOnly: String(localized: "Direct only")
-    case .lanOnly: String(localized: "LAN only")
-    case .relayOnly: String(localized: "Relay only")
-    case .currentOnly: String(localized: "Keep this address")
-    }
-  }
-
-  @ViewBuilder private var routeRows: some View {
-    if let route, model.store.paired {
-      Menu {
-        ForEach(RouteMode.allCases, id: \.rawValue) { option in
-          Button {
-            let store = model.store
-            Task {
-              let changed = await store.selectRouteMode(option)
-              guard store === model.store else { return }
-              routeError = !changed
-              self.route = await store.routeDiagnostics()
-            }
-          } label: {
-            if route.mode == option { Text(modeName(option)).bold().accessibilityAddTraits(.isSelected) }
-            else { Text(modeName(option)) }
-          }
-          .disabled(route.tier == nil && option != .automatic)
-        }
-      } label: {
-        HStack {
-          Text("Route for this connection").foregroundStyle(DSColor.tertiaryLabel)
-          Spacer()
-          Text(modeName(route.mode)).foregroundStyle(DSColor.accent)
-        }.font(DS.Typography.l3).padding(DS.Space.m)
-      }
-      if route.mode != .automatic {
-        Text("Restricted modes never fall back to other routes. Choose Automatic to restore failover.")
-          .font(DS.Typography.l4).foregroundStyle(DSColor.secondaryLabel).padding(.horizontal, DS.Space.m)
-      }
-      if routeError {
-        Text("No eligible address or a write is in progress. Try again or choose Automatic.")
-          .font(DS.Typography.l4).foregroundStyle(DSColor.danger).padding(DS.Space.m)
-      }
-      divider
-      if let tier = route.tier, model.store.link.isLive {
-        let name: String = switch route.carrier {
-        case "quic": String(localized: "QUIC direct")
-        case "udp": String(localized: "UDP direct")
-        case "tcp": String(localized: "TCP direct")
-        case "region": String(localized: "Regional relay")
-        default: tier == .relay ? String(localized: "Relay") : (tier == .lan ? String(localized: "Local network") : String(localized: "Direct via WSS"))
-        }
-        let protection = route.encrypted ? String(localized: "Encrypted session") : String(localized: "No session encryption")
-        field("Active route", name + " · " + protection)
-        divider
-        if let ms = route.roundTripMs { field("Round trip", "\(ms) ms") }
-        else { field("Connection setup", "\(route.handshakeMs) ms") }
-        divider
-        field("Direct addresses", String(route.directCandidates))
-        divider
-      }
-    }
-  }
-
   private var linkNeedsPairing: Bool { model.store.diallingRole == .relay && model.store.linkFailure?.kind == .unauthorized }
   private var linkBannerKind: DSBanner.Kind {
     if model.store.diallingRole == .lan { return .notice }

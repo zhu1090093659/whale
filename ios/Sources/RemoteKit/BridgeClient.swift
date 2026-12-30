@@ -151,14 +151,7 @@ public actor BridgeClient {
   private var upgradePolicy: RouteUpgradePolicy
   private var socket: (any BridgeSocket)?
   private var activeReader: Task<Void, Error>?
-  private var bond: RouteBond?
-  private var bondPump: Task<Void, Never>?
   private var activeOrigin: URL?
-  private var routeMode = RouteMode.automatic
-  private var lockedOrigin: URL?
-  private var routeHandshakeMs: Int64 = 0
-  private var routeRoundTripMs: Int64?
-  private var nextRouteRefreshAtMs: Int64 = 0
   private var activeRole: BridgeAddressRole = .relay
   private var activeWriterGeneration: UInt64 = 0
   private var activeCatalogEpoch: UInt64 = 1
@@ -227,7 +220,6 @@ public actor BridgeClient {
     let capabilities: Set<String>
     var catalogEpoch: UInt64 = 0
     var secureCodec: SecureRecordCodec? = nil
-    var aead: BridgeAeadSession? = nil
     var clientHelloCapabilities: Set<String> = []
     var hostIdentity: String? = nil
     var trustPin: HostTrustPin? = nil
@@ -370,49 +362,6 @@ public actor BridgeClient {
   func currentWriterGeneration() -> UInt64 { activeWriterGeneration }
   func pendingBusinessWriteCount() -> Int { pendingBusinessWriteIDs.count }
   func queuedImageCount() -> Int { imageWaiters.count }
-  public func routeDiagnostics() -> RouteDiagnostics {
-    let live = activeSocketPairedAuth && currentState.isLive && socket != nil
-    return RouteDiagnostics(
-      mode: routeMode, tier: live ? activeRouteTier() : nil,
-      carrier: bond?.lastKind.rawValue ?? "websocket",
-      encrypted: live && (aeadSession?.ready == true || isSecureActive(generation: connectionGeneration)),
-      handshakeMs: routeHandshakeMs, roundTripMs: routeRoundTripMs,
-      directCandidates: learnedCandidates.filter { ($0.expiresAt ?? .max) > currentTimeMs() }.count)
-  }
-
-  public func selectRouteMode(_ next: RouteMode) -> Bool {
-    guard !stopped, pendingBusinessWriteIDs.isEmpty else { return false }
-    let locked = next == .currentOnly ? activeRouteCandidate?.origin : nil
-    let canStay = activeRouteCandidate.map { next.allows($0, lockedOrigin: locked) } == true
-    if next != .automatic {
-      guard !configuration.pinnedOrigin, currentState.isLive, activeSocketPairedAuth,
-            canStay || makeRouteCandidatePool(ignoreMode: true).contains(where: { next.allows($0, lockedOrigin: locked) })
-      else { return false }
-    }
-    routeMode = next
-    lockedOrigin = locked
-    if !canStay || !currentState.isLive || (bond != nil && next != .automatic) { reconnectNow(reason: "route policy") }
-    signalRouteRace()
-    return true
-  }
-
-  private func allowsRoute(_ candidate: RouteCandidate) -> Bool {
-    routeMode.allows(candidate, lockedOrigin: lockedOrigin)
-  }
-
-  private func allowedFallback() -> OriginFailover.Target? {
-    let planned = OriginFailover.Target(role: walk.role, origin: walk.origin ?? configuration.origin)
-    if routeMode == .automatic {
-      if planned.role == .lan, let snapshot = networkSnapshot, !snapshot.hasLANInterface,
-         let relay = pair.orderedTargets.first(where: { $0.role == .relay }) { return relay }
-      return planned
-    }
-    return ([planned] + pair.orderedTargets).first { target in
-      guard let candidate = legacyCandidate(forOrigin: target.origin, role: target.role) else { return false }
-      return allowsRoute(candidate)
-    }
-  }
-
   private static let progressReads: Set<String> = [
     ProtocolV1.Method.sessionList, ProtocolV1.Method.sessionSnapshot,
     ProtocolV1.Method.sessionHistory, ProtocolV1.Method.sessionHistoryDeep,
@@ -420,8 +369,6 @@ public actor BridgeClient {
     ProtocolV1.Method.filesRead, ProtocolV1.Method.filesReadBytes,
   ]
   static let readOnlyMethods: Set<String> = [
-    ProtocolV1.Method.transportRoutes,
-    ProtocolV1.Method.transportBond,
     ProtocolV1.Method.hello, ProtocolV1.Method.sessionList, ProtocolV1.Method.sessionTitles,
     ProtocolV1.Method.sessionSnapshot, ProtocolV1.Method.sessionHistory, ProtocolV1.Method.sessionHistoryDeep,
     ProtocolV1.Method.sessionPermissions, ProtocolV1.Method.sessionModels, ProtocolV1.Method.sessionAttachment,
@@ -462,7 +409,6 @@ public actor BridgeClient {
     }
   }
   public func stop() {
-    routeMode = .automatic; lockedOrigin = nil
     stopped = true
     runLoop?.cancel(); runLoop = nil; upgradeLoop?.cancel(); upgradeLoop = nil; retrySleep?.cancel(); retrySleep = nil
     watchdog?.cancel(); watchdog = nil
@@ -477,8 +423,13 @@ public actor BridgeClient {
     var value = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if value.hasPrefix("[") && value.hasSuffix("]") { value = String(value.dropFirst().dropLast()) }
     if value == "localhost" || value == "0.0.0.0" || value == "::1" || value.hasSuffix(".local") { return true }
-    guard let address = IPAddressInfo.parseAddress(host: value) else { return false }
-    return address.isLoopback || address.isLANRange
+    for prefix in ["127.", "10.", "192.168.", "169.254."] where value.hasPrefix(prefix) { return true }
+    for octet in 16...31 where value.hasPrefix("172.\(octet).") { return true }
+    if value.contains(":") {
+      if value.hasPrefix("fc") || value.hasPrefix("fd") { return true }
+      for prefix in ["fe8", "fe9", "fea", "feb"] where value.hasPrefix(prefix) { return true }
+    }
+    return false
   }
   nonisolated static func isPublicAEADOrigin(_ origin: URL) -> Bool {
     guard let host = origin.host(percentEncoded: false), !host.isEmpty else { return false }
@@ -492,7 +443,7 @@ public actor BridgeClient {
     return components.url ?? origin.appending(path: ProtocolV1.wsPath)
   }
   nonisolated static func makeDialRequest(origin: URL, token: String?, useAead: Bool, dialTimeout: Duration) throws -> URLRequest {
-    if origin.scheme?.lowercased() == "ws", isPublicAEADOrigin(origin) {
+    if useAead, origin.scheme?.lowercased() == "ws" {
       throw BridgeClientError.aeadFailed("cleartext ws is only allowed for loopback, LAN or .local hosts")
     }
     var request = URLRequest(url: cleanSocketURL(origin: origin))
@@ -605,11 +556,6 @@ public actor BridgeClient {
           upgradePolicy.allowsWrite(writerGeneration: writerLease)
     else { throw BridgeRequestFailure.notConnected }
     let generation = connectionGeneration
-    if method == ProtocolV1.Method.transportRoutes || method == ProtocolV1.Method.transportBond {
-      guard activeSocketPairedAuth, aeadSession?.ready == true,
-            declaredCapabilities.contains(method), clientHelloCapabilities.contains(method)
-      else { throw SecureBridgeError.secureSessionRequired }
-    }
     if method == ProtocolV1.Method.transportRendezvous {
       guard isSecureActive(generation: generation), activeSocketPairedAuth,
             declaredCapabilities.contains(ProtocolV1.Method.transportRendezvous),
@@ -768,12 +714,7 @@ public actor BridgeClient {
           continue
         }
         if supervised == nil, useLegacyWalk, !stopped, !Task.isCancelled {
-          guard let fallback = allowedFallback() else {
-            let retry = await recoverFromConnectionFailure(BridgeClientError.disconnected, role: walk.role, origin: configuration.origin)
-            if retry { continue }
-            break
-          }
-          let role = fallback.role, origin = fallback.origin
+          let role = walk.role, origin = walk.origin ?? configuration.origin
           do {
             supervised = try await dialAndHandshake(origin: origin, role: role)
           } catch is ConnectionSupersededError {
@@ -857,7 +798,7 @@ public actor BridgeClient {
     clearSecureSessionState()
     clientHelloCapabilities = []; helloSecureMaterial = nil
     connectionFailure = nil; aeadFailure = nil; aeadSession = nil; aeadConfirmSent = false
-    let useAead = useSealedTransport(origin, hasSecret: pairingBootstrapToken != nil || token?.isEmpty == false)
+    let useAead = Self.isPublicAEADOrigin(origin)
     let urlRequest = try Self.makeDialRequest(
       origin: origin, token: token, useAead: useAead, dialTimeout: configuration.dialTimeout)
     let secret = useAead
@@ -889,7 +830,9 @@ public actor BridgeClient {
         try await waitForAeadReady(session: aead, socket: socket)
         log.write("LINK", "aead ready role=\(role.rawValue) task=\(socket.taskIdentifier)")
       }
-      let offer = useAead ? sealedHelloOffer() : makeSecureHelloOffer()
+      let offer = useAead
+        ? SecureHelloOffer(payload: ProtocolV1.helloPayload, capabilities: [], material: nil)
+        : makeSecureHelloOffer()
       clientHelloCapabilities = offer.capabilities
       helloSecureMaterial = offer.material
       let reply = try await request(ProtocolV1.Method.hello, payload: offer.payload)
@@ -901,18 +844,6 @@ public actor BridgeClient {
       try verifyPinnedIdentity(inHelloReply: reply)
       let material = currentSecureMaterial(hostIdentityHint: activeHostIdentity)
       let securePinnedForPair = material.securePinned
-      if declaredCapabilities.contains(ProtocolV1.transportRoutesCapability) {
-        guard useAead, paired, declaredCapabilities.contains(TransportCapabilityName.p2pV1) else {
-          throw SecureBridgeError.secureSessionRequired
-        }
-        let bundle = try verifiedDirectory(reply, expected: material.pinnedIdentity ?? learnedHostIdentity)
-        if material.deviceID != nil, material.pinnedIdentity == nil {
-          _ = try pinHostTrust(hostPublicKey: bundle.hostPublicKey, hostIdentity: bundle.hostIdentity)
-        }
-        nextRouteRefreshAtMs = min(currentTimeMs() + 45_000, bundle.expiresAt - 20_000)
-      }
-      routeHandshakeMs = Int64(MonotonicClock.milliseconds(since: dialStartedAt))
-      routeRoundTripMs = nil
       if paired {
         let secureIntersection = clientHelloCapabilities.contains(ProtocolV1.secureSessionCapability)
           && declaredCapabilities.contains(SecureSessionSpec.capability)
@@ -994,11 +925,6 @@ public actor BridgeClient {
     guard !wanted.isEmpty else { return nil }
     let ledger = defaultHostLedger
     let matches = ledger.hosts.filter { host in
-      if let deviceID = configuration.deviceID, !deviceID.isEmpty, deviceID != "unknown",
-         !host.deviceID.isEmpty, host.deviceID != deviceID { return false }
-      if let lan = configuration.lanOrigin {
-        return HostMatch.sameHost(host, as: lan, relay: configuration.origin, deviceID: nil)
-      }
       let origins = [host.origin, host.relayOrigin].compactMap { Self.normalizedOrigin($0) }
       return !Set(origins).isDisjoint(with: wanted)
     }
@@ -1021,9 +947,8 @@ public actor BridgeClient {
     let explicitKey = secureOptions.hostPublicKey ?? configuration.hostPublicKey
     let explicitIdentity = secureOptions.hostIdentity ?? configuration.hostIdentity
     let lookupIdentity = explicitIdentity ?? hostRecord?.hostIdentity
-    let storePin = deviceID == nil && lookupIdentity == nil ? nil
-      : defaultTrustStore.load(deviceID: deviceID, hostIdentity: lookupIdentity)
-        ?? defaultTrustStore.load(deviceID: deviceID, hostIdentity: nil)
+    let storePin = defaultTrustStore.load(deviceID: deviceID, hostIdentity: lookupIdentity)
+      ?? defaultTrustStore.load(deviceID: deviceID, hostIdentity: nil)
     let recordPin: HostTrustPin?
     if let hostRecord, let publicKey = hostRecord.hostPublicKey {
       recordPin = HostTrustPin(
@@ -1069,94 +994,6 @@ public actor BridgeClient {
     let payload: JSONValue
     let capabilities: Set<String>
     let material: HelloSecureMaterial?
-  }
-
-  private func useSealedTransport(_ origin: URL, hasSecret: Bool) -> Bool {
-    if Self.isPublicAEADOrigin(origin) { return true }
-    guard hasSecret, let host = origin.host(percentEncoded: false)?.lowercased(),
-          host != "localhost", IPAddressInfo.parseAddress(host: host)?.isLoopback != true else { return false }
-    if pairingBootstrapToken != nil { return true }
-    // A previously negotiated binary WSEC session cannot be nested inside the text envelope.
-    return secureOptions.hostPublicKey == nil && !currentSecureMaterial(hostIdentityHint: nil).securePinned
-  }
-
-  private func sealedHelloOffer() -> SecureHelloOffer {
-    let caps = ProtocolV1.clientCapabilities + [TransportCapabilityName.p2pV1, ProtocolV1.transportRoutesCapability,
-                                                 ProtocolV1.Method.transportBond, ProtocolV1.directQUICCapability]
-    return SecureHelloOffer(payload: ProtocolV1.helloPayload(capabilities: caps), capabilities: Set(caps), material: nil)
-  }
-
-  private func verifiedDirectory(_ reply: JSONValue, expected: String?) throws -> VerifiedRendezvousBundle {
-    guard let directory = reply["transport"], let identity = expected ?? directory.string("hostIdentity")
-    else { throw SecureBridgeError.hostIdentityMismatch }
-    return try RendezvousBundleVerifier.verify(
-      data: RendezvousJCS.data(for: directory), expectedHostIdentity: identity, nowMs: currentTimeMs())
-  }
-
-  private func activateBondIfNeeded() async {
-    guard !stopped, !configuration.pinnedOrigin, !basePair.pinned, routeMode == .automatic,
-          bond == nil, currentState.isLive, activeSocketPairedAuth,
-          aeadSession?.ready == true, let current = socket,
-          declaredCapabilities.contains(ProtocolV1.Method.transportBond),
-          declaredCapabilities.contains(ProtocolV1.transportRoutesCapability) else { return }
-    let generation = connectionGeneration, network = networkGeneration
-    let standby = activeRole != .relay
-    guard !standby || makeRouteCandidatePool().contains(where: { $0.tier == .relay }) else { return }
-    let direct = declaredCapabilities.contains(ProtocolV1.directQUICCapability)
-    do {
-      let offer = try await request(ProtocolV1.Method.transportBond, payload: .object([
-        "standby": .bool(standby), "direct": .bool(direct),
-      ]))
-      guard !Task.isCancelled, !stopped, socket === current, connectionGeneration == generation,
-            networkGeneration == network, routeMode == .automatic, activeSocketPairedAuth,
-            let route = RouteBond(offer: offer, socket: current, standby: standby, allowDirect: direct) else { return }
-      bond = route
-      let events = route.stream
-      bondPump = Task { [weak self] in
-        for await event in events {
-          guard !Task.isCancelled, let self, await self.consumeBond(event, generation: generation) else { return }
-        }
-      }
-    } catch { log.write("LINK", "alternate paths unavailable; keeping relay") }
-  }
-
-  private func consumeBond(_ event: BondEvent, generation: UInt64) -> Bool {
-    guard !stopped, generation == connectionGeneration, let socket, let bond, let session = aeadSession else { return false }
-    do {
-      for wire in try bond.process(event) {
-        let opened = try session.handleWireText(wire)
-        for inner in opened.innerTexts {
-          lastReceivedAtNanos = MonotonicClock.now()
-          let frame = try Envelope.decode(inner)
-          dispatchFrame(frame, byteCount: inner.utf8.count, socket: socket) { detail in log.write("RECV", detail) }
-        }
-      }
-      if bond.lastRTT > 0 { routeRoundTripMs = bond.lastRTT }
-      return true
-    } catch {
-      bond.stop(); socket.cancel(with: .goingAway, reason: nil)
-      return false
-    }
-  }
-
-  private func refreshRouteDirectoryIfDue() async {
-    guard activeSocketPairedAuth, aeadSession?.ready == true, let currentSocket = socket,
-          declaredCapabilities.contains(ProtocolV1.transportRoutesCapability),
-          let identity = learnedHostIdentity, currentTimeMs() >= nextRouteRefreshAtMs else { return }
-    let generation = connectionGeneration, network = networkGeneration, start = MonotonicClock.now()
-    nextRouteRefreshAtMs = currentTimeMs() + 15_000
-    do {
-      let reply = try await request(ProtocolV1.Method.transportRoutes)
-      guard !stopped, !Task.isCancelled, generation == connectionGeneration, network == networkGeneration,
-            socket === currentSocket, activeSocketPairedAuth, identity == learnedHostIdentity else { return }
-      let elapsed = Int64(MonotonicClock.milliseconds(since: start))
-      let bundle = try verifiedDirectory(reply, expected: identity)
-      nextRouteRefreshAtMs = max(currentTimeMs() + 5000, min(currentTimeMs() + 45_000, bundle.expiresAt - 20_000))
-      routeRoundTripMs = elapsed
-      learnInbandTransport(from: reply, paired: true, capabilities: declaredCapabilities)
-    } catch {
-      if generation == connectionGeneration { log.write("LINK", "route refresh unavailable; keeping authenticated link") }
-    }
   }
 
   private func makeSecureHelloOffer() -> SecureHelloOffer {
@@ -1243,7 +1080,6 @@ public actor BridgeClient {
   }
 
   private func clearSecureSessionState() {
-    bond?.stop(); bond = nil; bondPump?.cancel(); bondPump = nil
     negotiatingSecure?.handshake.abort()
     negotiatingSecure = nil
     secureHandshakeTimeoutTask?.cancel(); secureHandshakeTimeoutTask = nil
@@ -1500,7 +1336,7 @@ public actor BridgeClient {
     routeRaceSignalContinuation = nil
   }
 
-  private func applyNetworkSnapshot(_ snapshot: NetworkPathSnapshot) async {
+  private func applyNetworkSnapshot(_ snapshot: NetworkPathSnapshot) {
     guard !stopped else { return }
     let previousContext = networkContextKey
     let hadSnapshot = networkSnapshot != nil
@@ -1514,21 +1350,18 @@ public actor BridgeClient {
         newNetworkGeneration: networkGeneration, nowMs: monotonicNowMs()))
       cleanupUncommittedProbes()
       nextRendezvousFetchAtMs = 0
-      nextRouteRefreshAtMs = 0
       coldRaceRestartRequested = true
       signalRouteRace()
-      if hadSnapshot, activeSocketPairedAuth { await probeOnForeground() }
     }
   }
 
   private func applyBonjourCandidates(_ items: [BonjourDiscoveredCandidate]) {
     guard !stopped else { return }
-    let identity = pinnedHostIdentityForRouting()
     bonjourCandidates = items.compactMap { item in
-      guard let identity, item.txtHint.hostIdentityHint == identity,
-            item.networkGeneration == networkGeneration, item.networkContextKey == networkContextKey else { return nil }
-      return item.candidate.withRoutingMetadata(source: "bonjour", expectedHostIdentity: identity)
+      guard item.networkGeneration == networkGeneration, item.networkContextKey == networkContextKey else { return nil }
+      return item.candidate.withRoutingMetadata(source: "legacy")
     }
+    catalogEpoch &+= 1
     signalRouteRace()
   }
 
@@ -1566,7 +1399,7 @@ public actor BridgeClient {
     return candidate.canonicalOriginString == direct.canonicalOriginString
   }
 
-  private func makeRouteCandidatePool(ignoreMode: Bool = false) -> [RouteCandidate] {
+  private func makeRouteCandidatePool() -> [RouteCandidate] {
     let nowMs = currentTimeMs()
     let pinned = pinnedHostIdentityForRouting()
     var legacy: [RouteCandidate] = []
@@ -1612,7 +1445,7 @@ public actor BridgeClient {
       nowMs: nowMs
     )
     let healthy = merged.filter { candidate in
-      guard candidate.tier != .wanUdp, ignoreMode || allowsRoute(candidate) else { return false }
+      guard candidate.tier != .wanUdp else { return false }
       if let expiry = candidate.expiresAt, expiry <= nowMs { return false }
       if !isLANCandidateEligible(candidate) { return false }
       if candidate.requiresP2PCapability, let peerCaps, !peerCaps.contains(TransportCapabilityName.p2pV1) {
@@ -1635,7 +1468,6 @@ public actor BridgeClient {
   }
 
   private func activeCandidateForRacing(tier: RouteTier) -> RouteCandidate {
-    if tier == .relay, bond?.detached == true, let relay = RouteCandidate.relay(origin: pair.relay) { return relay }
     if let activeRouteCandidate, activeRouteCandidate.tier == tier { return activeRouteCandidate }
     if let activeOrigin, let legacy = legacyCandidate(forOrigin: activeOrigin, role: activeRole), legacy.tier == tier {
       return legacy
@@ -2008,14 +1840,6 @@ public actor BridgeClient {
         return
       }
     }
-    if capabilities.contains(ProtocolV1.transportRoutesCapability), aeadSession?.ready == true,
-       let key = transport.string("hostPublicKey") {
-      let context = currentSecureMaterial(hostIdentityHint: hostIdentity)
-      if context.deviceID != nil, context.pinnedIdentity == nil {
-        do { _ = try pinHostTrust(hostPublicKey: key, hostIdentity: hostIdentity) }
-        catch { log.write("WARN", "route identity could not be saved"); return }
-      }
-    }
     learnedHostIdentity = hostIdentity
     learnedBootId = bootId
     learnedBundleGeneration = generation
@@ -2089,7 +1913,7 @@ public actor BridgeClient {
         secureSessionActive: result.secureSessionActive, connectedPlaintext: false,
         committedLive: false, recordedSuccess: false)
     }
-    let connectedPlaintext = probed.secureCodec == nil && probed.aead == nil
+    let connectedPlaintext = probed.secureCodec == nil
     guard commit else {
       closeProbedConnection(probed)
       return DirectProbeTestResult(
@@ -2239,13 +2063,11 @@ public actor BridgeClient {
     while !Task.isCancelled, !stopped {
       do { try await Task.sleep(for: upgradeCheckInterval) } catch { return }
       if Task.isCancelled || stopped { return }
-      await refreshRouteDirectoryIfDue()
       _ = await attemptDirectUpgrade()
-      await activateBondIfNeeded()
     }
   }
   private func activeRouteTier() -> RouteTier? {
-    if activeRole == .relay || bond?.detached == true { return .relay }
+    if activeRole == .relay { return .relay }
     guard let activeOrigin else { return .lan }
     return RouteCandidate.legacyDirect(origin: activeOrigin)?.tier ?? .lan
   }
@@ -2258,10 +2080,9 @@ public actor BridgeClient {
           activeSocketPairedAuth
     else { return false }
     let wallNowMs = currentTimeMs()
-    let currentOrigin = bond?.detached == true ? pair.relay : activeOrigin
     let pool = makeRouteCandidatePool()
       .filter {
-        $0.tier < activeTier && ($0.tier == .lan || $0.tier == .wanTcp) && $0.origin != currentOrigin
+        $0.tier < activeTier && ($0.tier == .lan || $0.tier == .wanTcp) && $0.origin != activeOrigin
           && !routeBook.isBackoffActive(candidateId: $0.candidateId, nowMs: wallNowMs)
       }
       .map {
@@ -2272,7 +2093,7 @@ public actor BridgeClient {
     let target = best
     let startGeneration = connectionGeneration
     let probeContext = RouteUpgradeContext(
-      activeOrigin: currentOrigin, activeTier: activeTier, activeLive: currentState.isLive,
+      activeOrigin: activeOrigin, activeTier: activeTier, activeLive: currentState.isLive,
       activeAuthenticated: activeSocketPairedAuth, target: target, targetReady: false,
       hasDeviceToken: true, pendingBusinessWrites: pendingBusinessWriteIDs.count)
     guard upgradePolicy.beginProbe(for: probeContext, at: now) else { return false }
@@ -2313,10 +2134,10 @@ public actor BridgeClient {
         for readyTarget in readyTargets {
           let candidate = readyTarget.candidate
           let context = RouteUpgradeContext(
-            activeOrigin: currentOrigin, activeTier: activeRouteTier(), activeLive: currentState.isLive,
+            activeOrigin: self.activeOrigin, activeTier: activeRouteTier(), activeLive: currentState.isLive,
             activeAuthenticated: activeSocketPairedAuth, target: candidate, targetReady: true,
             hasDeviceToken: true, pendingBusinessWrites: pendingBusinessWriteIDs.count)
-          guard pending.isEmpty, case .upgrade = upgradePolicy.decision(for: context, at: Date(), holdingProbeSlot: true) else { continue }
+          guard case .upgrade = upgradePolicy.decision(for: context, at: Date(), holdingProbeSlot: true) else { continue }
           let commitActions = routeRacer.commitUpgrade(
             candidateId: candidate.candidateId, nowMs: monotonicNowMs(),
             pendingBusinessWrites: pendingBusinessWriteIDs.count)
@@ -2355,51 +2176,9 @@ public actor BridgeClient {
     }
     if failedIds.isEmpty { upgradePolicy.failProbe(target: fallbackTarget, at: Date()) }
   }
-  func probeDirectCandidate(_ candidate: RouteCandidate, token: String) async
-    -> (socket: any BridgeSocket, capabilities: Set<String>, secureCodec: SecureRecordCodec?)? {
-    guard let probe = await probeDirectCandidateDetailed(candidate, token: token, probeID: nil).connection else { return nil }
-    return (probe.socket, probe.capabilities, probe.secureCodec)
+  func probeDirectCandidate(_ candidate: RouteCandidate, token: String) async -> ProbedDirectConnection? {
+    await probeDirectCandidateDetailed(candidate, token: token, probeID: nil).connection
   }
-
-  private func probeHello(
-    socket: any BridgeSocket, aead: BridgeAeadSession?, offer: SecureHelloOffer, timeout: Duration
-  ) async throws -> JSONValue {
-    let watchdog = Task {
-      do { try await Task.sleep(for: timeout) } catch { return }
-      if !Task.isCancelled { socket.cancel(with: .goingAway, reason: nil) }
-    }
-    defer { watchdog.cancel() }
-    let hello = try Envelope.request(id: 1, method: ProtocolV1.Method.hello, payload: offer.payload)
-    if let aead {
-      try await socket.send(.string(try aead.start()))
-    } else {
-      try await socket.send(.string(hello))
-    }
-    while true {
-      try Task.checkCancellation()
-      let message = try await socket.receive()
-      let texts: [String]
-      if let aead {
-        guard case .string(let text) = message else { throw BridgeAeadError.frameInvalid("binary AEAD probe frame") }
-        let opened = try aead.handleWireText(text)
-        for control in opened.outboundControl { try await socket.send(.string(control)) }
-        if opened.becameReady { try await socket.send(.string(try aead.sealInner(hello))) }
-        texts = opened.innerTexts
-      } else {
-        texts = [try Self.jsonText(from: message)]
-      }
-      for text in texts {
-        if case .response(let id, let ok, let result, let failure) = try Envelope.decode(text), id == 1 {
-          guard ok, let result else {
-            if let failure { throw BridgeRequestFailure.refused(failure) }
-            throw BridgeClientError.disconnected
-          }
-          return result
-        }
-      }
-    }
-  }
-
 
   private func probeDirectCandidateDetailed(
     _ candidate: RouteCandidate, token: String, probeID: UInt64?
@@ -2425,11 +2204,9 @@ public actor BridgeClient {
     if candidate.tier == .lan, !isLANCandidateEligible(candidate) {
       return failure(.address)
     }
-    let useAead = useSealedTransport(candidate.origin, hasSecret: !token.isEmpty)
-    guard let urlRequest = try? Self.makeDialRequest(
-      origin: candidate.origin, token: token, useAead: useAead, dialTimeout: configuration.dialTimeout)
-    else { return failure(.address) }
-    let probeAead = useAead ? BridgeAeadSession(secret: BridgeAeadSession.tokenHash(token)) : nil
+    var urlRequest = URLRequest(url: candidate.origin.appending(path: ProtocolV1.wsPath))
+    urlRequest.timeoutInterval = configuration.dialTimeout.seconds
+    if !token.isEmpty { urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
     let task: any BridgeSocket
     if let socketFactory { task = socketFactory(urlRequest) } else { task = session.webSocketTask(with: urlRequest) }
     task.maximumMessageSize = Self.transportMessageBytes
@@ -2440,10 +2217,43 @@ public actor BridgeClient {
       }
     }
     task.resume()
-    let offer = useAead ? sealedHelloOffer() : makeSecureHelloOffer()
+    let helloID = 1, timeout = configuration.dialTimeout
+    let offer = makeSecureHelloOffer()
     let reply: JSONValue
     do {
-      reply = try await probeHello(socket: task, aead: probeAead, offer: offer, timeout: configuration.dialTimeout)
+      let text = try Envelope.request(id: helloID, method: ProtocolV1.Method.hello, payload: offer.payload)
+      try await task.send(.string(text))
+      reply = try await withThrowingTaskGroup(of: JSONValue.self) { group -> JSONValue in
+        group.addTask {
+          while !Task.isCancelled {
+            let message = try await task.receive()
+            guard let text = try? BridgeClient.jsonText(from: message),
+                  let frame = try? Envelope.decode(text) else { continue }
+            if case .response(let id, let ok, let result, let failure) = frame, id == helloID {
+              guard ok, let result else {
+                if let failure { throw BridgeRequestFailure.refused(failure) }
+                throw BridgeClientError.disconnected
+              }
+              return result
+            }
+          }
+          throw BridgeClientError.disconnected
+        }
+        group.addTask {
+          try await Task.sleep(for: timeout)
+          task.cancel(with: .goingAway, reason: nil)
+          throw BridgeRequestFailure.timeout(method: ProtocolV1.Method.hello)
+        }
+        do {
+          guard let first = try await group.next() else { throw BridgeClientError.disconnected }
+          group.cancelAll()
+          return first
+        } catch {
+          task.cancel(with: .goingAway, reason: nil)
+          group.cancelAll()
+          throw error
+        }
+      }
     } catch {
       let status = (task.response as? HTTPURLResponse)?.statusCode
       let refusedCode = (error as? BridgeRequestFailure)?.bridgeFailure?.code
@@ -2483,7 +2293,6 @@ public actor BridgeClient {
     }
     if candidate.bundleGeneration > 0 {
       guard let generation = transportInfo?.int("generation"), Int64(generation) == candidate.bundleGeneration else {
-        task.cancel(with: .goingAway, reason: nil)
         metadataOK = false
         return failure(
           .address, proto: proto, helloOk: true, authPaired: true,
@@ -2502,14 +2311,6 @@ public actor BridgeClient {
       return failure(
         capabilityOK ? .address : .capability, proto: proto, helloOk: true, authPaired: true,
         identityMatched: identityMatched, metadataMatched: metadataOK, capabilityMatched: capabilityOK)
-    }
-    if capabilities.contains(ProtocolV1.transportRoutesCapability) {
-      guard probeAead?.ready == true, capabilities.contains(TransportCapabilityName.p2pV1),
-            (try? verifiedDirectory(reply, expected: pinnedIdentity ?? candidate.expectedHostIdentity ?? learnedHostIdentity)) != nil
-      else {
-        task.cancel(with: Self.policyViolationClose, reason: nil)
-        return failure(.capability, helloOk: true, authPaired: true, capabilityMatched: false)
-      }
     }
     let securePinned = currentSecureMaterial(hostIdentityHint: replyIdentity).securePinned
       || (candidate.expectedHostIdentity.flatMap {
@@ -2553,10 +2354,10 @@ public actor BridgeClient {
       return failure(
         .capability, proto: proto, helloOk: true, authPaired: true, secureRequired: true)
     }
-    log.write("LINK", "direct probe ready \(candidate.origin.absoluteString) auth=paired aead=\(useAead)")
+    log.write("LINK", "direct probe ready \(candidate.origin.absoluteString) auth=paired legacy=true")
     return DetailedProbeResult(
       connection: ProbedDirectConnection(
-        socket: task, capabilities: capabilities, catalogEpoch: catalogEpoch, secureCodec: nil, aead: probeAead,
+        socket: task, capabilities: capabilities, catalogEpoch: catalogEpoch, secureCodec: nil,
         clientHelloCapabilities: offer.capabilities, hostIdentity: replyIdentity,
         helloReply: reply),
       failureClass: nil, proto: proto, helloOk: true, authPaired: true,
@@ -2634,11 +2435,10 @@ public actor BridgeClient {
     probed: ProbedDirectConnection, target: RouteCandidate, at now: Date, isCold: Bool,
     rttMs: Int64 = 0
   ) -> SupervisedSocket? {
-    guard isCold || pending.isEmpty, allowsRoute(target), target.isLegacyHint || probed.catalogEpoch == catalogEpoch else {
+    guard target.isLegacyHint || probed.catalogEpoch == catalogEpoch else {
       closeProbedConnection(probed)
       return nil
     }
-    stopForegroundProbe()
     let oldSocket = self.socket, oldReader = activeReader
     let oldWriter = activeWriterGeneration
     let newWriter = isCold
@@ -2647,9 +2447,7 @@ public actor BridgeClient {
     connectionGeneration &+= 1
     let generation = connectionGeneration
     clearSecureSessionState()
-    connectionFailure = nil; aeadFailure = nil; aeadSession = probed.aead; aeadConfirmSent = probed.aead?.ready == true
-    routeHandshakeMs = rttMs; routeRoundTripMs = nil
-    nextRouteRefreshAtMs = min(currentTimeMs() + 45_000, Int64(probed.helloReply["transport"]?.int("expiresAt") ?? 0) - 20_000)
+    connectionFailure = nil; aeadFailure = nil; aeadSession = nil; aeadConfirmSent = false
     sequence.reset(); declaredCapabilities = probed.capabilities; settledWriteNanos = nil; socketFailure = nil
     dialHTTPStatus = nil; dialRelayFailure = nil; lastReceivedAtNanos = MonotonicClock.now()
     activeOrigin = target.origin; activeRole = target.role; activeWriterGeneration = newWriter
@@ -2702,10 +2500,6 @@ public actor BridgeClient {
       let message: URLSessionWebSocketTask.Message
       do { message = try await socket.receive() }
       catch {
-        if !Task.isCancelled, !stopped, generation == connectionGeneration, self.socket === socket,
-           socket.closeCode == .invalid, let bondPump, bond?.primaryLost() == true {
-          await bondPump.value
-        }
         if !Task.isCancelled, !stopped, generation == connectionGeneration {
           noteSocketFailure(error)
           if aeadSession != nil, aeadFailure == nil { aeadFailure = error }
@@ -2725,9 +2519,6 @@ public actor BridgeClient {
         throw aeadFailure ?? error
       }
       guard generation == connectionGeneration, self.socket === socket, !Task.isCancelled else { throw BridgeClientError.disconnected }
-      if case .string(let packet) = message, packet.hasPrefix("W1."), let bond {
-        bond.primaryReceive(packet); continue
-      }
       lastReceivedAtNanos = MonotonicClock.now()
       if isSecureActive(generation: generation), let codec = secureCodec {
         do {
@@ -2857,10 +2648,7 @@ public actor BridgeClient {
     if let aeadSession {
       guard aeadSession.ready else { throw BridgeAeadError.handshakeFailed("inner send before AEAD ready") }
       let sealed = try aeadSession.sealInner(text)
-      if let bond {
-        do { try bond.send(sealed) }
-        catch { bond.stop(); target.cancel(with: .goingAway, reason: nil); throw error }
-      } else { try await target.send(.string(sealed)) }
+      try await target.send(.string(sealed))
       return
     }
     try await target.send(.string(text))

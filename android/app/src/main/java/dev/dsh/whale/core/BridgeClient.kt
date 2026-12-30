@@ -66,18 +66,6 @@ sealed interface BridgeSignal {
     data class Notice(val text: String) : BridgeSignal
 }
 
-enum class RouteMode {
-    AUTO, LAN_ONLY, DIRECT_ONLY, RELAY_ONLY, CURRENT_ONLY;
-
-    fun allows(candidate: RouteCandidate, lockedOrigin: String?): Boolean = when (this) {
-        AUTO -> true
-        LAN_ONLY -> candidate.tier == 0
-        DIRECT_ONLY -> candidate.tier == 0 || candidate.tier == 1
-        RELAY_ONLY -> candidate.tier == 3
-        CURRENT_ONLY -> candidate.origin == lockedOrigin
-    }
-}
-
 data class ActiveRoute(
     val candidateId: String,
     val origin: String,
@@ -87,10 +75,6 @@ data class ActiveRoute(
     val carrier: String = "websocket",
     val connectionGeneration: Long,
     val writerGeneration: Long,
-    val encrypted: Boolean = false,
-    val handshakeMs: Long = 0L,
-    val roundTripMs: Long? = null,
-    val directCandidates: Int = 0,
 )
 
 data class WriterLease(
@@ -156,7 +140,6 @@ class BridgeClient(
     private val foregroundReconnectAwayMillis: Long = 10_000,
     private val officialRouteAllowed: (() -> Boolean)? = null,
     fcmEnabled: Boolean = false,
-    private val edgeContext: android.content.Context? = null,
 ) {
     private inner class SocketConnection(
         val generation: Long,
@@ -166,9 +149,6 @@ class BridgeClient(
         val useAead: Boolean,
     ) {
         @Volatile var rttMillis: Long = 0L
-        @Volatile var bond: RouteBond? = null
-        var nextRouteRefreshMs = 0L
-        var routeRefreshNetwork = networkGeneration
         lateinit var socket: WebSocket
         @Volatile var open: Boolean = false
         val opened = CompletableDeferred<Boolean>()
@@ -283,35 +263,6 @@ class BridgeClient(
     val link: StateFlow<LinkState> = _link
     private val _route = MutableStateFlow<ActiveRoute?>(null)
     val route: StateFlow<ActiveRoute?> = _route
-    @Volatile private var lockedOrigin: String? = null
-    private val _routeMode = MutableStateFlow(RouteMode.AUTO)
-    val routeMode: StateFlow<RouteMode> = _routeMode
-
-    fun selectRouteMode(next: RouteMode): Boolean {
-        val current = active
-        val lockTo = if (next == RouteMode.CURRENT_ONLY) current?.candidate?.origin else null
-        if (next != RouteMode.AUTO && (current == null || !current.paired || current.closed.isCompleted ||
-                (!next.allows(current.candidate, lockTo) && selectCandidates(ignoreMode = true).orderedEligible.none { next.allows(it, lockTo) }))) {
-            return false
-        }
-        val reconnect = synchronized(writerLock) {
-            if (active !== current || pending.values.any { it.isWrite }) return false
-            lockedOrigin = lockTo
-            _routeMode.value = next
-            val switch = current != null && (!next.allows(current.candidate, lockTo) || (current.bond != null && next != RouteMode.AUTO))
-            if (switch) current?.writerActive = false
-            switch
-        }
-        if (reconnect || current == null) reconnectNow("route policy") else signalCandidatePoolChanged()
-        return true
-    }
-
-    internal var directDialer: DirectDialer? = systemDirectDialer(edgeContext)
-    internal fun hasWarmStandby() = active?.bond?.warm == true
-    private fun SocketConnection.effectiveTier() = if (bond?.detached == true) 3 else candidate.tier
-
-    private fun permittedByMode(candidate: RouteCandidate): Boolean = _routeMode.value.allows(candidate, lockedOrigin)
-
     private val _hostCapabilities = MutableStateFlow<Set<String>>(emptySet())
     val hostCapabilities: StateFlow<Set<String>> = _hostCapabilities
     private val _hello = MutableStateFlow<JsonObject?>(null)
@@ -382,7 +333,6 @@ class BridgeClient(
             log.write("LINK", "app became visible after ${awayMillis}ms away; connection is not live")
             return
         }
-        probeWakeups.trySend(Unit)
         val connection = active ?: return
         // The watchdog may have continued exchanging frames while backgrounded. A recent frame
         // is stronger evidence than the time spent away, including on a newly reconnected socket.
@@ -450,14 +400,6 @@ class BridgeClient(
         learnedHostIdentity = null
         learnedBootId = null
         learnedBundleGeneration = 0L
-        lockedOrigin = null
-        _routeMode.value = RouteMode.AUTO
-        _discoveredCandidates.value = emptyList()
-        learnedExpiresAtMs = 0L
-        learnedRawCandidates = null
-        learnedImmutableHash = null
-        catalogImmutableHash = null
-        pairingTrustAnchor = null
         learnedPeerCapabilities = null
     }
 
@@ -595,10 +537,6 @@ class BridgeClient(
 
     private fun requireSendAllowedLocked(connection: SocketConnection, method: String, waiter: PendingRequest) {
         if (!catalogConnectionCurrent(connection)) throw BridgeRequestFailure.NotConnected
-        if ((method == ProtocolV1.Method.TRANSPORT_ROUTES || method == ProtocolV1.Method.TRANSPORT_BOND) &&
-            (!connection.useAead || !connection.paired || method !in connection.peerCapabilities || active !== connection)) {
-            throw BridgeRequestFailure.NotSent(method, "device AEAD and route negotiation required")
-        }
         if (method == ProtocolV1.Method.TRANSPORT_RENDEZVOUS) {
             if (!connection.secureActive || connection.secureCodec == null || !connection.paired ||
                 !connection.offeredSecureSession || !connection.secureRendezvousCapable ||
@@ -760,9 +698,6 @@ class BridgeClient(
                 role = roleForTier(current.candidate.tier),
                 connectionGeneration = current.generation,
                 writerGeneration = current.writerGeneration,
-                encrypted = current.useAead || current.secureActive,
-                handshakeMs = current.rttMillis,
-                directCandidates = outcome.hello.obj("transport")?.array("candidates")?.size ?: 0,
             )
             _secureActive.value = current.secureActive && current.secureCodec != null
             startWatchdog(current)
@@ -773,15 +708,14 @@ class BridgeClient(
                 val reason = watched.closed.await()
                 events.trySend(SessionEvent.Closed(watched, reason))
             }
-            if (currentPaired && (current.candidate.tier > 0 || ProtocolV1.Capability.TRANSPORT_ROUTES in outcome.capabilities)) {
+            if (currentPaired && current.candidate.tier > 0) {
                 upgradeJob = this@sessionScope.launch { upgradeProbeLoop(watched, events) }
             }
         }
 
         try {
             val accepted = synchronized(writerLock) {
-                if (current.networkGeneration == currentNetworkGeneration() && catalogConnectionCurrent(current) &&
-                    permittedByMode(current.candidate)) {
+                if (current.networkGeneration == currentNetworkGeneration() && catalogConnectionCurrent(current)) {
                     val previous = active
                     active = current
                     current.writerActive = currentPaired
@@ -826,9 +760,9 @@ class BridgeClient(
                         val now = System.currentTimeMillis()
                         val committed = synchronized(writerLock) {
                             if (running.get() && active === current && !current.closed.isCompleted &&
-                                current.effectiveTier() > target.candidate.tier && now >= cooldownUntilMs &&
+                                current.candidate.tier > target.candidate.tier && now >= cooldownUntilMs &&
                                 target.networkGeneration == currentNetworkGeneration() &&
-                                catalogConnectionCurrent(target) && permittedByMode(target.candidate) &&
+                                catalogConnectionCurrent(target) &&
                                 hasRequiredP2pCapability(target.candidate, outcome.capabilities) &&
                                 probeSecureActiveOk(target.candidate, target, outcome.capabilities) &&
                                 !isExpired(target.candidate, now) && target.open && !target.closed.isCompleted &&
@@ -905,8 +839,8 @@ class BridgeClient(
         val now = System.currentTimeMillis()
         return running.get() && active === current && !current.closed.isCompleted &&
             target.networkGeneration == currentNetworkGeneration() &&
-            catalogConnectionCurrent(target) && permittedByMode(target.candidate) &&
-            current.effectiveTier() > target.candidate.tier && now >= cooldownUntilMs &&
+            catalogConnectionCurrent(target) &&
+            current.candidate.tier > target.candidate.tier && now >= cooldownUntilMs &&
             hasRequiredP2pCapability(target.candidate, capabilities) &&
             probeSecureActiveOk(target.candidate, target, capabilities) &&
             !isExpired(target.candidate, now) && target.open && !target.closed.isCompleted && paired
@@ -950,99 +884,11 @@ class BridgeClient(
         }
     }
 
-    private fun validateRouteDirectory(hello: JsonObject, expectedIdentity: String?, encrypted: Boolean): VerifiedBundle {
-        if (!encrypted) throw PathCandidateException("route directory requires device AEAD")
-        val directory = hello.obj("transport") ?: throw PathCandidateException("missing route directory")
-        val identity = expectedIdentity ?: directory.string("hostIdentity")
-            ?: throw PathCandidateException("missing route identity")
-        return try {
-            RendezvousBundleVerifier.verifySignedBundle(directory, identity, identity, System.currentTimeMillis())
-        } catch (_: Exception) {
-            throw PathCandidateException("invalid signed route directory")
-        }
-    }
-
-    private suspend fun refreshRouteDirectory(current: SocketConnection) {
-        val identity = learnedHostIdentity ?: return
-        if (ProtocolV1.Capability.TRANSPORT_ROUTES !in current.peerCapabilities || !current.useAead ||
-            !current.paired || active !== current || !appForeground || current.closed.isCompleted
-        ) return
-        val now = System.currentTimeMillis()
-        val net = currentNetworkGeneration()
-        if (now < current.nextRouteRefreshMs && net == current.routeRefreshNetwork) return
-        current.nextRouteRefreshMs = now + 15_000L
-        current.routeRefreshNetwork = net
-        try {
-            val start = System.nanoTime()
-            val reply = requestOn(current, ProtocolV1.Method.TRANSPORT_ROUTES, buildJsonObject {})
-            val elapsed = (System.nanoTime() - start).coerceAtLeast(0) / 1_000_000L
-            val verified = validateRouteDirectory(reply, identity, true)
-            synchronized(writerLock) {
-                if (active !== current || current.closed.isCompleted || currentNetworkGeneration() != net ||
-                    !running.get() || !current.writerActive || learnedHostIdentity != identity
-                ) return
-                current.nextRouteRefreshMs = minOf(now + 45_000L, verified.expiresAt - 20_000L).coerceAtLeast(now + 5_000L)
-                maybeLearnTransport(reply, true, current.peerCapabilities)
-                if (active === current && current.writerActive) {
-                    _route.value = _route.value?.copy(roundTripMs = elapsed, directCandidates = learnedCandidates.size)
-                }
-            }
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (_: Exception) {
-            log.write("LINK", "route refresh unavailable; keeping the authenticated connection")
-        }
-    }
-
-    private suspend fun tryBond(c: SocketConnection) {
-        if (c.bond != null || !appForeground || !c.paired || !c.useAead || active !== c ||
-            _routeMode.value != RouteMode.AUTO || pinnedOriginProvider?.invoke() != null ||
-            ProtocolV1.Capability.TRANSPORT_BOND !in c.peerCapabilities ||
-            ProtocolV1.Capability.TRANSPORT_ROUTES !in c.peerCapabilities) return
-        val direct = directDialer?.takeIf { ProtocolV1.Capability.DIRECT_QUIC in c.peerCapabilities }
-        val standby = c.candidate.tier != 3
-        if (standby && selectCandidates().orderedEligible.none { it.tier == 3 }) return
-        try {
-            val offer = requestOn(c, ProtocolV1.Method.TRANSPORT_BOND, buildJsonObject {
-                put("standby", standby); put("direct", direct != null)
-            })
-            synchronized(writerLock) {
-                if (active !== c || !c.writerActive || c.closed.isCompleted || _routeMode.value != RouteMode.AUTO) return
-                val bond = RouteBond(scope, offer, edgeContext, allowLoopbackCandidates, standby, direct,
-                    primarySend = { packet -> c.socket.send(packet) },
-                    deliver = { sealed ->
-                        if (active === c && !c.closed.isCompleted) {
-                            c.lastReceivedAt.set(System.nanoTime())
-                            c.aeadSession?.handleWireText(sealed)
-                        }
-                    },
-                    fail = { terminate(c, PathCandidateException("bond offline")) },
-                    report = { type, elapsed ->
-                        synchronized(writerLock) {
-                            if (active === c) _route.value = _route.value?.copy(
-                                carrier = if (type == "primary") "websocket" else type,
-                                roundTripMs = elapsed.takeIf { it > 0 } ?: _route.value?.roundTripMs,
-                            )
-                        }
-                    },
-                )
-                c.bond = bond
-                bond.start()
-            }
-        } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { log.write("LINK", "alternate paths unavailable; keeping relay") }
-    }
-
     private suspend fun upgradeProbeLoop(current: SocketConnection, events: Channel<SessionEvent>) {
         delay(upgradeInitialDelayMillis)
         while (currentCoroutineContext().isActive && running.get() && active === current && !current.closed.isCompleted) {
-            refreshRouteDirectory(current)
-            tryBond(current)
-            val activeTier = current.effectiveTier()
-            if (activeTier == 0) {
-                withTimeoutOrNull(upgradeRetryDelayMillis.coerceAtLeast(1L)) { probeWakeups.receive() }
-                continue
-            }
+            val activeTier = current.candidate.tier
+            if (activeTier == 0) break
             val nowMs = System.currentTimeMillis()
             val netGen = currentNetworkGeneration()
             if (nowMs >= cooldownUntilMs) {
@@ -1053,7 +899,7 @@ class BridgeClient(
                         networkGeneration = netGen,
                         networkGenerationFlow = localNetworkGeneration,
                         currentNetworkGeneration = { currentNetworkGeneration() },
-                        activeCandidateId = current.candidate.candidateId.takeUnless { current.bond?.detached == true },
+                        activeCandidateId = current.candidate.candidateId,
                         preferredCandidateId = preferredRecentCandidateId(targets),
                         healthScoreOf = { candidate -> healthScoreFor(candidate) },
                         relayAlreadyLive = true,
@@ -1220,7 +1066,7 @@ class BridgeClient(
         }
     }
 
-    private fun selectCandidates(ignoreMode: Boolean = false): SelectionResult {
+    private fun selectCandidates(): SelectionResult {
         val nowMs = System.currentTimeMillis()
         val netGen = currentNetworkGeneration()
         val contextKey = currentNetworkContextKey()
@@ -1270,7 +1116,7 @@ class BridgeClient(
                 candidate
             }
         }
-        val result = RouteSelection.select(
+        return RouteSelection.select(
             nowMs = nowMs,
             localCapabilities = bridgeHelloCapabilities.toSet(),
             peerCapabilities = peerCaps,
@@ -1283,8 +1129,6 @@ class BridgeClient(
             credentialFailedIds = credentialFailedIds.toSet(),
             backoffUntilMs = routeBook.backoffUntilMap(nowMs),
         )
-        return if (ignoreMode || _routeMode.value == RouteMode.AUTO) result
-        else result.copy(orderedEligible = result.orderedEligible.filter(::permittedByMode))
     }
 
     private suspend fun performHandshake(candidate: RouteCandidate, timeoutMillis: Long): HandshakeOutcome {
@@ -1321,11 +1165,6 @@ class BridgeClient(
                 ) {
                     runCatching { connection.socket.close(SecureSession.CLOSE_POLICY_VIOLATION, "hostIdentity mismatch") }
                     throw PathCandidateException("hostIdentity conflicts with pinned hostIdentity")
-                }
-                if (ProtocolV1.Capability.TRANSPORT_ROUTES in caps) {
-                    if (!paired || ProtocolV1.Capability.TRANSPORT_P2P !in caps) throw PathCandidateException("unpaired route directory")
-                    val verified = validateRouteDirectory(hello, trustedPinIdentity ?: candidate.hostIdentity, connection.useAead)
-                    connection.nextRouteRefreshMs = minOf(System.currentTimeMillis() + 45_000L, verified.expiresAt - 20_000L)
                 }
                 val expectedHostIdentity = candidate.hostIdentity ?: trustedPinIdentity ?: announcedHostIdentity
                 val pin = currentPin(candidate.origin, deviceId, expectedHostIdentity) ?: basePin
@@ -1501,14 +1340,6 @@ class BridgeClient(
                 learnedCandidates = bundle
                 learnedPeerCapabilities = capabilities
                 return
-            }
-        }
-        if (ProtocolV1.Capability.TRANSPORT_ROUTES in capabilities) {
-            val connected = active ?: return
-            val id = connected.credential?.deviceId
-            if (!id.isNullOrBlank() && id != "unknown" && currentPin(connected.candidate.origin, id, null)?.hostIdentity == null) {
-                persistSecurePin(PinnedHostSecurity(transport.string("hostPublicKey"), hostIdentity,
-                    origin = connected.credential?.origin ?: connected.candidate.origin, deviceId = id))
             }
         }
         learnedHostIdentity = hostIdentity
@@ -1740,13 +1571,9 @@ class BridgeClient(
         val origin = normalizeOrigin(candidate.origin)
         val socketUri = URI.create(origin.removeSuffix("/") + ProtocolV1.WS_PATH)
         val host = socketUri.host ?: throw PathCandidateException("dial URI has no host")
+        val useAead = isPublicAeadHostOverride?.invoke(host) ?: !isLocalHost(host)
         val suppliedToken = tokenProvider()?.takeIf { it.isNotBlank() }
         val credential = resolveCredentialForToken(suppliedToken)
-        val loopback = isLoopbackHost(host)
-        val hasSecret = !pairingBootstrapToken.isNullOrBlank() || credential != null || suppliedToken != null
-        val wsec = pairingBootstrapToken == null && (secureMaterialProvider != null || credential?.securePinned == true ||
-            currentPin(origin, credential?.deviceId, candidate.hostIdentity)?.securePinned == true)
-        val useAead = isPublicAeadHostOverride?.invoke(host) ?: (!isLocalHost(host) || (!loopback && hasSecret && !wsec))
         val aeadSecret = if (useAead) resolveAeadSecret(credential) else null
         val token = if (useAead) null else credential?.deviceToken?.takeIf { it.isNotBlank() } ?: suppliedToken
         val request = Request.Builder().url(socketUri.toString()).apply {
@@ -1779,8 +1606,6 @@ class BridgeClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val bond = connection.bond
-                if (bond != null && text.startsWith("W1.")) { bond.primaryReceive(text); return }
                 connection.lastReceivedAt.set(System.nanoTime())
                 if (connection.useAead) {
                     val session = connection.aeadSession
@@ -1845,7 +1670,6 @@ class BridgeClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (response == null && connection.bond?.primaryLost() == true) return
                 val status = response?.code
                 val suffix = status?.let { " HTTP $it" }.orEmpty()
                 val error = if (status == 401 || status == 403) {
@@ -1866,7 +1690,7 @@ class BridgeClient(
         }
         val session = BridgeAeadSession(
             secret = connection.aeadSecret ?: throw AeadCandidateException("AEAD secret missing before dial"),
-            sendText = { wire -> connection.bond?.send(wire) ?: connection.socket.send(wire) },
+            sendText = { wire -> connection.socket.send(wire) },
             onInnerText = { inner -> handleInnerText(inner, connection) },
             onReady = { connection.aeadReady.complete(Unit) },
             onFatal = { failure -> handleAeadFatal(connection, failure) },
@@ -2004,7 +1828,7 @@ class BridgeClient(
         }
     }
 
-    private suspend fun probeForeground(connection: SocketConnection, network: Long = currentNetworkGeneration()) {
+    private suspend fun probeForeground(connection: SocketConnection) {
         if (active !== connection || connection.closed.isCompleted) return
         // Anchor before writing: a frame that arrives while ping is being sent also proves that this
         // socket is alive, matching the watchdog's definition of liveness (not merely this pong).
@@ -2015,7 +1839,6 @@ class BridgeClient(
         }
         log.write("LINK", "foreground probe sent; waiting ${foregroundProbeDeadlineMillis}ms for any frame")
         delay(foregroundProbeDeadlineMillis)
-        if (currentNetworkGeneration() != network) return
         if (active !== connection || connection.closed.isCompleted) return
         if (connection.lastReceivedAt.get() <= sentAt) {
             log.write("LINK", "foreground probe expired without any frame; dropping the stale socket")
@@ -2035,7 +1858,6 @@ class BridgeClient(
             }
         }
         if (!first) return
-        connection.bond?.close()
         cleanupSecureState(connection)
         connection.aeadSession?.close()
         connection.opened.completeExceptionally(error)
@@ -2226,9 +2048,6 @@ class BridgeClient(
         routeBook.onNetworkGenerationChanged(newGeneration, active?.candidate?.candidateId)
         log.write("LINK", "network generation advanced $previous -> $newGeneration")
         if (_link.value is LinkState.Retrying) reconnectRequests.trySend(Unit)
-        active?.takeIf { appForeground && it.paired }?.let { connection ->
-            scope.launch { probeForeground(connection, newGeneration) }
-        }
         signalCandidatePoolChanged()
     }
 
@@ -2391,10 +2210,7 @@ class BridgeClient(
 
     private fun clientHelloPayload(secureSession: Boolean): JsonObject {
         val base = ProtocolV1.helloPayload(secureSession = secureSession)
-        val capabilities = if (secureSession) bridgeHelloCapabilities + ProtocolV1.Capability.SECURE_SESSION +
-            ProtocolV1.Capability.TRANSPORT_RENDEZVOUS else bridgeHelloCapabilities
-        val offered = if (!secureSession && directDialer != null) capabilities + ProtocolV1.Capability.DIRECT_QUIC else capabilities
-        return JsonObject(base + ("cap" to JsonArray(offered.map { JsonPrimitive(it) })))
+        return JsonObject(base + ("cap" to JsonArray(bridgeHelloCapabilities.map { JsonPrimitive(it) })))
     }
 
     companion object {
@@ -2447,8 +2263,6 @@ class BridgeClient(
             ProtocolV1.Method.USAGE_STATS,
             ProtocolV1.Method.UI_LIST,
             ProtocolV1.Method.TRANSPORT_RENDEZVOUS,
-            ProtocolV1.Method.TRANSPORT_ROUTES,
-            ProtocolV1.Method.TRANSPORT_BOND,
             ProtocolV1.Method.APPROVAL_LIST,
             ProtocolV1.Method.SESSION_QUEUE,
             ProtocolV1.Method.SEARCH_GLOBAL,

@@ -99,10 +99,6 @@ func decodeStrictSnapshotJSON(raw []byte, dst any) error {
 	return nil
 }
 
-// Windows may deny a replace while a different storage instance is statting or reading the file.
-// The writer lock file still guards against concurrent writers in other processes.
-var snapshotReplace sync.RWMutex
-
 type jsonFileRendezvousSnapshotStorage struct {
 	mu       sync.Mutex
 	path     string
@@ -172,10 +168,6 @@ func (s *jsonFileRendezvousSnapshotStorage) Load() (*rendezvousSnapshot, error) 
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, errors.New("rendezvous snapshot storage is closed")
-	}
-	if runtime.GOOS == "windows" {
-		snapshotReplace.RLock()
-		defer snapshotReplace.RUnlock()
 	}
 	info, err := os.Lstat(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -275,10 +267,6 @@ func (s *jsonFileRendezvousSnapshotStorage) Save(snap *rendezvousSnapshot) error
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close rendezvous temp snapshot: %w", err)
-	}
-	if runtime.GOOS == "windows" {
-		snapshotReplace.Lock()
-		defer snapshotReplace.Unlock()
 	}
 	if err := os.Rename(tmpName, s.path); err != nil {
 		return fmt.Errorf("rename rendezvous snapshot: %w", err)
@@ -562,14 +550,7 @@ func (st *rendezvousStore) transact(fn func() (int, any)) (int, any) {
 	return status, body
 }
 
-func (st *rendezvousStore) spendIPRate(ctx context.Context, publish bool, key string) (bool, time.Duration, error) {
-	if st.shared != nil {
-		limit := st.getIPLimit
-		if publish {
-			limit = st.pubIPLimit
-		}
-		return st.shared.spendIP(ctx, publish, key, limit)
-	}
+func (st *rendezvousStore) spendIPRate(publish bool, key string) (bool, time.Duration, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.storageErr != nil {
@@ -600,9 +581,6 @@ func (st *rendezvousStore) close() error {
 // ConfigureRendezvousSnapshot switches the server to an explicitly configured
 // single-writer JSON snapshot file. An empty path is rejected; New defaults to memory.
 func (s *Server) ConfigureRendezvousSnapshot(path string) error {
-	if s.leases != nil && s.leases.shared != nil {
-		return errors.New("共享目录与本地快照不能同时启用")
-	}
 	if strings.TrimSpace(path) == "" {
 		return errors.New("rendezvous snapshot path must not be empty")
 	}

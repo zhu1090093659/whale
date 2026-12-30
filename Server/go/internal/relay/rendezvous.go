@@ -541,7 +541,6 @@ type rendezvousStore struct {
 	now          func() time.Time
 	entries      map[string]*rendezvousEntry
 	storage      rendezvousSnapshotStorage
-	shared       *sharedDirectory
 	durable      bool
 	storageErr   error
 	maxEntries   int
@@ -641,7 +640,7 @@ func (s *Server) handleRendezvousPublish(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ip := clientIP(r)
-	limited, retry, rateErr := st.spendIPRate(r.Context(), true, "ip:"+ip)
+	limited, retry, rateErr := st.spendIPRate(true, "ip:"+ip)
 	if rateErr != nil {
 		writeErr(w, http.StatusServiceUnavailable, "unavailable")
 		return
@@ -715,14 +714,7 @@ func (s *Server) handleRendezvousPublish(w http.ResponseWriter, r *http.Request)
 	}
 
 	published := false
-	status, resp := st.withEntry(r.Context(), pathID, leaseID, secret, func(st *rendezvousStore) (int, any) {
-		nowMs := st.now().UnixMilli()
-		if b.expiresAt <= nowMs {
-			return 400, errorBody("bundle-expired")
-		}
-		if b.issuedAt > nowMs+rendezvousSkewMs {
-			return 400, errorBody("invalid-bundle")
-		}
+	status, resp := st.transact(func() (int, any) {
 		if nowMs-st.lastSweepMs >= 1000 || len(st.entries) >= st.maxEntries {
 			st.sweepExpiredLocked(nowMs)
 		}
@@ -823,7 +815,7 @@ func (s *Server) handleRendezvousPublish(w http.ResponseWriter, r *http.Request)
 		published = true
 		return http.StatusOK, okResp
 	})
-	if published && status == http.StatusOK {
+	if published {
 		prefix := b.hostIdentity
 		if len(prefix) > 8 {
 			prefix = prefix[:8]
@@ -844,7 +836,7 @@ func (s *Server) handleRendezvousFetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	limited, retry, rateErr := st.spendIPRate(r.Context(), false, "ip:"+ip)
+	limited, retry, rateErr := st.spendIPRate(false, "ip:"+ip)
 	if rateErr != nil {
 		writeErr(w, http.StatusServiceUnavailable, "unavailable")
 		return
@@ -870,8 +862,8 @@ func (s *Server) handleRendezvousFetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status, resp := st.withEntry(r.Context(), pathID, "", "", func(st *rendezvousStore) (int, any) {
-		nowMs := st.now().UnixMilli()
+	nowMs := s.now().UnixMilli()
+	status, resp := st.transact(func() (int, any) {
 		if nowMs-st.lastSweepMs >= 1000 {
 			st.sweepExpiredLocked(nowMs)
 		}
