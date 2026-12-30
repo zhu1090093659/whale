@@ -7,7 +7,6 @@ import dev.dsh.whale.session.model.AgentPresetRoster
 import dev.dsh.whale.session.model.ApprovalPrompt
 import dev.dsh.whale.session.model.AttachmentLimits
 import dev.dsh.whale.session.model.ComposerSupport
-import dev.dsh.whale.session.model.ImMessageEnvelope
 import dev.dsh.whale.session.model.ModelCatalog
 import dev.dsh.whale.session.model.ModelChoice
 import dev.dsh.whale.session.model.ModelProviderGroup
@@ -15,6 +14,7 @@ import dev.dsh.whale.session.model.ModelReasoning
 import dev.dsh.whale.session.model.ModelSelection
 import dev.dsh.whale.session.model.PermissionCurrent
 import dev.dsh.whale.session.model.PermissionPreset
+import dev.dsh.whale.session.model.ImMessageEnvelope
 import dev.dsh.whale.session.model.QuestionOption
 import dev.dsh.whale.session.model.QuestionAnswer
 import dev.dsh.whale.session.model.QuestionRequest
@@ -773,10 +773,11 @@ class SessionUiLogicTest {
                 ),
             ),
         )
-        val groups = activityLayout(listOf(tool("t1"), tool("t2"), TimelineItem.Row(imRow), tool("t3")), turnActive = false).groups
-        assertEquals(2, groups.size)
-        assertEquals(listOf("row/t1", "row/t2"), groups[0].members.map { it.key })
-        assertEquals(listOf("row/t3"), groups[1].members.map { it.key })
+        val entries: List<TimelineItem> = listOf(tool("t1"), tool("t2"), TimelineItem.Row(imRow), tool("t3"))
+        val layout = activityLayout(entries, true)
+        assertEquals(2, layout.groups.size)
+        assertEquals(listOf("row/t1", "row/t2"), layout.groups[0].members.map { it.key })
+        assertEquals(listOf("row/t3"), layout.groups[1].members.map { it.key })
 
         val selfRow = TranscriptItem(TranscriptItem.Kind.USER, "<im-message self=\"true\">bot</im-message>", sourceKind = "im")
         assertEquals(TranscriptItem.Author.HOST, selfRow.author)
