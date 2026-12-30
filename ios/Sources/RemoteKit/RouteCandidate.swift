@@ -9,6 +9,30 @@ public enum RouteTier: Int, Sendable, Equatable, Comparable, CaseIterable {
   public static func < (lhs: RouteTier, rhs: RouteTier) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
+public enum RouteMode: String, CaseIterable, Sendable {
+  case automatic, lanOnly, directOnly, relayOnly, currentOnly
+
+  func allows(_ candidate: RouteCandidate, lockedOrigin: URL?) -> Bool {
+    switch self {
+    case .automatic: true
+    case .lanOnly: candidate.tier == .lan
+    case .directOnly: candidate.tier == .lan || candidate.tier == .wanTcp
+    case .relayOnly: candidate.tier == .relay
+    case .currentOnly: candidate.origin == lockedOrigin
+    }
+  }
+}
+
+public struct RouteDiagnostics: Sendable, Equatable {
+  public let mode: RouteMode
+  public let tier: RouteTier?
+  public let encrypted: Bool
+  public let handshakeMs: Int64
+  public let roundTripMs: Int64?
+  public var carrier: String = "websocket"
+  public let directCandidates: Int
+}
+
 public enum TransportCapabilityName {
   public static let p2pV1 = "transport.p2p.v1"
   public static let quicV1 = "transport.quic.v1"

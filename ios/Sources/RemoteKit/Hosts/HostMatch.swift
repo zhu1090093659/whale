@@ -5,9 +5,18 @@ public enum HostMatch {
     _ host: PairedHost, as address: URL?, relay: URL?, deviceID: String?
   ) -> Bool {
     if let deviceID, isDeviceIdentity(deviceID), deviceID == host.deviceID { return true }
-    if let relay, let held = host.relayOrigin.flatMap(dialable), LaunchCache.namesSameHost(held, relay) { return true }
-    guard let address, let stored = dialable(host.origin) else { return false }
+    guard let stored = dialable(host.origin) else { return false }
+    if let relay {
+      if let held = host.relayOrigin.flatMap(dialable) { return sameRelay(held, relay) }
+      if sameRelay(stored, relay) { return true }
+    }
+    guard let address else { return false }
     return LaunchCache.namesSameHost(stored, address)
+  }
+  private static func sameRelay(_ left: URL, _ right: URL) -> Bool {
+    if LaunchCache.namesSameHost(left, right) { return true }
+    guard let id = RelayAnnouncement.hostID(in: left) else { return false }
+    return id == RelayAnnouncement.hostID(in: right)
   }
   private static func isDeviceIdentity(_ text: String) -> Bool { !text.isEmpty && text != "unknown" }
   static func dialable(_ text: String) -> URL? {

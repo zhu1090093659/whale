@@ -184,7 +184,7 @@ public final class BonjourDiscovery: @unchecked Sendable {
     let shouldRun = lock.withLock { running }
     guard shouldRun else { return }
     let params = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
-    let browser = NWBrowser(for: .bonjour(type: Self.serviceType, domain: nil), using: params)
+    let browser = NWBrowser(for: .bonjourWithTXTRecord(type: Self.serviceType, domain: nil), using: params)
     lock.withLock { self.browser = browser }
 
     browser.stateUpdateHandler = { [weak self] state in

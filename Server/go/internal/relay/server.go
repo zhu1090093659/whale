@@ -71,6 +71,9 @@ func New(cfg *Config, leases *LeaseStore, log *obs.Logger) *Server {
 		},
 	}
 	s.rendezvous = newRendezvousStore(func() time.Time { return s.now() })
+	if leases != nil {
+		s.rendezvous.shared = leases.shared
+	}
 	s.observation = newObservationGate()
 	return s
 }

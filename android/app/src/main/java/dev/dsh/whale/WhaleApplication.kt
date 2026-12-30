@@ -121,24 +121,21 @@ class CoreContainer(context: Context) {
         },
     )
 
-    private val initialNsdPinnedHostIdentity: String? = runCatching { credentials.load()?.hostIdentity }.getOrNull()
-
     val nsdDiscovery = NsdDiscovery(
         context = appContext,
         scope = scope,
-        pinnedHostIdentity = initialNsdPinnedHostIdentity,
         networkGenerationProvider = { networkMonitor.generation },
         onDiagnostic = { code -> log.write("LINK", "nsd: $code") },
         onUpdate = { discovered ->
-            val pinnedId = runCatching { credentials.load()?.hostIdentity }.getOrNull() ?: initialNsdPinnedHostIdentity
+            val pinnedId = runCatching { credentials.load()?.hostIdentity }.getOrNull()
             val currentGen = networkMonitor.generation
             val nowMs = System.currentTimeMillis()
             val allowed = discovered.filter { item ->
                 val txtId = item.txtHint.hostIdentityHint
                 item.networkGeneration == currentGen &&
                     (item.candidate.expiresAt == null || item.candidate.expiresAt > nowMs) &&
-                    (pinnedId == null || txtId == null || txtId == pinnedId)
-            }.map { item -> item.candidate }
+                    pinnedId != null && txtId == pinnedId
+            }.map { item -> item.candidate.copy(hostIdentity = pinnedId) }
             bridge.updateDiscoveredCandidates(allowed)
         },
     )
@@ -151,6 +148,7 @@ class CoreContainer(context: Context) {
     val fcmState = FcmBackend.initialState(appContext)
     val bridge: BridgeClient = BridgeClient(
         fcmEnabled = fcmState == FcmAvailability.REQUESTING,
+        edgeContext = appContext,
         officialRouteAllowed = { officialRouteAllowed() },
         originProvider = { origin },
         tokenProvider = { credentials.load()?.deviceToken },
