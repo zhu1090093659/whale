@@ -7,6 +7,7 @@ import dev.dsh.whale.session.model.AgentPresetRoster
 import dev.dsh.whale.session.model.ApprovalPrompt
 import dev.dsh.whale.session.model.AttachmentLimits
 import dev.dsh.whale.session.model.ComposerSupport
+import dev.dsh.whale.session.model.ImMessageEnvelope
 import dev.dsh.whale.session.model.ModelCatalog
 import dev.dsh.whale.session.model.ModelChoice
 import dev.dsh.whale.session.model.ModelProviderGroup
@@ -772,9 +773,10 @@ class SessionUiLogicTest {
                 ),
             ),
         )
-        val groups = toolRunGroups(listOf(tool("t1"), tool("t2"), TimelineItem.Row(imRow), tool("t3")))
-        assertEquals(1, groups.size)
+        val groups = activityLayout(listOf(tool("t1"), tool("t2"), TimelineItem.Row(imRow), tool("t3")), turnActive = false).groups
+        assertEquals(2, groups.size)
         assertEquals(listOf("row/t1", "row/t2"), groups[0].members.map { it.key })
+        assertEquals(listOf("row/t3"), groups[1].members.map { it.key })
 
         val selfRow = TranscriptItem(TranscriptItem.Kind.USER, "<im-message self=\"true\">bot</im-message>", sourceKind = "im")
         assertEquals(TranscriptItem.Author.HOST, selfRow.author)
