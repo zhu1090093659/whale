@@ -54,6 +54,40 @@ import Testing
     #expect(layout.runs[first.id]?.members.count == 3)
     #expect(layout.anchors[last.id] == first.id)
     let split = ActivityLayout(rows: input, boundaries: [input[1].id], context: .folded)
-    #expect(split.visible.count == 3 && split.runs.isEmpty)
+    #expect(split.visible.count == 3)
+    #expect(split.runs.count == 2 && split.runs[input[1].id] == nil)
+    #expect(split.runs[first.id]?.members.count == 1)
+  }
+
+  @Test func singleStepsAndProgressAreFoldedWithoutHidingTheReply() throws {
+    let thought = TranscriptItem(kind: .reasoning, text: "think", turn: 1)
+    let progress = TranscriptItem(kind: .assistant, text: "checking", turn: 1)
+    let call = TranscriptItem(kind: .toolCall, text: "{}", callID: "c1", card: ToolCard(name: "bash", summary: "ls", status: .running), turn: 1)
+    let reply = TranscriptItem(kind: .assistant, text: "answer", turn: 1)
+    let prompt = TranscriptItem(kind: .user, text: "next", fromPerson: true)
+    let next = TranscriptItem(kind: .reasoning, text: "more", streaming: true, turn: 2)
+    let single = ActivityLayout(rows: [thought], boundaries: [], context: .folded)
+    let key = try #require(single.runs[thought.id]?.id)
+    let layout = ActivityLayout(rows: [thought, progress, call, reply, prompt, next], boundaries: [], context: .folded, turnActive: true)
+    #expect(layout.visible.map { $0.id } == [thought.id, reply.id, prompt.id, next.id])
+    #expect(layout.activity(matching: key)?.members.map { $0.id } == [thought.id, progress.id, call.id])
+    #expect(layout.anchors[progress.id] == thought.id)
+    #expect(layout.runs[thought.id]?.isRunning == false)
+    #expect(layout.runs[next.id]?.isRunning == true)
+    let ready = ActivityLayout(rows: [call], boundaries: [], context: .folded, turnActive: true)
+    #expect(ready.runs[call.id]?.isRunning == true)
+    let ended = ActivityLayout(rows: [call, next], boundaries: [], context: .folded)
+    #expect(ended.runs.count == 2)
+    #expect(ended.liveIDs.isEmpty && ended.visible.allSatisfy { !$0.streaming })
+    #expect(ended.visible.first?.card?.status == .running)
+    #expect(next.streaming)
+  }
+
+  @Test func openQuestionStaysOutsideActivityUntilSettled() {
+    let ask = TranscriptItem(kind: .toolCall, text: "{}", callID: "q", card: ToolCard(name: "ask_user_question", summary: "choose"))
+    let open = ActivityLayout(rows: [ask], boundaries: [], context: .folded, questionCalls: ["q"])
+    #expect(open.runs.isEmpty && open.visible.first?.id == ask.id)
+    let answered = ActivityLayout(rows: [ask], boundaries: [], context: .folded)
+    #expect(answered.runs[ask.id]?.members.count == 1)
   }
 }

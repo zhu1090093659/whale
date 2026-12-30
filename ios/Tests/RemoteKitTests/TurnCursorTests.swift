@@ -124,6 +124,16 @@ import Testing
     #expect(store.transcript.dropFirst().allSatisfy { $0.turn == 1 })
     #expect(TurnAnchors.anchors(of: store.transcript).count == 1)
   }
+  @Test("turn end retires the owning run before the roster refreshes") @MainActor func turnEndStopsPendingRows() async {
+    let store = await openStore()
+    store.adoptRoster(["s1", "other"].map { RemoteSession(id: $0, title: $0, updatedAt: 1, agentRunning: true) })
+    store.apply(seq: 22, topic: ProtocolV1.Topic.sessionDelta, payload: delta("text", ["text": .string("final")]))
+    store.apply(seq: 23, topic: ProtocolV1.Topic.sessionDelta, payload: delta("turn-end", ["reason": .string("completed")]))
+    #expect(store.transcript.last?.text == "final")
+    #expect(store.transcript.last?.streaming == false)
+    #expect(store.sessions.first { $0.id == "s1" }?.agentRunning == false)
+    #expect(store.sessions.first { $0.id == "other" }?.agentRunning == true)
+  }
   @Test("a prompt after the turn ended is the next turn, not another row of the last one") @MainActor func storeOpensTheNextTurn() async {
     let store = await openStore()
     store.apply(seq: 22, topic: ProtocolV1.Topic.sessionDelta, payload: delta("reasoning", ["text": .string("one more thought")]))

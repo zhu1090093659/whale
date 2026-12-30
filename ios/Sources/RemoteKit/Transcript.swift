@@ -466,7 +466,7 @@ public struct RemoteSession: Identifiable, Sendable, Equatable {
   public let id: String
   public let title: String
   public let updatedAt: Double
-  public let agentRunning: Bool
+  public internal(set) var agentRunning: Bool
   public let cwd: String?
   public let parentSessionId: String?
   public let origin: String?

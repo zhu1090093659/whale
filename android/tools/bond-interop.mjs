@@ -150,3 +150,52 @@ export async function fixture(dir) {
     } }
   } catch (error) { await stop(); throw error }
 }
+
+// Each observed socket gets its own outside port. Until both peers send, neither direction is admitted.
+export async function automaticFixture(invalidObserver = false) {
+  let observations = 0, mobilePort
+  const stun = await udp(), mappings = new Map(), openings = new Set()
+  let dropped = 0, payloads = 0, blocked = false, loseAck = false, fragments = 0
+  const map = async inner => {
+    const external = await udp()
+    external.on('message', async (packet, src) => {
+      const srcSocket = await mappings.get(src.port)
+      if (!srcSocket || src.address !== host || src.port === inner || packet.length > 1200) return
+      if (!/^D1[.][A-Za-z0-9_-]{22}[.]/.test(packet.toString())) throw new Error('unexpected peer frame')
+      openings.add(src.port)
+      if (blocked || !openings.has(inner)) { dropped++; return }
+      if (packet.includes('session.interrupt') || packet.includes('bond-fixture')) throw new Error('unencrypted business')
+      // Count only client fragments: even a reliable request may get a small, fragmented response over UDP.
+      if (src.port === mobilePort && Number(packet.toString().split('.')[4]) > 1) fragments++
+      srcSocket.send(packet, inner, host)
+      if (packet.includes('W1.d.')) {
+        payloads++; srcSocket.send(packet, inner, host)
+        if (loseAck) blocked = true
+      }
+    })
+    return external
+  }
+  stun.on('message', async (bytes, src) => {
+    if (src.address !== host || bytes.readUInt16BE() !== 1 || bytes.readUInt32BE(4) !== 0x2112a442 || ![20, 28].includes(bytes.length)) throw new Error('expected anonymous STUN')
+    observations++
+    if (bytes.length === 28) mobilePort = src.port // The Android Binding request includes FINGERPRINT.
+    if (!mappings.has(src.port)) mappings.set(src.port, map(src.port))
+    const outside = await mappings.get(src.port)
+    const response = Buffer.alloc(32)
+    response.writeUInt16BE(0x101); response.writeUInt16BE(12, 2); bytes.copy(response, 4, 4, 20)
+    response.writeUInt16BE(0x20, 20); response.writeUInt16BE(8, 22); response.writeUInt16BE(1, 24)
+    response.writeUInt16BE(outside.address().port ^ 0x2112, 26); response.writeUInt32BE(0x7f000001 ^ 0x2112a442, 28)
+    if (invalidObserver) {
+      // A valid response from the wrong source, followed by a stale transaction from the correct source.
+      outside.send(Buffer.from(response), src.port, host)
+      response[8] ^= 0xff
+    }
+    stun.send(response, src.port, host)
+  })
+  return { port: stun.address().port, edges: [], command(name) {
+    if (name === 'stats') return [mappings.size, openings.size, payloads, fragments, dropped, observations].join(' ')
+    if (name === 'recover') invalidObserver = false
+    if (name === 'drop-ack') loseAck = true
+    return 'ok'
+  }, async stop() { stun.close(); for (const mapping of mappings.values()) (await mapping).close() } }
+}

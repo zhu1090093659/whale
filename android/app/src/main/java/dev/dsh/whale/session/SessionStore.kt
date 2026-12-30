@@ -1170,7 +1170,7 @@ class SessionStore(
                 transcript.flushStream("interrupt")
                 transcript.markStreamingSettled()
                 val nextTurnQueued = transcript.settleQueuedBehindTurnNow()
-                _state.update { it.copy(turnRunning = nextTurnQueued, busy = nextTurnQueued, errorMessage = null) }
+                _state.update { it.afterTurnEnd(sessionId, nextTurnQueued).copy(errorMessage = null) }
             }
             log.write("ACTION", "session.interrupt ok")
             true

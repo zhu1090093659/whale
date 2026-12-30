@@ -133,10 +133,11 @@ struct ToolCallRowCard: View {
   let card: ToolCard
   let callID: String
   let sessionID: String
+  let active: Bool
   var body: some View {
     if card.name == "ui.present", hasPage {
       UISurfaceCardView(callID: callID, sessionID: sessionID)
-    } else { ToolCardView(card: card, callID: callID, sessionID: sessionID) }
+    } else { ToolCardView(card: card, callID: callID, sessionID: sessionID, active: active) }
   }
   private var hasPage: Bool {
     UISurfaceRowSource.surface(store: model.store, sessionID: sessionID, callID: callID) != nil

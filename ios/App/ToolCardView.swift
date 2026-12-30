@@ -6,6 +6,7 @@ struct ToolCardView: View {
   let card: ToolCard
   var callID: String = ""
   var sessionID: String = ""
+  var active = true
   @Environment(AppModel.self) private var model
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.widthClass) private var widthClass
@@ -108,7 +109,8 @@ struct ToolCardView: View {
   }
   @ViewBuilder private var statusMark: some View {
     switch card.status {
-    case .running: markSlot(ProgressView().controlSize(.mini))
+    case .running:
+      if active { markSlot(ProgressView().controlSize(.mini)) } else { markSlot(Color.clear) }
     case .failed: markSlot(DSGlyph(DSStatusRole.danger.symbol, size: 13) .foregroundStyle(DSColor.danger))
     case .ok: markSlot(Color.clear)
     }
@@ -119,7 +121,7 @@ struct ToolCardView: View {
   }
   private var statusWord: String {
     switch card.status {
-    case .running: return String(localized: "running")
+    case .running: return active ? String(localized: "running") : String(localized: "No result received")
     case .failed: return String(localized: "failed")
     case .ok: return String(localized: "finished")
     }

@@ -47,26 +47,60 @@ class EncryptedRouteInteropTest {
         for (protocol in listOf("whale-v1", "h3")) exercise(true, quic = protocol)
     }
 
-    private suspend fun exercise(bond: Boolean, standby: Boolean = false, tcp: Boolean = false, quic: String? = null) {
+    @Test fun automaticPairingPunchesWithoutConfiguredRelaysAndSurvivesRelayLoss() = runBlocking {
+        exercise(bond = true, auto = AutoCase.CUT)
+    }
+
+    @Test fun automaticDirectLosesAckAndFallsBackWithoutRepeatingWrite() = runBlocking {
+        exercise(bond = true, auto = AutoCase.DROP_ACK)
+    }
+
+    @Test fun automaticDisabledOnHostSkipsAllDiscovery() = runBlocking {
+        exercise(bond = true, auto = AutoCase.OFF)
+    }
+
+    @Test fun automaticLanOnlySkipsExternalDiscovery() = runBlocking {
+        exercise(bond = true, auto = AutoCase.LAN_ONLY)
+    }
+
+    @Test fun automaticWaitsForRoutePolicyBeforeProbing() = runBlocking {
+        exercise(bond = true, auto = AutoCase.RESTRICTED)
+    }
+
+    @Test fun automaticRejectsWrongObserverAndTransactionThenRecoversOnNetworkChange() = runBlocking {
+        exercise(bond = true, auto = AutoCase.ROAM)
+    }
+
+    private enum class AutoCase { CUT, DROP_ACK, OFF, LAN_ONLY, RESTRICTED, ROAM }
+
+    private suspend fun exercise(
+        bond: Boolean, standby: Boolean = false, tcp: Boolean = false, quic: String? = null,
+        auto: AutoCase? = null,
+    ) {
         assumeTrue("Set WHALE_BRIDGE_DIR to run against dsh-remote-bridge", !System.getenv("WHALE_BRIDGE_DIR").isNullOrEmpty())
         val host = ProcessBuilder("node", "--experimental-transform-types", File("../tools/route-interop.mjs").absolutePath,
-            if (quic != null) "--quic" else if (bond) "--bond" else "--routes", if (tcp) "--tcp" else "--udp")
+            if (auto != null) "--auto" else if (quic != null) "--quic" else if (bond) "--bond" else "--routes",
+            if (tcp) "--tcp" else "--udp", auto?.name ?: "none")
             .redirectError(ProcessBuilder.Redirect.INHERIT).start()
         val reader = host.inputStream.bufferedReader()
         val writer = host.outputStream.bufferedWriter()
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         var active: BridgeClient? = null
         try {
-            val (port, qr) = checkNotNull(reader.readLine()) { "bridge fixture failed" }.split(" ")
+            val (port, qr, observer) = checkNotNull(reader.readLine()) { "bridge fixture failed" }.split(" ")
             val ticket = checkNotNull(BootstrapToken.parse(qr))
             val bootstrap = ticket.token
             val onWifi = AtomicBoolean(true)
-            assertEquals(listOf(0, 3), ticket.candidates.map { it.tier })
+            val publicOnly = auto == AutoCase.CUT || auto == AutoCase.ROAM
+            val routes = RouteSelection.legacyCandidates(ticket.directOrigins, ticket.relayOrigin, ticket.origin)
+            val expected = if (publicOnly) listOf(3) else listOf(0, 3)
+            assertEquals(expected, ticket.candidates.map { it.tier })
+            assertEquals(expected, routes.map { it.tier })
             val http = BridgeClient.defaultHttpClient().newBuilder().addInterceptor { chain ->
                 val request = chain.request()
                 check(request.url.query == null && request.header("Authorization") == null)
                 val kind = when (request.url.host) {
-                    "relay.test" -> "relay"
+                    "relay.test", "8957f5eb13560cdc.dsh-market.com" -> "relay"
                     "192.168.20.5" -> "lan"
                     "2001:db8::7" -> "wan"
                     else -> error("unexpected endpoint")
@@ -76,17 +110,20 @@ class EncryptedRouteInteropTest {
             }.build()
             fun client(token: String?) = BridgeClient(
                 originProvider = { checkNotNull(ticket.origin) }, tokenProvider = { token }, log = EventLog(), scope = scope,
-                httpClient = http, candidateProvider = { ticket.candidates }, upgradeInitialDelayMillis = 200,
+                httpClient = http, candidateProvider = { routes }, upgradeInitialDelayMillis = 200,
                 allowLoopbackCandidates = bond,
                 lanContextAvailableProvider = { onWifi.get() },
                 upgradeRetryDelayMillis = 250, upgradeCooldownMillis = 200, requestTimeoutMillis = if (bond) 6500 else 2500,
-            ).apply { if (quic != null) directDialer = LoopbackQuicRuntime(quic) }
+            ).apply {
+                if (quic != null) directDialer = LoopbackQuicRuntime(quic)
+                if (auto != null) loopbackStunPort = observer.toInt()
+            }
             val pairing = client(null)
             active = pairing
             pairing.setPairingBootstrapToken(bootstrap)
             pairing.start()
             withTimeout(8000) { pairing.link.first { it is LinkState.Live && !it.paired } }
-            assertEquals(0, pairing.route.value?.tier)
+            assertEquals(if (publicOnly) 3 else 0, pairing.route.value?.tier)
             assertTrue(pairing.route.value?.encrypted == true)
             val begin = pairing.request("pair.begin", buildJsonObject { put("token", bootstrap) })
             val key = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
@@ -113,9 +150,10 @@ class EncryptedRouteInteropTest {
                 assertEquals("ok", reader.readLine())
                 bridge.notifyNetworkGeneration(generation)
             }
+            if (auto == AutoCase.RESTRICTED) bridge.appBackgrounded()
             bridge.start()
             val first = awaitTier(if (standby) 0 else 3)
-            assertEquals(1, first.directCandidates)
+            assertEquals(if (publicOnly) 0 else 1, first.directCandidates)
             if (bond) {
                 var stage = "connecting"
                 fun command(name: String): String {
@@ -148,6 +186,68 @@ class EncryptedRouteInteropTest {
                     val result = bridge.request("session.interrupt", buildJsonObject { put("sessionId", "bond-fixture") })
                     assertEquals("true", result["ok"].toString())
                     assertEquals(first.writerGeneration, bridge.currentWriterLease()?.writerGeneration)
+                }
+                if (auto != null) {
+                    fun stats() = command("stats").split(" ").map(String::toInt)
+                    if (auto == AutoCase.OFF || auto == AutoCase.LAN_ONLY || auto == AutoCase.RESTRICTED) {
+                        if (auto == AutoCase.RESTRICTED) {
+                            assertTrue(bridge.selectRouteMode(RouteMode.RELAY_ONLY))
+                            bridge.appForegrounded()
+                        }
+                        repeat(5) { kotlinx.coroutines.delay(130); call() }
+                        assertEquals(0, stats()[5])
+                        assertEquals("websocket", bridge.route.value?.carrier)
+                        if (auto != AutoCase.RESTRICTED) {
+                            write()
+                            assertEquals("1", command("writes"))
+                            return
+                        }
+                        assertTrue(bridge.selectRouteMode(RouteMode.AUTO))
+                    }
+                    if (auto == AutoCase.ROAM) {
+                        withTimeout(4500) { while (stats()[5] < 2) kotlinx.coroutines.delay(80) }
+                        kotlinx.coroutines.delay(400)
+                        call()
+                        assertEquals("websocket", bridge.route.value?.carrier)
+                        assertEquals(0, stats()[1])
+                        assertEquals(1, stats()[0]) // Neither forged Binding reply reached the host.
+                        assertEquals("ok", command("recover"))
+                        val before = bridge.currentNetworkGeneration()
+                        bridge.notifyNetworkGeneration(before + 1)
+                        assertEquals(before + 1, bridge.currentNetworkGeneration())
+                    }
+                    val drop = auto == AutoCase.DROP_ACK
+                    withTimeout(9000) {
+                        do { kotlinx.coroutines.delay(100); call() } while (bridge.route.value?.carrier != "udp")
+                    }
+                    if (auto == AutoCase.CUT) {
+                        // A packet above the direct budget stays on the same reliable encrypted connection.
+                        val fragments = stats()[3]
+                        val result = bridge.request("transport.routes.v1", buildJsonObject { put("padding", "p".repeat(70000)) })
+                        assertTrue(result.obj("transport") != null)
+                        assertEquals("websocket", bridge.route.value?.carrier)
+                        assertEquals(fragments, stats()[3])
+                        withTimeout(4000) {
+                            do { kotlinx.coroutines.delay(100); call() } while (bridge.route.value?.carrier != "udp")
+                        }
+                    }
+                    assertEquals("ok", command(if (drop) "drop-ack" else "cut"))
+                    write()
+                    assertEquals("1", command("writes"))
+                    if (drop) {
+                        call()
+                        assertEquals("websocket", bridge.route.value?.carrier)
+                    } else {
+                        assertTrue(bridge.request("transport.routes.v1", buildJsonObject { put("padding", "p".repeat(12000)) }).obj("transport") != null)
+                        assertEquals("udp", bridge.route.value?.carrier)
+                    }
+                    val counts = stats()
+                    if (auto == AutoCase.ROAM) assertTrue(counts[0] >= 2) else assertEquals(2, counts[0])
+                    assertEquals(2, counts[1])
+                    assertTrue(counts[2] > 0)
+                    if (!drop) assertTrue(counts[3] > 1)
+                    assertEquals(first.writerGeneration, bridge.currentWriterLease()?.writerGeneration)
+                    return
                 }
                 if (quic != null) {
                     withTimeout(8000) {

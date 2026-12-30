@@ -153,6 +153,7 @@ public actor BridgeClient {
   private var activeReader: Task<Void, Error>?
   private var bond: RouteBond?
   private var bondPump: Task<Void, Never>?
+  private var directForeground = true
   private var activeOrigin: URL?
   private var routeMode = RouteMode.automatic
   private var lockedOrigin: URL?
@@ -889,7 +890,7 @@ public actor BridgeClient {
         try await waitForAeadReady(session: aead, socket: socket)
         log.write("LINK", "aead ready role=\(role.rawValue) task=\(socket.taskIdentifier)")
       }
-      let offer = useAead ? sealedHelloOffer() : makeSecureHelloOffer()
+      let offer = useAead ? sealedHelloOffer(relay: role == .relay) : makeSecureHelloOffer()
       clientHelloCapabilities = offer.capabilities
       helloSecureMaterial = offer.material
       let reply = try await request(ProtocolV1.Method.hello, payload: offer.payload)
@@ -1080,9 +1081,10 @@ public actor BridgeClient {
     return secureOptions.hostPublicKey == nil && !currentSecureMaterial(hostIdentityHint: nil).securePinned
   }
 
-  private func sealedHelloOffer() -> SecureHelloOffer {
-    let caps = ProtocolV1.clientCapabilities + [TransportCapabilityName.p2pV1, ProtocolV1.transportRoutesCapability,
-                                                 ProtocolV1.Method.transportBond, ProtocolV1.directQUICCapability]
+  private func sealedHelloOffer(relay: Bool) -> SecureHelloOffer {
+    var caps = ProtocolV1.clientCapabilities + [TransportCapabilityName.p2pV1, ProtocolV1.transportRoutesCapability,
+                                                ProtocolV1.Method.transportBond, ProtocolV1.directQUICCapability]
+    if relay, !configuration.pinnedOrigin, !basePair.pinned { caps.append(ProtocolV1.autoDirectCapability) }
     return SecureHelloOffer(payload: ProtocolV1.helloPayload(capabilities: caps), capabilities: Set(caps), material: nil)
   }
 
@@ -1094,7 +1096,7 @@ public actor BridgeClient {
   }
 
   private func activateBondIfNeeded() async {
-    guard !stopped, !configuration.pinnedOrigin, !basePair.pinned, routeMode == .automatic,
+    guard !stopped, directForeground, !configuration.pinnedOrigin, !basePair.pinned, routeMode == .automatic,
           bond == nil, currentState.isLive, activeSocketPairedAuth,
           aeadSession?.ready == true, let current = socket,
           declaredCapabilities.contains(ProtocolV1.Method.transportBond),
@@ -1103,14 +1105,18 @@ public actor BridgeClient {
     let standby = activeRole != .relay
     guard !standby || makeRouteCandidatePool().contains(where: { $0.tier == .relay }) else { return }
     let direct = declaredCapabilities.contains(ProtocolV1.directQUICCapability)
+    let discover = !standby && clientHelloCapabilities.contains(ProtocolV1.autoDirectCapability)
+      && declaredCapabilities.contains(ProtocolV1.autoDirectCapability)
     do {
-      let offer = try await request(ProtocolV1.Method.transportBond, payload: .object([
-        "standby": .bool(standby), "direct": .bool(direct),
-      ]))
+      var options: [String: JSONValue] = ["standby": .bool(standby), "direct": .bool(direct)]
+      if discover { options["auto"] = .bool(true) }
+      let offer = try await request(ProtocolV1.Method.transportBond, payload: .object(options))
+      // The offer belongs to the AEAD session. Automatic endpoints are exchanged separately on the current network.
       guard !Task.isCancelled, !stopped, socket === current, connectionGeneration == generation,
-            networkGeneration == network, routeMode == .automatic, activeSocketPairedAuth,
-            let route = RouteBond(offer: offer, socket: current, standby: standby, allowDirect: direct) else { return }
+            (discover || networkGeneration == network), routeMode == .automatic, activeSocketPairedAuth,
+            let route = RouteBond(offer: offer, socket: current, standby: standby, allowDirect: direct, allowAuto: discover) else { return }
       bond = route
+      refreshAutomaticDirect()
       let events = route.stream
       bondPump = Task { [weak self] in
         for await event in events {
@@ -1118,6 +1124,28 @@ public actor BridgeClient {
         }
       }
     } catch { log.write("LINK", "alternate paths unavailable; keeping relay") }
+  }
+
+  func setDirectForeground(_ visible: Bool) {
+    guard visible != directForeground else { return }
+    directForeground = visible
+    if visible { refreshAutomaticDirect() } else { bond?.pauseAutomatic() }
+  }
+
+  private func refreshAutomaticDirect() {
+    guard let bond, directForeground, routeMode == .automatic else { return }
+    let network = networkGeneration, generation = connectionGeneration
+    let subnets = networkSnapshot.flatMap { $0.hasLANInterface && $0.fingerprint.statusSatisfied ? $0.subnets : nil } ?? []
+    bond.refreshAutomatic(subnets: subnets) { [weak self] query in
+      guard let self else { throw BridgeClientError.disconnected }
+      return try await self.exchangeDirect(query, network: network, generation: generation)
+    }
+  }
+
+  private func exchangeDirect(_ query: JSONValue, network: UInt64, generation: UInt64) async throws -> JSONValue {
+    guard !Task.isCancelled, !stopped, activeSocketPairedAuth, network == networkGeneration, generation == connectionGeneration,
+          routeMode == .automatic, directForeground, bond?.detached == false else { throw BridgeClientError.disconnected }
+    return try await request(ProtocolV1.Method.transportBond, payload: .object(["exchange": query]))
   }
 
   private func consumeBond(_ event: BondEvent, generation: UInt64) -> Bool {
@@ -1517,6 +1545,7 @@ public actor BridgeClient {
       nextRouteRefreshAtMs = 0
       coldRaceRestartRequested = true
       signalRouteRace()
+      refreshAutomaticDirect()
       if hadSnapshot, activeSocketPairedAuth { await probeOnForeground() }
     }
   }
@@ -2440,7 +2469,7 @@ public actor BridgeClient {
       }
     }
     task.resume()
-    let offer = useAead ? sealedHelloOffer() : makeSecureHelloOffer()
+    let offer = useAead ? sealedHelloOffer(relay: candidate.tier == .relay) : makeSecureHelloOffer()
     let reply: JSONValue
     do {
       reply = try await probeHello(socket: task, aead: probeAead, offer: offer, timeout: configuration.dialTimeout)

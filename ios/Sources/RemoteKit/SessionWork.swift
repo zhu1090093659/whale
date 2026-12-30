@@ -90,7 +90,8 @@ public struct SessionWork: Sendable {
 public struct TranscriptActivityRun: Sendable, Identifiable {
   public let id: String
   public let members: [TranscriptItem]
-  public var isRunning: Bool { members.contains { $0.isLiveThought || $0.card?.status == .running } }
+  public let liveIDs: Set<UUID>
+  public var isRunning: Bool { members.contains { liveIDs.contains($0.id) } }
 }
 
 /// Keep row identities for turn jumps, history restoration and tail following, even when the target is folded.
@@ -98,41 +99,77 @@ public struct ActivityLayout: Sendable {
   public let visible: [TranscriptItem]
   public let runs: [UUID: TranscriptActivityRun]
   public let anchors: [UUID: UUID]
+  public let liveIDs: Set<UUID>
 
-  public init(rows: [TranscriptItem], boundaries: Set<UUID>, context: HostContextDisplay) {
+  public init(
+    rows: [TranscriptItem], boundaries: Set<UUID>, context: HostContextDisplay,
+    turnActive: Bool = false, questionCalls: Set<String> = []
+  ) {
+    // Only later work in the same turn makes prose a progress update. A missing result alone is not a live call.
+    var progress = Set<UUID>()
+    var live = Set<UUID>()
+    var laterWork = false
+    var tail = turnActive
+    var lastTurn: Int?
+    for row in rows.reversed() where row.delivery == nil {
+      if (lastTurn != nil && row.turn != nil && lastTurn != row.turn) || (row.kind == .user && row.author == .person) {
+        laterWork = false
+        tail = false
+      }
+      lastTurn = row.turn ?? lastTurn
+      if tail && (row.streaming || row.card?.status == .running) { live.insert(row.id) }
+      switch row.kind {
+      case .assistant:
+        if laterWork && !row.streaming { progress.insert(row.id) }
+        tail = false
+      case .reasoning, .toolCall, .toolResult: laterWork = true
+      default: break
+      }
+    }
     var visible: [TranscriptItem] = []
     var runs: [UUID: TranscriptActivityRun] = [:]
     var anchors: [UUID: UUID] = [:]
     var current: [TranscriptItem] = []
+    var groupTurn: Int?
     func flush() {
       guard let head = current.first else { return }
       visible.append(head)
-      if current.count > 1 {
-        let call = current.first { !$0.callID.isEmpty }?.callID
-        runs[head.id] = TranscriptActivityRun(id: call.map { "call/" + $0 } ?? head.id.uuidString, members: current)
-        for member in current.dropFirst() { anchors[member.id] = head.id }
-      }
+      let call = current.first { !$0.callID.isEmpty }?.callID
+      runs[head.id] = TranscriptActivityRun(id: call.map { "call/" + $0 } ?? head.id.uuidString, members: current, liveIDs: live)
+      for member in current.dropFirst() { anchors[member.id] = head.id }
       current.removeAll(keepingCapacity: true)
+      groupTurn = nil
     }
-    for row in rows {
+    for var row in rows {
+      if row.streaming && !live.contains(row.id) { row.streaming = false }
       let injected = row.card == nil && row.task == nil && row.jobNotice == nil && InjectedContext.isInjected(row.text, sourceKind: row.sourceKind)
       if injected && !context.drawsSurface && !boundaries.contains(row.id) { continue }
       let machine = row.kind == .user && (row.author == .host || row.author == .tool)
-      let process = row.card != nil || row.kind == .reasoning || row.kind == .toolCall || row.kind == .toolResult || machine || injected
+      let process = row.card != nil || row.kind == .reasoning || row.kind == .toolCall || row.kind == .toolResult
+        || machine || injected || progress.contains(row.id)
+      let pendingQuestion = row.card?.kind == .question && (questionCalls.contains(row.callID)
+        || (row.card?.status == .running && !questionCalls.isEmpty))
       if !process || boundaries.contains(row.id) || row.task != nil || row.jobNotice != nil || row.delivery != nil
           || !row.attachmentList.isEmpty || row.text.contains("<type>image</type>")
-          || row.card?.name == "ui.present" || row.card?.kind == .question {
+          || row.card?.name == "ui.present" || pendingQuestion {
         flush()
         visible.append(row)
         continue
       }
-      if let previous = current.last?.turn, let turn = row.turn, turn != previous { flush() }
+      if let previous = groupTurn, let turn = row.turn, turn != previous { flush() }
+      groupTurn = row.turn ?? groupTurn
       current.append(row)
     }
     flush()
     self.visible = visible
     self.runs = runs
     self.anchors = anchors
+    self.liveIDs = live
+  }
+
+  public func activity(matching key: String) -> TranscriptActivityRun? {
+    if let id = UUID(uuidString: key) { return runs[anchors[id] ?? id] }
+    return runs.values.first { $0.id == key }
   }
 }
 

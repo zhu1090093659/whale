@@ -158,6 +158,17 @@ public enum STUNWire {
     return STUNParsedRequest(transactionID: parsed.transactionID, punchCookie: nil)
   }
 
+  // Public Binding servers may omit FINGERPRINT. parseFraming still verifies it whenever present.
+  static func discoveryBinding(_ data: Data, transactionID: Data) throws -> UdpMappedAddress {
+    let parsed = try parseFraming(Array(data), requireFingerprint: false)
+    let mappings = parsed.attributes.filter { $0.type == attrXorMappedAddress }
+    guard parsed.type == typeBindingSuccess, parsed.transactionID == transactionID,
+          mappings.count == 1, let mapped = mappings.first else {
+      throw UdpPunchError.malformedPacket("unmatched Binding response")
+    }
+    return try decodeMappedAddress(mapped.value, transactionID: transactionID)
+  }
+
   public static func parseBindingResponse(
     _ data: Data,
     expectedTransactionID: Data,

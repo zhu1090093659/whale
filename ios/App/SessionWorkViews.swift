@@ -77,6 +77,8 @@ struct ActivitySummary: View {
   let open: () -> Void
   private var label: String {
     let cards = activity.members.compactMap(\.card)
+    if activity.members.count == 1, activity.members.first?.kind == .reasoning { return String(localized: "Reasoning") }
+    if activity.members.count == 1, cards.isEmpty { return String(localized: "Turn activity") }
     if cards.isEmpty { return String(localized: "Activity · \(activity.members.count) steps") }
     var names: [String] = []
     for card in cards {
@@ -87,19 +89,25 @@ struct ActivitySummary: View {
     let tools = names.joined(separator: " · ")
     return cards.count == 1 ? tools : String(localized: "\(tools) · \(cards.count) calls")
   }
+  private var status: String {
+    if activity.isRunning { return String(localized: "running") }
+    if activity.members.contains(where: { $0.isError || $0.card?.status == .failed }) { return String(localized: "failed") }
+    if activity.members.contains(where: { $0.card?.status == .running }) { return String(localized: "No result received") }
+    return String(localized: "finished")
+  }
   var body: some View {
     Button(action: open) {
       HStack(spacing: DS.Space.s) {
         if activity.isRunning { ProgressView().controlSize(.mini) } else { DSGlyph(.bookStack) }
         Text(label).font(DS.Typography.l2).lineLimit(1)
-        if activity.members.contains(where: { $0.isError }) {
+        if activity.members.contains(where: { $0.isError || $0.card?.status == .failed }) {
           DSGlyph(.warningTriangle, size: 14).foregroundStyle(DSColor.danger).accessibilityLabel(Text("failed"))
         }
         DSGlyph(.navArrowRight, size: 13)
       }
       .foregroundStyle(DSColor.secondaryLabel).frame(minHeight: DS.Metric.tapTarget).contentShape(Rectangle())
     }
-    .buttonStyle(.plain).accessibilityHint(Text("Turn activity"))
+    .buttonStyle(.plain).accessibilityValue(Text(status)).accessibilityHint(Text("Turn activity"))
   }
 }
 
@@ -114,7 +122,8 @@ struct ActivitySheet: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
           ForEach(activity.members) { item in
-            ActivityStep(item: item, sessionID: sessionID, last: item.id == activity.members.last?.id)
+            ActivityStep(item: item, sessionID: sessionID, last: item.id == activity.members.last?.id,
+                         active: activity.liveIDs.contains(item.id))
               .contextMenu {
                 if let seq = item.seq {
                   Button("Start a thread from here") { fork(seq, item.text) }.disabled(model.store.forkRefusal != nil)
@@ -135,6 +144,7 @@ private struct ActivityStep: View {
   let item: TranscriptItem
   let sessionID: String
   let last: Bool
+  let active: Bool
   @State private var expanded = false
   @Environment(AppModel.self) private var model
   private var label: String {
@@ -161,9 +171,12 @@ private struct ActivityStep: View {
               Text(label).font(DS.Typography.l3)
               Text(summary).font(DS.Typography.l2).foregroundStyle(item.card == nil ? DSColor.secondaryLabel : DSColor.onSurface)
                 .lineLimit(item.card?.kind == .command ? 8 : 2).dsLeading()
+              if !active && item.card?.status == .running {
+                Text("No result received").font(DS.Typography.l4).foregroundStyle(DSColor.secondaryLabel)
+              }
             }
             if item.isError { DSGlyph(.warningTriangle).foregroundStyle(DSColor.danger) }
-            if item.isLiveThought || item.card?.status == .running { ProgressView().controlSize(.mini) }
+            if active { ProgressView().controlSize(.mini) }
             if let timing = item.timing {
               Text(JobElapsed.text((timing.completedAt - timing.startedAt) / 1000)).font(DS.Typography.l4)
             }
@@ -198,7 +211,7 @@ private struct ActivityStep: View {
           if case .image(let ref) = block { model.store.requestToolImage(sessionID: sessionID, path: ref.path) }
         }
       }
-    } else if item.kind == .reasoning {
+    } else if item.kind == .reasoning || item.kind == .assistant {
       DSMarkdown(item.text)
     } else {
       Text(item.text).font(DS.Typography.l3.monospaced()).textSelection(.enabled).dsMultiline()

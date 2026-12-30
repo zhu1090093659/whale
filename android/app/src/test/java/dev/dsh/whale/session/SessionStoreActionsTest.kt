@@ -266,6 +266,37 @@ class SessionStoreActionsTest {
         }
     }
 
+    @Test fun turnEndClearsOnlyTheOwningRunEvenWhenTheRosterStillSaysRunning() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.goLive(true, emptySet())
+            h.store.open("s1")
+            h.settle()
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_LIST, buildJsonObject {
+                put("mode", "reset"); put("token", "")
+                put("sessions", JsonArray(listOf("s1", "other").map { id -> buildJsonObject {
+                    put("id", id); put("title", id); put("updatedAt", 10); put("agentRunning", true)
+                } }))
+            })
+            h.store.refreshSessions()
+            assertTrue(h.store.state.value.sessionRun().isRunning("s1"))
+            h.bridge.emitEvent(1, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                put("sessionId", "s1"); put("kind", "text"); put("text", "final")
+            })
+            h.bridge.emitEvent(2, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                put("sessionId", "s1"); put("kind", "turn-end"); put("reason", "end_turn")
+            })
+            h.settle()
+            val state = h.store.state.value
+            assertEquals("final", state.transcript.last().text)
+            assertFalse(state.transcript.last().streaming)
+            assertFalse(state.sessionRun().isRunning("s1"))
+            assertTrue(state.sessionRun().isRunning("other"))
+        } finally {
+            h.close()
+        }
+    }
+
     @Test fun midTurnSteerLandsBetweenAnswerParts() = runTest {
         val h = StoreHarness(this)
         try {

@@ -307,6 +307,8 @@ class BridgeClient(
     }
 
     internal var directDialer: DirectDialer? = systemDirectDialer(edgeContext)
+    internal var loopbackStunPort: Int? = null
+    private val autoDirectAvailable get() = edgeContext != null || (allowLoopbackCandidates && loopbackStunPort != null)
     internal fun hasWarmStandby() = active?.bond?.warm == true
     private fun SocketConnection.effectiveTier() = if (bond?.detached == true) 3 else candidate.tier
 
@@ -1002,13 +1004,27 @@ class BridgeClient(
         val direct = directDialer?.takeIf { ProtocolV1.Capability.DIRECT_QUIC in c.peerCapabilities }
         val standby = c.candidate.tier != 3
         if (standby && selectCandidates().orderedEligible.none { it.tier == 3 }) return
+        val discover = !standby && autoDirectAvailable && ProtocolV1.Capability.AUTO_DIRECT in c.peerCapabilities
         try {
             val offer = requestOn(c, ProtocolV1.Method.TRANSPORT_BOND, buildJsonObject {
                 put("standby", standby); put("direct", direct != null)
+                if (discover) put("auto", true)
             })
             synchronized(writerLock) {
                 if (active !== c || !c.writerActive || c.closed.isCompleted || _routeMode.value != RouteMode.AUTO) return
+                fun mayDiscover() = active === c && c.writerActive && !c.closed.isCompleted && appForeground &&
+                    _routeMode.value == RouteMode.AUTO && pinnedOriginProvider?.invoke() == null
                 val bond = RouteBond(scope, offer, edgeContext, allowLoopbackCandidates, standby, direct,
+                    automatic = if (!discover) null else AutomaticDirect(
+                        fixture = loopbackStunPort.takeIf { allowLoopbackCandidates },
+                        allowed = ::mayDiscover,
+                        wifi = { lanContextAvailableProvider?.invoke() ?: true },
+                        generation = ::currentNetworkGeneration,
+                        exchange = { query ->
+                            check(mayDiscover())
+                            requestOn(c, ProtocolV1.Method.TRANSPORT_BOND, buildJsonObject { put("exchange", query) })
+                        },
+                    ),
                     primarySend = { packet -> c.socket.send(packet) },
                     deliver = { sealed ->
                         if (active === c && !c.closed.isCompleted) {
@@ -1298,7 +1314,9 @@ class BridgeClient(
                 val material = if (connection.useAead) null else resolveSecureMaterial(connection)
                 connection.localSecureMaterial = material
                 connection.offeredSecureSession = material != null
-                val hello = requestOn(connection, ProtocolV1.Method.HELLO, clientHelloPayload(secureSession = material != null))
+                val hello = requestOn(connection, ProtocolV1.Method.HELLO, clientHelloPayload(
+                    secureSession = material != null, relayAead = connection.useAead && candidate.tier == 3,
+                ))
                 verifyHelloMetadata(candidate, hello)
                 val paired = hello.string("auth") == "paired"
                 val caps = hello.array("capabilities")?.mapNotNull { it.stringOrNull }?.toSet().orEmpty()
@@ -2389,11 +2407,17 @@ class BridgeClient(
         ProtocolV1.clientCapabilities + ProtocolV1.Capability.PUSH_FCM
     } else ProtocolV1.clientCapabilities
 
-    private fun clientHelloPayload(secureSession: Boolean): JsonObject {
+    internal fun clientHelloPayload(secureSession: Boolean, relayAead: Boolean): JsonObject {
         val base = ProtocolV1.helloPayload(secureSession = secureSession)
         val capabilities = if (secureSession) bridgeHelloCapabilities + ProtocolV1.Capability.SECURE_SESSION +
             ProtocolV1.Capability.TRANSPORT_RENDEZVOUS else bridgeHelloCapabilities
-        val offered = if (!secureSession && directDialer != null) capabilities + ProtocolV1.Capability.DIRECT_QUIC else capabilities
+        val offered = buildList {
+            addAll(capabilities)
+            if (!secureSession && directDialer != null) add(ProtocolV1.Capability.DIRECT_QUIC)
+            if (!secureSession && relayAead && autoDirectAvailable && pinnedOriginProvider?.invoke() == null) {
+                add(ProtocolV1.Capability.AUTO_DIRECT)
+            }
+        }
         return JsonObject(base + ("cap" to JsonArray(offered.map { JsonPrimitive(it) })))
     }
 

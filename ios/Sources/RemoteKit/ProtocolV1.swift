@@ -48,6 +48,7 @@ public enum ProtocolV1 {
   public static let transportRendezvousCapability = "transport.rendezvous.v1"
   public static let transportRoutesCapability = "transport.routes.v1"
   public static let directQUICCapability = "transport.direct-quic.v1"
+  public static let autoDirectCapability = "transport.auto-direct.v1"
   public static let clientCapabilities = [
     clientCapability, snapshotTrimCapability, snapshotPageCapability, questionCapability,
     boardCapability, subagentThreadCapability, jobsCapability, deltaCapability,

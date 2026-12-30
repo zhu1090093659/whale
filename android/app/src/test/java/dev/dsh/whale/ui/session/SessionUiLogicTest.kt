@@ -705,7 +705,7 @@ class SessionUiLogicTest {
     }
 
     @Test
-    fun toolCardsAcrossReasoningFormOneAutoRunningGroup() {
+    fun activityFoldsSinglesAndProgressButOnlyTheCurrentUnfinishedPhaseAnimates() {
         fun tool(id: String, running: Boolean = false) = TimelineItem.Row(
             TranscriptItem(
                 TranscriptItem.Kind.TOOL_CALL, "", id = id,
@@ -716,27 +716,39 @@ class SessionUiLogicTest {
         )
         val assistant = { id: String -> TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.ASSISTANT, "reply", id = id)) }
         val thought = { id: String -> TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.REASONING, "thinking", id = id)) }
-        val entries = listOf(assistant("a1"), tool("t1", running = true), thought("r1"), tool("t2"), assistant("a2"), tool("t3"))
-        val groups = toolRunGroups(entries)
-        assertEquals(1, groups.size)
-        assertEquals("row/t1", groups[0].key)
-        assertEquals(listOf("row/t1", "row/r1", "row/t2"), groups[0].members.map { it.key })
-        assertEquals(2, groups[0].toolCount)
-        assertTrue(groups[0].running)
-        assertEquals(1, toolRunGroups(listOf(thought("r2"), tool("solo"))).single().toolCount)
-        assertTrue(toolRunGroups(listOf(tool("solo"))).isEmpty())
-        val onAnotherTurn = tool("next").item.copy(turn = 2)
-        assertTrue(toolRunGroups(listOf(TimelineItem.Row(onAnotherTurn.copy(turn = 1)), TimelineItem.Row(onAnotherTurn))).isEmpty())
-        assertEquals(1, toolRunGroups(listOf(tool("a"), tool("b"))).size)
+        val entries = listOf(assistant("a1"), tool("t1", running = true), thought("r1"), tool("t2"), assistant("final"))
+        val group = activityLayout(entries, turnActive = true).groups.single()
+        assertEquals("row/a1", group.key)
+        assertEquals(listOf("row/a1", "row/t1", "row/r1", "row/t2"), group.members.map { it.key })
+        assertEquals(2, group.toolCount)
+        assertFalse(group.running)
+        assertEquals(1, activityLayout(listOf(thought("r2"), tool("solo")), false).groups.single().toolCount)
+        for (single in listOf(tool("solo"), thought("thinking"))) {
+            assertEquals(listOf(single), activityLayout(listOf(single), false).groups.single().members)
+        }
+        val first = TimelineItem.Row(tool("prior", true).item.copy(turn = 1))
+        val next = TimelineItem.Row(tool("next", true).item.copy(turn = 2))
+        val split = activityLayout(listOf(first, thought("unknown"), next), true)
+        assertEquals(listOf(false, true), split.groups.map { it.running })
+        assertEquals(setOf(next.key), split.liveKeys)
+        assertEquals(1, activityLayout(listOf(tool("a"), tool("b")), false).groups.size)
 
         val thinking = TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.REASONING, "next", streaming = true))
         val pending = TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.USER, "later", fromPerson = true, delivery = TranscriptItem.Delivery.QUEUED))
         val stage = listOf(tool("x"), tool("y"), thinking, pending)
-        val group = toolRunGroups(stage).single()
-        val byMember = group.members.associate { it.key to group }
-        assertTrue(group.running)
-        assertEquals(listOf(group), currentToolPhase(stage, byMember))
-        assertTrue(currentToolPhase(stage + assistant("next"), byMember).isEmpty())
+        assertTrue(activityLayout(stage, true).groups.single().running)
+        assertFalse(activityLayout(stage + assistant("next"), true).groups.single().running)
+        assertFalse(activityLayout(listOf(tool("done")), true).groups.single().running)
+        val ended = activityLayout(listOf(tool("orphan", true), thinking), false)
+        assertFalse(ended.groups.single().running)
+        assertFalse(ended.displayItem(thinking).streaming)
+        assertTrue(thinking.item.streaming)
+        val ask = TimelineItem.Row(tool("ask").item.copy(callId = "q", card = dev.dsh.whale.session.model.ToolCard("ask_user_question", "?")))
+        assertTrue(activityLayout(listOf(ask), true, setOf("q")).groups.isEmpty())
+        assertEquals(listOf(ask), activityLayout(listOf(ask), false).groups.single().members)
+        val prompt = TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.USER, "next", fromPerson = true))
+        val boundary = activityLayout(listOf(assistant("final"), prompt, tool("next")), true)
+        assertEquals(listOf("row/next"), boundary.groups.single().members.map { it.key })
     }
 
     @Test

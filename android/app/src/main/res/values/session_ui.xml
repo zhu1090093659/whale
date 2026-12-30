@@ -149,6 +149,9 @@
     <string name="session_subagent_runs">Subagents</string>
     <string name="session_background_jobs">Background jobs</string>
     <string name="session_menu_cd">Session menu</string>
+    <string name="session_menu_chat">Chat</string>
+    <string name="session_menu_tools">Tools</string>
+    <string name="session_menu_manage">Manage</string>
     <string name="session_topic_threads">Topic threads</string>
     <string name="session_jump_to_turn">Jump to a turn</string>
     <string name="session_context_blocks_label">Context blocks: %1$s</string>
@@ -312,6 +315,7 @@
     <string name="session_turn_activity">Turn activity</string>
     <string name="session_activity_steps">Activity · %1$d steps</string>
     <string name="session_activity_more">%1$s · %2$d calls</string>
+    <string name="session_activity_unconfirmed">No result received</string>
     <string name="session_activity_done">Done</string>
     <string name="session_plan">Task progress</string>
     <string name="session_plan_pending">Pending</string>
