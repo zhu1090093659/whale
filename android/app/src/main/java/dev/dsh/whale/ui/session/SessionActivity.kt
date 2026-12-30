@@ -1,0 +1,172 @@
+package dev.dsh.whale.ui.session
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.dsh.whale.R
+import dev.dsh.whale.session.model.ToolBlock
+import dev.dsh.whale.session.model.ToolKind
+import dev.dsh.whale.session.model.TranscriptItem
+import dev.dsh.whale.ui.components.LocalInsetWell
+import dev.dsh.whale.ui.components.QuietButton
+import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSheet
+import dev.dsh.whale.ui.theme.WhaleTheme
+
+@Composable
+internal fun ActivitySummary(group: ToolRunGroup, busy: Boolean, open: () -> Unit) {
+    val colors = WhaleTheme.colors
+    val kinds = group.members.mapNotNull { it.item.card?.kind }.distinct().take(2)
+    val tools = kinds.map { toolKindLabel(it) }.joinToString(" · ")
+    val label = when {
+        group.toolCount == 0 -> stringResource(R.string.session_activity_steps, group.members.size)
+        group.toolCount > 1 -> stringResource(R.string.session_activity_more, tools, group.toolCount)
+        else -> tools
+    }
+    val status = stringResource(if (busy) R.string.session_status_running_state else R.string.session_status_finished_state)
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open)
+            .semantics { stateDescription = status }.heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (busy) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.5.dp, color = colors.running)
+        else Icon(WhaleIcons.Context, null, Modifier.size(16.dp), tint = colors.textMuted)
+        Text(label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall,
+            color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (group.members.any { it.item.isError || it.item.card?.status == dev.dsh.whale.session.model.ToolCard.Status.FAILED }) {
+            Icon(WhaleIcons.Error, stringResource(R.string.session_status_failed_cd), Modifier.size(15.dp), tint = colors.danger)
+        }
+        Icon(WhaleIcons.Forward, null, Modifier.size(15.dp), tint = colors.textFaint)
+    }
+}
+
+internal val LocalActivityItem = compositionLocalOf<TranscriptItem?> { null }
+
+@Composable
+internal fun TurnActivitySheet(
+    group: ToolRunGroup,
+    onDismiss: () -> Unit,
+    content: @Composable (TimelineItem.Row, RunEdge) -> Unit,
+) {
+    WhaleSheet(onDismissRequest = onDismiss, allowPartial = true) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 56.dp), contentAlignment = Alignment.Center) {
+            Text(stringResource(R.string.session_turn_activity), Modifier.padding(horizontal = 76.dp),
+                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            QuietButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp)) {
+                Text(stringResource(R.string.session_activity_done))
+            }
+        }
+        HorizontalDivider(color = WhaleTheme.colors.hairline)
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(vertical = 12.dp)) {
+            itemsIndexed(group.members, key = { _, row -> row.key }) { index, row ->
+                val edge = when (index) {
+                    0 -> RunEdge.FIRST
+                    group.members.lastIndex -> RunEdge.LAST
+                    else -> RunEdge.MIDDLE
+                }
+                CompositionLocalProvider(LocalActivityItem provides row.item) { content(row, edge) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ActivityStep(
+    item: TranscriptItem, edge: RunEdge, icon: ImageVector, title: String, detail: String?, titleColor: Color,
+    expanded: Boolean, onToggle: (() -> Unit)?, toggleDescription: String?, status: String?,
+    trailing: @Composable () -> Unit, content: (@Composable ColumnScope.() -> Unit)?,
+) {
+    val colors = WhaleTheme.colors
+    val card = item.card
+    val command = if (card?.kind == ToolKind.COMMAND) (card.blocks.firstOrNull() as? ToolBlock.Code)?.takeIf { it.language != null }?.text else null
+    val summary = command ?: detail
+    val duration = item.timing?.let { formatElapsed((it.completedAt - it.startedAt).toLong()) }
+    Column(Modifier.fillMaxWidth().drawBehind {
+        val x = 25.dp.toPx()
+        if (!edge.opens) drawLine(colors.hairline, Offset(x, 0f), Offset(x, 12.dp.toPx()), 1.dp.toPx())
+        if (!edge.closes) drawLine(colors.hairline, Offset(x, 34.dp.toPx()), Offset(x, size.height), 1.dp.toPx())
+    }) {
+        Row(
+            Modifier.fillMaxWidth().then(if (onToggle == null) Modifier else Modifier.clickable(
+                role = Role.Button, onClickLabel = toggleDescription, onClick = onToggle,
+            )).semantics { if (status != null) stateDescription = status }
+                .heightIn(min = 48.dp).padding(horizontal = 17.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(icon, null, Modifier.padding(top = 3.dp).size(16.dp), tint = titleColor)
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.labelMedium, color = titleColor)
+                if (!summary.isNullOrBlank()) Text(summary, style = MaterialTheme.typography.bodyMedium,
+                    color = if (card == null) colors.textMuted else colors.text,
+                    maxLines = if (command != null) 8 else 2, overflow = TextOverflow.Ellipsis)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (duration != null) RowMetaText(duration)
+                trailing()
+                if (onToggle != null) FoldChevron(expanded, null, Modifier.padding(start = 6.dp).size(15.dp))
+            }
+        }
+        if (content != null) CompositionLocalProvider(LocalInsetWell provides true) {
+            Column(Modifier.fillMaxWidth().padding(start = 43.dp, end = 16.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SessionChecklist(steps: List<PlanStep>, sessionId: String) {
+    val colors = WhaleTheme.colors
+    val completed = steps.count { it.status == "completed" }
+    val keyboard = WindowInsets.isImeVisible
+    var expanded by remember(sessionId, keyboard) { mutableStateOf(!keyboard) }
+    val active = steps.firstOrNull { it.status == "in_progress" }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }
+            .heightIn(min = 44.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            Icon(WhaleIcons.Todos, null, Modifier.size(17.dp), tint = colors.textMuted)
+            Text(if (!expanded && active != null) active.title else stringResource(R.string.session_plan),
+                Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            RowMetaText("$completed/${steps.size}")
+            FoldChevron(expanded, null)
+        }
+        if (expanded) {
+            HorizontalDivider(color = colors.hairline)
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 208.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
+                items(steps.size) { index ->
+                    val step = steps[index]
+                    val (icon, description, tint) = when (step.status) {
+                        "completed" -> Triple(WhaleIcons.Completed, R.string.session_status_finished_state, colors.textMuted)
+                        "in_progress" -> Triple(WhaleIcons.Queued, R.string.session_status_running_state, colors.running)
+                        else -> Triple(WhaleIcons.Pending, R.string.session_plan_pending, colors.textFaint)
+                    }
+                    Row(Modifier.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Icon(icon, stringResource(description), Modifier.padding(top = 2.dp).size(16.dp), tint = tint)
+                        Text(step.title, style = MaterialTheme.typography.bodySmall, color = if (step.status == "completed") colors.textMuted else colors.text)
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = colors.hairline)
+    }
+}

@@ -643,7 +643,7 @@ private struct MessageAttachmentTile: View {
       }
     }
     .accessibilityLabel(attachment.name ?? (isImage ? String(localized: "attached image") : String(localized: "attachment")))
-    .task(id: attachment.attachmentID) { await load() }
+    .task(id: model.store.link.isLive ? model.store.toolImages.generation : nil) { await load() }
     .onChange(of: model.store.remoteAttachments[attachment.attachmentID]) { _, data in
       guard let data, image == nil else { return }
       image = UIImage(data: data)
@@ -652,11 +652,14 @@ private struct MessageAttachmentTile: View {
   private var isImage: Bool { AttachmentLimits.isSupported(mediaType: attachment.mediaType) }
   private func load() async {
     guard attachment.isFetchable, isImage else { return }
+    failed = false
     if let bytes = model.store.attachmentBytes(attachment.attachmentID) {
       image = UIImage(data: bytes)
       return
     }
+    guard model.store.link.isLive else { return }
     await model.store.loadAttachment(attachment)
+    guard !Task.isCancelled else { return }
     if let bytes = model.store.attachmentBytes(attachment.attachmentID) {
       image = UIImage(data: bytes)
     } else if model.store.attachmentFailures.contains(attachment.attachmentID) { failed = true }

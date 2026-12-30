@@ -390,14 +390,14 @@ data class FileOpsState(
 }
 
 /** Read-only workspace file browser + preview store. Always passes workspaceFileScopeId = sessionId. */
-class FileOpsStore(internal val transport: OpsTransport) {
+class FileOpsStore(internal val transport: OpsTransport, previewSessionId: String? = null) {
     private val lock = Any()
     private var dirGen = 0L
     private var searchGen = 0L
     private var previewGen = 0L
     private var textBuffer = WorkspaceTextBuffer()
 
-    private val _state = MutableStateFlow(FileOpsState())
+    private val _state = MutableStateFlow(FileOpsState(scopeId = previewSessionId))
     val state: StateFlow<FileOpsState> = _state.asStateFlow()
 
     fun preflight(): Boolean {

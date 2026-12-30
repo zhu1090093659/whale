@@ -84,36 +84,51 @@ class TranscriptTimelineTest {
         ),
     )
 
+    @Test fun historyActionsDisappearTogetherWhenThereIsNoCursor() {
+        val context = RuntimeEnvironment.getApplication()
+        val all = context.getString(R.string.session_load_all)
+        val earlier = context.getString(R.string.session_load_earlier)
+        var state by mutableStateOf(reply(1, "end"))
+        rule.setContent { TranscriptTimeline(store, state, "s", ContextBlockMode.FOLDED, {}, {}, {}) }
+        rule.onNodeWithText(all).assertDoesNotExist()
+        rule.onNodeWithText(earlier).assertDoesNotExist()
+        rule.runOnIdle { state = state.copy(canLoadOlderHistory = true) }
+        rule.onNodeWithText(all).assertIsDisplayed()
+        rule.onNodeWithText(earlier).assertIsDisplayed()
+        rule.runOnIdle { state = state.copy(canLoadOlderHistory = false) }
+        rule.onNodeWithText(all).assertDoesNotExist()
+        rule.onNodeWithText(earlier).assertDoesNotExist()
+    }
+
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun toolGroupStaysOpenBetweenCallsAndFoldsOnlyWhenTheNextReplyArrives() {
+    @Test fun activityOpensOnlyOnTapAndSurvivesUpdatesUntilDismissed() {
         fun tool(id: String, running: Boolean = false) = TranscriptItem(
             TranscriptItem.Kind.TOOL_CALL, "", id = id, callId = id,
             card = ToolCard("bash", id, status = if (running) ToolCard.Status.RUNNING else ToolCard.Status.OK),
         )
-        fun header(count: Int) = rule.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.session_tool_group_count, count))
+        val context = RuntimeEnvironment.getApplication()
+        fun header(count: Int) = rule.onNodeWithText(context.getString(R.string.session_activity_more, context.getString(R.string.session_tool_kind_command), count))
         val start = listOf(row("a", TranscriptItem.Kind.ASSISTANT).item, tool("one"), row("thought", TranscriptItem.Kind.REASONING).item)
         var state by mutableStateOf(reply(1, "").copy(transcript = start + tool("two", running = true)))
         rule.setContent { TranscriptTimeline(store, state, "s", ContextBlockMode.FOLDED, {}, {}, {}) }
         fun thought() = rule.onNodeWithText("text of thought")
+        thought().assertDoesNotExist()
+        header(2).performClick()
         thought().assertIsDisplayed()
         rule.runOnIdle { state = state.copy(transcript = start + tool("two")) }
         thought().assertIsDisplayed()
-        header(2).performClick()
-        rule.waitForIdle()
-        thought().assertDoesNotExist()
-        // A refreshed snapshot replaces local row IDs, not the first tool call ID.
+        // An open sheet follows the same call when the host replaces all local row IDs.
         val firstTwo = (start + tool("two")).map { it.copy(id = "snapshot-${it.id}") }
         rule.runOnIdle { state = state.copy(turnRunning = true, transcript = firstTwo + tool("three", running = true)) }
+        rule.onNodeWithText("three").assertIsDisplayed()
+        rule.runOnIdle { state = state.copy(transcript = firstTwo + tool("three") + row("next", TranscriptItem.Kind.ASSISTANT).item) }
+        thought().assertIsDisplayed()
+        rule.onNodeWithText(context.getString(R.string.session_activity_done)).performClick()
+        thought().assertDoesNotExist()
         header(3).assertIsDisplayed()
-        thought().assertDoesNotExist()
-        header(3).performClick()
-        thought().assertIsDisplayed()
-        rule.runOnIdle { state = state.copy(transcript = firstTwo + tool("three")) }
-        thought().assertIsDisplayed()
-        rule.runOnIdle { state = state.copy(transcript = state.transcript + row("next", TranscriptItem.Kind.ASSISTANT).item.copy(streaming = true)) }
-        thought().assertDoesNotExist()
-        header(3).performClick()
         rule.runOnIdle { state = state.copy(transcript = state.transcript + tool("four") + tool("five")) }
+        thought().assertDoesNotExist()
+        header(3).performClick()
         thought().assertIsDisplayed()
     }
 

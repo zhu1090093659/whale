@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import dev.dsh.whale.security.ClientSecureHandshake
@@ -154,6 +156,8 @@ class BridgeClient(
         val aeadReady = CompletableDeferred<Unit>()
         val sequence = SeqTracker()
         val lastReceivedAt = AtomicLong(System.nanoTime())
+        // Bound screenshot bursts per socket. Queued images have no request id or wire deadline yet.
+        val imageSlots = Semaphore(2)
         var watchdog: Job? = null
         var writerActive: Boolean = false
         var writerGeneration: Long = 0L
@@ -434,6 +438,15 @@ class BridgeClient(
     }
 
     suspend fun requestElement(method: String, payload: JsonObject = emptyPayload()): JsonElement {
+        if (method == ProtocolV1.Method.SESSION_ATTACHMENT || method == ProtocolV1.Method.SESSION_ATTACHMENT_PATH) {
+            val owner = active ?: throw BridgeRequestFailure.NotConnected
+            return owner.imageSlots.withPermit { sendRequest(method, payload, owner) }
+        }
+        return sendRequest(method, payload, null)
+    }
+
+    private suspend fun sendRequest(method: String, payload: JsonObject, owner: SocketConnection?): JsonElement {
+        val context = currentCoroutineContext()
         val isWrite = isBusinessWriteMethod(method)
         val id = nextRequestId.getAndIncrement()
         if (id > 9_007_199_254_740_991) throw IllegalStateException("request id space exhausted")
@@ -441,22 +454,32 @@ class BridgeClient(
             lastRelayGrantPayload = payload
         }
         val answer = CompletableDeferred<JsonElement>()
+        val sentAt: Long
         val waiter = synchronized(writerLock) {
             val connection = active ?: throw BridgeRequestFailure.NotConnected
+            if (owner != null && owner !== connection) throw BridgeRequestFailure.NotConnected
+            context.ensureActive()
             val entry = PendingRequest(connection, method, answer, isWrite, connection.writerGeneration)
+            sentAt = System.nanoTime()
             transmitLocked(connection, id, method, payload, entry)
             entry
         }
         return try {
-            val result = withTimeout(requestTimeoutMillis) { answer.await() }
+            // Keep the same id and deferred. Only a live connection making progress earns one extra read budget.
+            var result = withTimeoutOrNull(requestTimeoutMillis) { answer.await() }
+            if (result == null && !isWrite && method in PROGRESS_READS && active === waiter.connection &&
+                waiter.connection.open && !waiter.connection.closed.isCompleted && waiter.connection.lastReceivedAt.get() > sentAt
+            ) {
+                result = withTimeoutOrNull(requestTimeoutMillis) { answer.await() }
+            }
+            if (result == null) {
+                markUnknownWrite(waiter)
+                throw BridgeRequestFailure.Timeout(method)
+            }
             if (method == ProtocolV1.Method.RELAY_GRANT) {
                 waiter.connection.relayGrantSentWriterGeneration = waiter.writerGeneration
             }
             result
-        } catch (error: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            markUnknownWrite(waiter)
-            throw BridgeRequestFailure.Timeout(method)
         } catch (cancel: CancellationException) {
             markUnknownWrite(waiter)
             throw cancel
@@ -2199,6 +2222,16 @@ class BridgeClient(
         private val HOST_IDENTITY_43_REGEX = Regex("^[A-Za-z0-9_-]{43}$")
         private const val SECURE_NEGOTIATION_TIMEOUT_MS = 5_000L
         private val CREDENTIAL_CODES = setOf(ProtocolV1.Code.TOKEN_INVALID, ProtocolV1.Code.UNPAIRED)
+        private val PROGRESS_READS = setOf(
+            ProtocolV1.Method.SESSION_LIST,
+            ProtocolV1.Method.SESSION_SNAPSHOT,
+            ProtocolV1.Method.SESSION_HISTORY,
+            ProtocolV1.Method.SESSION_HISTORY_DEEP,
+            ProtocolV1.Method.SESSION_ATTACHMENT,
+            ProtocolV1.Method.SESSION_ATTACHMENT_PATH,
+            ProtocolV1.Method.FILES_READ,
+            ProtocolV1.Method.FILES_READ_BYTES,
+        )
         val PRE_AUTH_METHODS: Set<String> = setOf(
             ProtocolV1.Method.HELLO,
             ProtocolV1.Method.PAIR_BEGIN,

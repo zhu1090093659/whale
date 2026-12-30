@@ -376,7 +376,7 @@ class ScreenRenderTest(private val dark: Boolean) {
     }
 
     private fun call(id: String, tool: String, args: String, result: String = "ok", done: Boolean = true, error: Boolean = false) = TranscriptItem(
-        TranscriptItem.Kind.TOOL_CALL, "", id = id, callId = id, toolName = tool, turn = 1,
+        TranscriptItem.Kind.TOOL_CALL, args, id = id, callId = id, toolName = tool, turn = 1,
         card = ToolPresenters.card(ToolCallInput(tool, args, result, error, done, null)),
     )
 
@@ -434,7 +434,8 @@ class ScreenRenderTest(private val dark: Boolean) {
             ),
         )
         showConversation(state)
-        awaitText("工具调用 · 2 项")
+        tapText("运行代码 等 2 项")
+        awaitText("本轮过程")
         assertTrue(rule.onAllNodes(hasText("已启动 1 个工具")).fetchSemanticsNodes().isEmpty())
         assertTrue(rule.onAllNodes(hasText("a.kt", substring = true)).fetchSemanticsNodes().isEmpty())
         tapText("检查代码")
@@ -457,11 +458,13 @@ class ScreenRenderTest(private val dark: Boolean) {
             call("w2", "bash", "{\"command\":\"./gradlew test\"}", result = "", done = false),
             TranscriptItem(TranscriptItem.Kind.REASONING, thought + "\n\n" + thought, id = "live", turn = 1, streaming = true),
         ))
+        tapText("运行代码 · 运行命令 等 2 项")
         awaitText("思考过程"); shoot("work-running")
     }
 
     @Test fun settledThoughtReadsAsMarkdown() {
         showConversation(workState(TranscriptItem(TranscriptItem.Kind.REASONING, thought, id = "r1", turn = 1), call("w1", "bash", "{\"command\":\"git status\"}")))
+        tapText("运行命令")
         tapText("思考过程"); awaitText("可以直接用")
         assertTrue(rule.onAllNodes(hasText("`GLM`", substring = true)).fetchSemanticsNodes().isEmpty())
         shoot("work-thought")
@@ -481,8 +484,30 @@ class ScreenRenderTest(private val dark: Boolean) {
             call("w2", "todo_write", "{\"todos\":[{\"content\":\"统一展开样式\",\"status\":\"completed\"},{\"content\":\"补上渲染测试\",\"status\":\"pending\"}]}"),
             call("w3", "bash", "{\"command\":\"sleep 5\"}", result = "", done = false),
         ))
+        tapText("运行命令 · 待办清单 等 3 项")
         tapText("运行命令"); awaitText("1 test failed"); tapText("待办清单"); awaitText("补上渲染测试")
         shoot("work-command")
+    }
+
+    @Test fun sessionWorkSurfaces() {
+        val meta = json("""{"diffs":[{"path":"/project/app/session/SessionList.kt","oldText":"val count = 0\nshow(count)","newText":"val count = items.size\nshow(count)"}]}""")
+        val edit = call("e1", "apply_patch", "{}").copy(card = ToolPresenters.card(ToolCallInput("apply_patch", "{}", "ok", false, true, meta)))
+        val todos = """{"todos":[{"content":"核对会话列表和历史加载条件","status":"completed"},{"content":"更新文件预览和会话详情","status":"in_progress"},{"content":"运行回归测试","status":"pending"}]}"""
+        showConversation(workState(
+            call("r1", "read", """{"file_path":"/project/README.md"}"""), edit, call("p1", "todo_write", todos),
+            TranscriptItem(TranscriptItem.Kind.ASSISTANT, "历史已经到顶，不再显示加载入口。", id = "answer"),
+        ))
+        awaitText("1/3"); shoot("session-plan")
+        tapText("任务进度"); rule.waitForIdle()
+        assertTrue(rule.onAllNodes(hasText("运行回归测试")).fetchSemanticsNodes().isEmpty())
+        tap("会话文件：2"); awaitText("README.md"); shoot("session-files")
+        tapText("查看改动"); awaitText("val count = items.size"); shoot("session-changes")
+        tapText("SessionList.kt"); rule.waitForIdle()
+        assertTrue(rule.onAllNodes(hasText("val count = 0")).fetchSemanticsNodes().isEmpty())
+        tapText("会话文件"); awaitText("README.md")
+        rule.onAllNodes(hasText("筛选文件")).onFirst().performTextReplacement("README")
+        rule.waitForIdle()
+        assertTrue(rule.onAllNodes(hasText("SessionList.kt")).fetchSemanticsNodes().isEmpty())
     }
 
     private val modelPickerPreview = conversation.copy(

@@ -9,6 +9,7 @@ public struct ToolCard: Codable, Sendable, Equatable {
   public var notes: [String]
   public var blocks: [ToolBlock]
   public var status: Status
+  public var filePath: String?
   public init(
     name: String,
     summary: String,

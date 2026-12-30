@@ -785,6 +785,7 @@ object SessionHistory {
     fun request(sessionId: String, before: JsonElement? = null, maxBytes: Int = HISTORY_PAGE_BYTES): JsonObject =
         buildJsonObject {
             put("sessionId", sessionId)
+            put("includeWork", true)
             put("maxBytes", maxBytes)
             if (before != null && before != JsonNull) put("before", before)
         }
@@ -792,6 +793,7 @@ object SessionHistory {
     fun snapshotRequest(sessionId: String, maxBytes: Int = BASELINE_PAGE_BYTES, sinceSeq: Long? = null): JsonObject =
         buildJsonObject {
             put("sessionId", sessionId)
+            put("includeWork", true)
             put("maxBytes", maxBytes)
             if (sinceSeq != null) put("sinceSeq", sinceSeq)
         }

@@ -169,6 +169,8 @@ public actor BridgeClient {
   private var pendingGenerations: [Int: UInt64] = [:]
   private var pendingBusinessWriteIDs: Set<Int> = []
   private var timeoutTasks: [Int: Task<Void, Never>] = [:]
+  private var imageReaders: Set<UUID> = []
+  private var imageWaiters: [(ticket: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
   private var sequence = SeqTracker()
   private var lastReceivedAtNanos = MonotonicClock.now()
   private var startedAtNanos: UInt64 = 0
@@ -359,6 +361,13 @@ public actor BridgeClient {
   public func currentConnectionOrigin() -> URL? { activeOrigin }
   func currentWriterGeneration() -> UInt64 { activeWriterGeneration }
   func pendingBusinessWriteCount() -> Int { pendingBusinessWriteIDs.count }
+  func queuedImageCount() -> Int { imageWaiters.count }
+  private static let progressReads: Set<String> = [
+    ProtocolV1.Method.sessionList, ProtocolV1.Method.sessionSnapshot,
+    ProtocolV1.Method.sessionHistory, ProtocolV1.Method.sessionHistoryDeep,
+    ProtocolV1.Method.sessionAttachment, ProtocolV1.Method.sessionAttachmentPath,
+    ProtocolV1.Method.filesRead, ProtocolV1.Method.filesReadBytes,
+  ]
   static let readOnlyMethods: Set<String> = [
     ProtocolV1.Method.hello, ProtocolV1.Method.sessionList, ProtocolV1.Method.sessionTitles,
     ProtocolV1.Method.sessionSnapshot, ProtocolV1.Method.sessionHistory, ProtocolV1.Method.sessionHistoryDeep,
@@ -507,6 +516,34 @@ public actor BridgeClient {
     (activeRouteCandidate?.isLegacyHint ?? true) || activeCatalogEpoch == catalogEpoch
   }
 
+  // Reserve before assigning a wire id. A queued image cannot occupy a write or heartbeat deadline.
+  private func reserveImage(_ ticket: UUID) async -> Bool {
+    guard !Task.isCancelled else { return false }
+    if imageReaders.count < ToolImageBook.maxConcurrent {
+      imageReaders.insert(ticket)
+      return true
+    }
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { c in imageWaiters.append((ticket, c)) }
+    } onCancel: {
+      Task { await self.cancelImageWaiter(ticket) }
+    }
+  }
+  private func cancelImageWaiter(_ ticket: UUID) {
+    guard let index = imageWaiters.firstIndex(where: { $0.ticket == ticket }) else { return }
+    imageWaiters.remove(at: index).continuation.resume(returning: false)
+  }
+  private func releaseImage(_ ticket: UUID) {
+    guard imageReaders.remove(ticket) != nil, !imageWaiters.isEmpty else { return }
+    let next = imageWaiters.removeFirst()
+    imageReaders.insert(next.ticket)
+    next.continuation.resume(returning: true)
+  }
+  private func allowReadGrace(id: Int, method: String, generation: UInt64, sentAt: UInt64) -> Bool {
+    Self.progressReads.contains(method) && !Self.isBusinessWrite(method) && pendingGenerations[id] == generation
+      && connectionGeneration == generation && socket != nil && lastReceivedAtNanos > sentAt
+  }
+
   @discardableResult
   public func request(_ method: String, payload: JSONValue = .object([:])) async throws -> JSONValue {
     try await requestMeasured(method, payload: payload).payload
@@ -524,6 +561,20 @@ public actor BridgeClient {
             declaredCapabilities.contains(ProtocolV1.Method.transportRendezvous),
             clientHelloCapabilities.contains(ProtocolV1.transportRendezvousCapability)
       else { throw SecureBridgeError.secureSessionRequired }
+    }
+    let image = method == ProtocolV1.Method.sessionAttachment || method == ProtocolV1.Method.sessionAttachmentPath
+    let ticket = image ? UUID() : nil
+    if let ticket {
+      guard await reserveImage(ticket) else {
+        try Task.checkCancellation()
+        throw BridgeRequestFailure.notConnected
+      }
+    }
+    defer { if let ticket { releaseImage(ticket) } }
+    if let ticket {
+      try Task.checkCancellation()
+      guard imageReaders.contains(ticket), socket === currentSocket, generation == connectionGeneration,
+            writerLease == activeWriterGeneration else { throw BridgeRequestFailure.notConnected }
     }
     let id = nextRequestID; nextRequestID += 1
     let text = try Envelope.request(id: id, method: method, payload: payload)
@@ -583,6 +634,7 @@ public actor BridgeClient {
           upgradePolicy.allowsWrite(writerGeneration: writerLease),
           preAuth || activeSocketPairedAuth
     else { fail(id: id, with: .notConnected); return }
+    let sentAt = MonotonicClock.now()
     do {
       if secureCodec != nil, secureCodecGeneration == generation {
         let recordBytes = try await sendSecureText(text, socket: expectedSocket, generation: generation)
@@ -606,7 +658,13 @@ public actor BridgeClient {
       }
       let budget = requestTimeout
       timeoutTasks[id] = Task { [weak self] in
-        try? await Task.sleep(for: budget)
+        do {
+          try await Task.sleep(for: budget)
+          // Wait for the original response once more, never resend a request or extend a write.
+          if await self?.allowReadGrace(id: id, method: method, generation: generation, sentAt: sentAt) == true {
+            try await Task.sleep(for: budget)
+          }
+        } catch { return }
         await self?.fail(id: id, with: .timeout(method: method))
       }
     } catch {
@@ -624,6 +682,8 @@ public actor BridgeClient {
     pending.removeValue(forKey: id)?.resume(returning: outcome)
   }
   private func failAllPending(reason: BridgeRequestFailure) {
+    for waiter in imageWaiters { waiter.continuation.resume(returning: false) }
+    imageWaiters.removeAll(); imageReaders.removeAll()
     for (id, c) in pending { timeoutTasks.removeValue(forKey: id)?.cancel(); c.resume(returning: .failure(reason)) }
     pending.removeAll(); sentFrames.removeAll(); pendingGenerations.removeAll(); pendingBusinessWriteIDs.removeAll()
   }

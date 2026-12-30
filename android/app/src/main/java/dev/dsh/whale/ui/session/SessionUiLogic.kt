@@ -564,7 +564,7 @@ private fun isProcessRow(entry: TimelineItem): Boolean {
     val row = entry as? TimelineItem.Row ?: return false
     val item = row.item
     if (row.waitsForTurn || item.task != null || item.jobNotice != null || item.delivery != null) return false
-    if (item.attachmentList.isNotEmpty()) return false
+    if (item.attachmentList.isNotEmpty() || item.fileAttachments.isNotEmpty()) return false
     // Older cached rows have only the offload placeholder; it is still a picture, not host boilerplate.
     if (OffloadedImages.hasImages(item.text)) return false
     if (item.card != null) return item.card.name != "ui.present"
@@ -582,36 +582,31 @@ fun runEdges(entries: List<TimelineItem>): List<RunEdge?> {
     }
 }
 
-/** A contiguous process block that contains more than one tool card, between assistant-facing boundaries. */
-data class ToolRunGroup(val key: String, val members: List<TimelineItem>) {
-    // Rendering a new snapshot allocates fresh row IDs. The same first call still owns the toggle.
-    val expansionKey: String = members.firstNotNullOfOrNull { member ->
-        (member as? TimelineItem.Row)?.item?.takeIf { it.card != null && it.callId.isNotEmpty() }?.callId
-    }?.let { "call/$it" } ?: key
-    val toolCount: Int get() = members.count(::isToolCardRow)
-    val running: Boolean get() = members.any { member ->
-        val item = (member as? TimelineItem.Row)?.item ?: return@any false
-        item.isLiveThought || item.card?.status == dev.dsh.whale.session.model.ToolCard.Status.RUNNING
+/** Adjacent steps share one activity sheet. Interactive rows and thread anchors stay in the chat. */
+data class ToolRunGroup(val key: String, val members: List<TimelineItem.Row>) {
+    val expansionKey: String = members.firstOrNull { it.item.callId.isNotEmpty() }
+        ?.let { "call/${it.item.callId}" } ?: key
+    val toolCount: Int get() = members.count { it.item.card != null }
+    val running: Boolean get() = members.any {
+        it.item.isLiveThought || it.item.card?.status == dev.dsh.whale.session.model.ToolCard.Status.RUNNING
     }
 }
 
-private fun isToolCardRow(entry: TimelineItem): Boolean =
-    (entry as? TimelineItem.Row)?.item?.card != null
-
 fun toolRunGroups(entries: List<TimelineItem>): List<ToolRunGroup> {
     val groups = ArrayList<ToolRunGroup>()
-    val current = ArrayList<TimelineItem>()
+    val current = ArrayList<TimelineItem.Row>()
     fun flush() {
-        if (current.count(::isToolCardRow) > 1) groups += ToolRunGroup(current.first().key, current.toList())
+        if (current.size > 1) groups += ToolRunGroup(current.first().key, current.toList())
         current.clear()
     }
     for (entry in entries) {
-        if (!isProcessRow(entry)) {
+        if (entry !is TimelineItem.Row || !isProcessRow(entry) || entry.thread != null || entry.item.card?.name == "ask_user_question") {
             flush()
             continue
         }
+        val previous = current.lastOrNull()?.item?.turn
+        if (previous != null && entry.item.turn != null && previous != entry.item.turn) flush()
         current += entry
-        if ((entry as? TimelineItem.Row)?.thread != null) flush()
     }
     flush()
     return groups

@@ -129,7 +129,7 @@ struct ToolCardView: View {
       .frame(width: DS.Metric.statusSlot, height: DS.Metric.statusSlot).dsOpticalMark(.l2).accessibilityHidden(true)
   }
 }
-private struct ToolBlockView: View {
+struct ToolBlockView: View {
   let block: ToolBlock
   var sessionID: String = ""
   @Environment(AppModel.self) private var model
@@ -209,6 +209,18 @@ private struct ToolBlockView: View {
   }
   private func codeView(_ code: CodeBlock) -> some View {
     VStack(alignment: .leading, spacing: DS.Space.xxs) {
+      if code.lines == nil {
+        HStack {
+          Text(code.language ?? String(localized: "Output")).font(DS.Typography.l4.monospaced())
+          Spacer()
+          Button { UIPasteboard.general.string = code.text } label: {
+            Label { Text("Copy") } icon: { DSGlyph(.copy, size: 14) }
+          }
+          .buttonStyle(.plain).font(DS.Typography.l3)
+        }
+        .foregroundStyle(DSColor.secondaryLabel)
+        Divider()
+      }
       if let lines = code.lines {
         ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
           HStack(alignment: .top, spacing: DS.Space.s) {
@@ -219,8 +231,8 @@ private struct ToolBlockView: View {
         }
       } else { mono(code.text) }
     }
-    .padding(code.lines == nil ? 0 : DS.Space.s)
-    .background(code.lines == nil ? Color.clear : DSColor.surface2, in: RoundedRectangle(cornerRadius: DS.Radius.chip))
+    .padding(DS.Space.s)
+    .background(DSColor.surface2, in: RoundedRectangle(cornerRadius: DS.Radius.chip))
   }
 }
 private struct ToolCallLineView: View {
@@ -466,7 +478,7 @@ struct SubagentThreadView: View {
     return parts.joined(separator: ", ")
   }
 }
-private extension ToolKind {
+extension ToolKind {
   var glyph: Iconoir {
     switch self {
     case .code: .code

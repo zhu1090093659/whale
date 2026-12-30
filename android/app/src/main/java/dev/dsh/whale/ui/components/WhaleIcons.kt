@@ -44,6 +44,8 @@ internal object WhaleIcons {
 
     // States
     val Check: ImageVector get() = Lucide.Check
+    val Completed: ImageVector get() = Lucide.CircleCheck
+    val Pending: ImageVector get() = Lucide.Circle
     val Info: ImageVector get() = Lucide.Info
     val Notifications: ImageVector get() = Lucide.Bell
     val Warning: ImageVector get() = Lucide.TriangleAlert

@@ -293,7 +293,7 @@ private fun ColumnScope.DirectoryResults(
 }
 
 @Composable
-private fun ColumnScope.FileReader(preview: FilePreviewState, store: FileOpsStore, source: Boolean, wrap: Boolean) {
+internal fun ColumnScope.FileReader(preview: FilePreviewState, store: FileOpsStore, source: Boolean, wrap: Boolean) {
     val colors = WhaleTheme.colors
     val scope = rememberCoroutineScope()
     val formatted = rememberLazyListState()

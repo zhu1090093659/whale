@@ -649,12 +649,14 @@ public final class SessionStore {
       dropTurnStall("the link is down")
       disarmTurnWatch()
       followGeneration &+= 1
+      attachmentFetches.removeAll(); attachmentFailures.removeAll()
+      toolImages.onLinkDown()
       if let held = resident {
         log.write("SYNC", "resident \(String(held.sessionID.suffix(8))) dropped: "
           + "the stream it was painted on is gone")
         resident = nil
       }
-      hostCapabilities = []; toolImages.hostRefusedMethod = false; pushRegistration = nil; askedQuestionList = false
+      hostCapabilities = []; pushRegistration = nil; askedQuestionList = false
       askedUIList = false; agentPresets = nil; agentPresetFailure = nil
       askedApprovalList = false; sessionQueue = nil; queueError = nil; queueLoading = false
       fileReferenceCandidates = []; unsupportedOpsCapabilities = []; fileReferencesError = nil
@@ -2396,20 +2398,28 @@ public final class SessionStore {
     guard attachment.isFetchable, let sessionID = selectedSessionID else { return }
     guard remoteAttachments[id] == nil, !attachmentFailures.contains(id),
           !attachmentFetches.contains(id), link.isLive else { return }
+    let generation = toolImages.generation
+    let follow = followGeneration
     attachmentFetches.insert(id)
-    defer { attachmentFetches.remove(id) }
+    defer { if generation == toolImages.generation { attachmentFetches.remove(id) } }
     do {
       let payload = try await client.sessionAttachment(sessionID: sessionID, attachmentID: id)
-      guard let parsed = SessionAttachment.parse(payload), let bytes = parsed.data else {
+      guard !Task.isCancelled, link.isLive, sessionID == selectedSessionID,
+            follow == followGeneration, generation == toolImages.generation else { return }
+      guard let parsed = SessionAttachment.parse(payload), parsed.attachmentID == id,
+            let bytes = parsed.data, !bytes.isEmpty else {
         attachmentFailures.insert(id)
-        log.write("WARN", "session.attachment \(id) answered without usable bytes")
+        log.write("WARN", "session.attachment answered without a matching image")
         return
       }
       remoteAttachments[id] = bytes
-      log.write("ACTION", "session.attachment \(id) -> \(bytes.count) bytes \(parsed.mediaType)")
+    } catch is CancellationError {
+      return
     } catch {
+      guard !Task.isCancelled, link.isLive, sessionID == selectedSessionID,
+            follow == followGeneration, generation == toolImages.generation else { return }
       attachmentFailures.insert(id)
-      log.write("WARN", "session.attachment \(id) failed: \(error.localizedDescription)")
+      log.write("WARN", "session.attachment failed")
     }
   }
   public var servesToolImages: Bool {
@@ -2430,9 +2440,9 @@ public final class SessionStore {
     let generation = toolImages.generation
     for path in paths {
       Task { [weak self] in
-        guard let self else { return }
+        guard let self, self.link.isLive, self.toolImages.generation == generation else { return }
         let outcome = await self.fetchToolImage(sessionID: sessionID, path: path)
-        guard self.toolImages.generation == generation else { return }
+        guard self.link.isLive, self.toolImages.generation == generation else { return }
         let next = self.toolImages.finish(path: path, outcome: outcome)
         self.launchToolImageFetches(sessionID: sessionID, paths: next)
       }
@@ -2441,7 +2451,7 @@ public final class SessionStore {
   private func fetchToolImage(sessionID: String, path: String) async -> ToolImageOutcome {
     do {
       let payload = try await toolImageWire.sessionAttachmentPath(sessionID: sessionID, path: path)
-      guard let reply = ToolImageReply.parse(payload), let bytes = reply.data, !bytes.isEmpty else {
+      guard let reply = ToolImageReply.parse(payload), reply.path == path, let bytes = reply.data, !bytes.isEmpty else {
         log.write("WARN", "session.attachment.path answered without usable bytes")
         return .failed(code: ToolImageFailureCode.emptyAnswer)
       }
@@ -2449,7 +2459,7 @@ public final class SessionStore {
       return .image(bytes)
     } catch {
       let outcome = ToolImageOutcome.classify(error)
-      log.write("WARN", "session.attachment.path failed: \(error.localizedDescription)")
+      log.write("WARN", "session.attachment.path failed")
       return outcome
     }
   }

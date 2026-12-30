@@ -20,7 +20,7 @@ data class UnifiedDiffLine(
 
 private fun sourceLines(text: String?): List<String> {
     if (text.isNullOrEmpty()) return emptyList()
-    val body = if (text.endsWith("\n")) text.dropLast(1) else text
+    val body = text.replace("\r\n", "\n").removeSuffix("\n")
     return if (body.isEmpty()) emptyList() else body.split('\n')
 }
 
@@ -38,7 +38,7 @@ internal fun unifiedDiff(oldText: String?, newText: String?): List<UnifiedDiffLi
     val b = after.subList(prefix, after.size - suffix)
     var oldNo = prefix + 1
     var newNo = prefix + 1
-    if (a.size.toLong() * b.size.toLong() > 1_500_000L) {
+    if (a.isEmpty() || b.isEmpty() || a.size.toLong() * b.size.toLong() > 1_500_000L) {
         a.forEach { out += UnifiedDiffLine(oldNo++, null, DiffLineKind.REMOVED, it) }
         b.forEach { out += UnifiedDiffLine(null, newNo++, DiffLineKind.ADDED, it) }
     } else {

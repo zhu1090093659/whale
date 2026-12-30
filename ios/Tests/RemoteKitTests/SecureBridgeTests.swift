@@ -493,6 +493,91 @@ private func validReadTokenString() -> String {
 
 @Suite("BridgeClient secure.session.v1 main path integration", .serialized)
 struct SecureBridgeTests {
+  @Test("image reads share two slots, leave control traffic alone and discard old waiters")
+  func queuedImageReadsStayOnTheirSocket() async throws {
+    let env = SBEnv()
+    let byID = ProtocolV1.Method.sessionAttachment
+    let byPath = ProtocolV1.Method.sessionAttachmentPath
+    let titles = ProtocolV1.Method.sessionTitles
+    let host = SBHostSim(devicePublicKeySPKI: env.deviceSPKI, onRequest: { ctx in
+      if ctx.method == titles { ctx.reply(result: .object(["live": .bool(true)])) }
+    })
+    let hub = SBHub(sims: [host])
+    let client = env.makeClient(origin: URL(string: "ws://127.0.0.1:19430")!, hub: hub,
+      options: env.options(host: host), policy: sbNoRetryPolicy, requestTimeout: .seconds(5))
+    await client.start()
+    defer { Task { await client.stop() } }
+    let ready = await sbWaitUntil { await client.isSecureSessionActive() }
+    try #require(ready)
+    let entry = try #require(hub.entry(at: 0))
+    let conn = entry.conn
+    let first = Task { try await client.request(byID) }
+    let second = Task { try await client.request(byPath) }
+    let full = await sbWaitUntil { conn.innerRequests.count == 2 }
+    try #require(full)
+    let cancelled = Task { try await client.request(byPath) }
+    let queued = await sbWaitUntil { await client.queuedImageCount() == 1 }
+    try #require(queued)
+    cancelled.cancel()
+    do { _ = try await cancelled.value; Issue.record("cancelled read succeeded") } catch is CancellationError {}
+    let third = Task { try await client.request(byID) }
+    let waiting = await sbWaitUntil { await client.queuedImageCount() == 1 }
+    try #require(waiting)
+    let response = try await client.request(titles)
+    #expect(response["live"] == .bool(true))
+    #expect(conn.innerRequests.count == 3)
+    let sent = try #require(conn.innerRequests.first { $0.method == byID })
+    SBRequestContext(socket: entry.socket, conn: conn, id: sent.id, method: byID, payload: .null)
+      .reply(result: .object([:]))
+    _ = try await first.value
+    let advanced = await sbWaitUntil { conn.innerRequests.filter { $0.method == byID }.count == 2 }
+    try #require(advanced)
+    let abandoned = Task { try await client.request(byPath) }
+    let blocked = await sbWaitUntil { await client.queuedImageCount() == 1 }
+    try #require(blocked)
+    await client.stop()
+    for task in [second, third, abandoned] {
+      if case .success = await task.result { Issue.record("old image read succeeded") }
+    }
+    #expect(conn.innerRequests.filter { $0.method == byPath }.count == 1)
+    #expect(await client.queuedImageCount() == 0)
+  }
+
+  @Test("a busy socket grants grace to history but keeps the write deadline and never resends")
+  func slowReadOnBusySocket() async throws {
+    let env = SBEnv()
+    let history = ProtocolV1.Method.sessionHistory
+    let prompt = ProtocolV1.Method.sessionPrompt
+    let titles = ProtocolV1.Method.sessionTitles
+    let host = SBHostSim(devicePublicKeySPKI: env.deviceSPKI, onRequest: { ctx in
+      if ctx.method == titles { ctx.reply(result: .object([:])) }
+    })
+    let hub = SBHub(sims: [host])
+    let client = env.makeClient(origin: URL(string: "ws://127.0.0.1:19431")!, hub: hub,
+      options: env.options(host: host), policy: sbNoRetryPolicy, requestTimeout: .milliseconds(800))
+    await client.start()
+    defer { Task { await client.stop() } }
+    let ready = await sbWaitUntil { await client.isSecureSessionActive() }
+    try #require(ready)
+    let entry = try #require(hub.entry(at: 0))
+    let conn = entry.conn
+    let read = Task { try await client.request(history) }
+    let started = await sbWaitUntil { conn.innerRequests.contains { $0.method == history } }
+    try #require(started)
+    let write = Task { try await client.request(prompt) }
+    let sent = await sbWaitUntil { conn.innerRequests.contains { $0.method == prompt } }
+    try #require(sent)
+    _ = try await client.request(titles)
+    do { _ = try await write.value; Issue.record("missing write timeout") }
+    catch BridgeRequestFailure.timeout(let method) { #expect(method == prompt) }
+    let pending = try #require(conn.innerRequests.first { $0.method == history })
+    SBRequestContext(socket: entry.socket, conn: conn, id: pending.id, method: history, payload: .null)
+      .reply(result: .object(["late": .bool(true)]))
+    let answer = try await read.value
+    #expect(answer["late"] == .bool(true))
+    #expect(conn.innerRequests.map { $0.method } == [history, prompt, titles])
+  }
+
   @Test("paired hello with mutual secure capability runs Flight 1-3 to Active and persists securePinned")
   func pairedHandshakeReachesActiveAndPinsHost() async throws {
     let env = SBEnv()

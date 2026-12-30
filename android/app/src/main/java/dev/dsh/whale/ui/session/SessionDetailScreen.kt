@@ -15,20 +15,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,9 +37,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,11 +47,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -69,14 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.session.SessionStore
-import dev.dsh.whale.session.model.EarlierHistory
-import dev.dsh.whale.session.model.InjectedContext
 import dev.dsh.whale.session.model.JobScope
 import dev.dsh.whale.session.model.MentionGrammar
-import dev.dsh.whale.session.model.TaskMessage
-import dev.dsh.whale.session.model.TranscriptItem
-import dev.dsh.whale.session.model.TranscriptRender
-import dev.dsh.whale.session.model.UISurface
 import dev.dsh.whale.session.model.JobStatus
 import dev.dsh.whale.session.model.Roster
 import dev.dsh.whale.session.model.SessionForkEntry
@@ -88,7 +72,6 @@ import dev.dsh.whale.session.model.TopicThread
 import dev.dsh.whale.session.model.WireSize
 import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.ui.components.IconAction
-import dev.dsh.whale.ui.components.MarkdownText
 import dev.dsh.whale.ui.components.MenuDivider
 import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.StatusDot
@@ -100,7 +83,7 @@ import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class DetailSheet { PERMISSION, MODEL, JOBS, USAGE, THREADS, TOPIC_THREADS, TURNS, GLOBAL_SEARCH }
+private enum class DetailSheet { PERMISSION, MODEL, JOBS, USAGE, THREADS, TOPIC_THREADS, TURNS, GLOBAL_SEARCH, FILES, CHANGES }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -269,6 +252,9 @@ internal fun SessionDetailPane(
     val hostTitle = state.titles[sessionId]?.takeIf { it.isNotBlank() } ?: sessionRow?.title
     val title = SessionHeader.name(hostTitle)
     val runWord = state.sessionRun().word(sessionId)
+    val work = remember(sessionId, state.selectedSessionId, state.transcript, sessionRow?.workspacePath) {
+        sessionWork(if (state.selectedSessionId == sessionId) state.transcript else emptyList(), sessionRow?.workspacePath)
+    }
     val threads = remember(sessionId, state.selectedSessionId, state.threads, state.sessions, state.titles) {
         state.subagentRuns(sessionId)
     }
@@ -301,6 +287,9 @@ internal fun SessionDetailPane(
                 }
             },
             actions = {
+                if (work.files.isNotEmpty()) {
+                    SessionFilesButton(work.files.size) { activeSheet = DetailSheet.FILES }
+                }
                 // Shown only when there is something behind them; both also live in the menu.
                 if (threads.isNotEmpty()) IconAction(WhaleIcons.Agent, stringResource(R.string.session_subagent_runs), { activeSheet = DetailSheet.THREADS }, flagged = threads.any { it.state == SubagentThread.State.RUNNING })
                 if (jobs.isNotEmpty()) IconAction(WhaleIcons.Jobs, stringResource(R.string.session_background_jobs), { activeSheet = DetailSheet.JOBS }, flagged = jobs.any { it.status == JobStatus.Running })
@@ -308,6 +297,8 @@ internal fun SessionDetailPane(
                     IconAction(WhaleIcons.More, stringResource(R.string.session_menu_cd), { overflowMenu = true })
                     WhaleMenu(expanded = overflowMenu, onDismissRequest = { overflowMenu = false }) {
                         WhaleMenuItem(stringResource(R.string.session_jump_to_turn), { overflowMenu = false; activeSheet = DetailSheet.TURNS }, icon = WhaleIcons.Turn)
+                        WhaleMenuItem(stringResource(R.string.session_files), { overflowMenu = false; activeSheet = DetailSheet.FILES }, icon = WhaleIcons.Context)
+                        WhaleMenuItem(stringResource(R.string.session_review_changes), { overflowMenu = false; activeSheet = DetailSheet.CHANGES }, icon = WhaleIcons.EditFile)
                         if (state.searchSupported) WhaleMenuItem(stringResource(R.string.ops_search_all_sessions), { overflowMenu = false; activeSheet = DetailSheet.GLOBAL_SEARCH }, icon = WhaleIcons.Search)
                         if (state.queueSupported) WhaleMenuItem(stringResource(R.string.ops_host_queue), { overflowMenu = false; scope.launch { sessionStore.refreshQueue(sessionId) } }, icon = WhaleIcons.Queued)
                         WhaleMenuItem(stringResource(R.string.session_subagent_runs), { overflowMenu = false; activeSheet = DetailSheet.THREADS }, icon = WhaleIcons.Agent)
@@ -385,7 +376,7 @@ internal fun SessionDetailPane(
             }
         }
 
-        SessionDetailTimeline(
+        TranscriptTimeline(
             sessionStore = sessionStore,
             state = state,
             sessionId = sessionId,
@@ -649,6 +640,7 @@ internal fun SessionDetailPane(
                 border = BorderStroke(1.dp, WhaleTheme.colors.pressed),
             ) {
                 Column(modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 6.dp)) {
+                    if (work.steps.isNotEmpty()) SessionChecklist(work.steps, sessionId)
                     BasicTextField(
                         value = textFieldValue,
                         onValueChange = { changeDraftValue(it) },
@@ -756,6 +748,10 @@ internal fun SessionDetailPane(
 
     // Non-question modal sheets (never overlap).
     when (activeSheet) {
+        DetailSheet.FILES, DetailSheet.CHANGES -> SessionFilesSheet(
+            work, sessionStore, state, sessionId, initiallyChanges = activeSheet == DetailSheet.CHANGES,
+            onDismiss = { activeSheet = null },
+        )
         DetailSheet.PERMISSION -> PermissionSheet(sessionStore = sessionStore, state = state, onDismiss = { activeSheet = null })
         DetailSheet.MODEL -> ModelSheet(sessionStore = sessionStore, state = state, onDismiss = { activeSheet = null })
         DetailSheet.JOBS -> JobsSheet(sessionStore = sessionStore, state = state, sessionId = sessionId, onDismiss = { activeSheet = null })
@@ -828,337 +824,6 @@ internal fun SessionDetailPane(
             onArchived = { if (onBack != null) onBack() else sessionStore.closeSelectedSession() },
             onDismiss = { showArchive = false },
         )
-    }
-}
-
-
-private const val DETAIL_TAIL_OFFSET = 1_000_000
-private const val DETAIL_SURFACE_LIMIT = 24
-
-/**
- * Session detail timeline owned in this file so collapsed subagent closing notices and file echoes
- * can render their dedicated cards without touching shared roster/other-tab views. Non-notice rows
- * delegate to the shared [TranscriptItemCard].
- */
-@Composable
-private fun SessionDetailTimeline(
-    sessionStore: SessionStore,
-    state: SessionState,
-    sessionId: String,
-    contextMode: ContextBlockMode,
-    onOpenSession: (String) -> Unit,
-    onOpenQuestions: () -> Unit,
-    onForkFromRow: (TranscriptItem) -> Unit,
-    modifier: Modifier = Modifier,
-    jumpRowId: String? = null,
-    jumpNonce: Int = 0,
-) {
-    val rememberedSurfaces = remember(sessionId) { mutableStateMapOf<String, UISurface>() }
-    LaunchedEffect(state.uiSurfaces, sessionId) {
-        val liveKeys = HashSet<String>()
-        for ((key, surface) in state.uiSurfaces) if (surface.sessionId == sessionId) {
-            rememberedSurfaces[key] = surface
-            liveKeys += key
-        }
-        val staleKeys = rememberedSurfaces.keys.filter { it !in liveKeys && rememberedSurfaces[it]?.sessionId == sessionId }
-        staleKeys.forEach { rememberedSurfaces.remove(it) }
-        while (rememberedSurfaces.size > DETAIL_SURFACE_LIMIT) {
-            val oldest = rememberedSurfaces.entries.firstOrNull { it.value.state == UISurface.State.SETTLED }?.key
-                ?: rememberedSurfaces.keys.firstOrNull()
-            if (oldest != null) rememberedSurfaces.remove(oldest) else break
-        }
-    }
-    val timelineItems = buildTimelineItems(state, sessionId, rememberedSurfaces.values)
-    val hiddenKeys = remember(timelineItems, contextMode) {
-        if (contextMode != ContextBlockMode.HIDDEN) emptySet() else timelineItems.filter { entry ->
-            val item = (entry as? TimelineItem.Row)?.item ?: return@filter false
-            item.card == null && item.task == null && item.jobNotice == null && InjectedContext.isInjected(item.text, item.sourceKind)
-        }.mapTo(HashSet()) { it.key }
-    }
-    val shownItems = remember(timelineItems, hiddenKeys) { if (hiddenKeys.isEmpty()) timelineItems else timelineItems.filter { it.key !in hiddenKeys } }
-    val edges = remember(shownItems) { shownItems.zip(runEdges(shownItems)).mapNotNull { (entry, edge) -> edge?.let { entry.key to it } }.toMap() }
-    val footed = remember(timelineItems) { replyEnds(timelineItems) }
-    val toolGroups = remember(shownItems) { toolRunGroups(shownItems) }
-    val toolGroupByMember = remember(toolGroups) { toolGroups.flatMap { group -> group.members.map { it.key to group } }.toMap() }
-    val phase = remember(shownItems) { currentToolPhase(shownItems, toolGroupByMember) }
-    val phaseKeys = remember(phase) { phase.mapTo(mutableSetOf()) { it.expansionKey } }
-    val turnActive = state.turnRunning || state.sessions.any { it.id == sessionId && it.agentRunning }
-    val autoOpen = if (turnActive) phaseKeys else phase.filter { it.running }.mapTo(mutableSetOf()) { it.expansionKey }
-    val expandedGroups = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
-    var previousPhase by remember(sessionId) { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(sessionId, phaseKeys, autoOpen) {
-        for (key in previousPhase - phaseKeys) expandedGroups.remove(key)
-        for (key in autoOpen) if (key !in expandedGroups) expandedGroups[key] = true
-        previousPhase = phaseKeys
-    }
-    val context = LocalContext.current
-    val spoken = remember(context) { context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)?.isTouchExplorationEnabled == true }
-    val provenanceText = state.openSessionProvenance?.takeIf { state.historyExplanation == null }
-    val transcriptBody = TranscriptRender.body(state.transcript.size, state.historyStatus, state.historyExplanation, state.emptyByDesign)
-    val headerItemCount = 1 + (if (provenanceText != null) 1 else 0)
-    val contentItemCount = if (transcriptBody is TranscriptRender.Body.EmptyBody) 1 else timelineItems.size
-    val lazyItemCount = headerItemCount + contentItemCount
-    val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val hasRows by remember(listState) { derivedStateOf { listState.layoutInfo.totalItemsCount > 2 } }
-    val viewportCount by remember(listState) { derivedStateOf { listState.layoutInfo.visibleItemsInfo.size } }
-    var atTail by remember(sessionId) { mutableStateOf(true) }
-    val dragged by listState.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(listState, sessionId) {
-        snapshotFlow { listState.canScrollForward to dragged }.collect { (more, byHand) ->
-            if (!more) atTail = true else if (byHand) atTail = false
-        }
-    }
-    LaunchedEffect(listState, sessionId) {
-        snapshotFlow { Triple(listState.layoutInfo.totalItemsCount, listState.layoutInfo.viewportEndOffset, listState.layoutInfo.visibleItemsInfo.lastOrNull()?.let { it.offset + it.size }) }
-            .collect { (count, _, _) ->
-                if (atTail && count > 0 && listState.canScrollForward && !listState.isScrollInProgress) listState.scrollToItem(count - 1, DETAIL_TAIL_OFFSET)
-            }
-    }
-    var seenPrepend by remember(sessionId) { mutableStateOf(state.historyPrepend) }
-    LaunchedEffect(state.transcript.size, state.historyPrepend, state.lastAlignedSeq, lazyItemCount, headerItemCount) {
-        if (state.historyPrepend != seenPrepend) {
-            seenPrepend = state.historyPrepend
-            val anchor = state.historyAnchorId
-            if (anchor != null) {
-                val idx = timelineItems.indexOfFirst { (it as? TimelineItem.Row)?.item?.id == anchor }
-                if (idx >= 0) { atTail = false; listState.scrollToItem(idx + headerItemCount) }
-            }
-        } else if (atTail && lazyItemCount > 0) {
-            runCatching { listState.scrollToItem(lazyItemCount - 1, DETAIL_TAIL_OFFSET) }
-        }
-    }
-    LaunchedEffect(jumpNonce, jumpRowId, headerItemCount) {
-        if (jumpRowId != null && jumpNonce > 0) {
-            val idx = timelineItems.indexOfFirst { (it as? TimelineItem.Row)?.item?.id == jumpRowId }
-            if (idx >= 0) { atTail = false; listState.animateScrollToItem(idx + headerItemCount) }
-        }
-    }
-    var automaticPages by remember(sessionId) { mutableStateOf(0) }
-    LaunchedEffect(state.canLoadOlderHistory, state.loadingOlderHistory, state.historyPrepend, viewportCount) {
-        if (EarlierHistory.shouldAutoLoad(state.canLoadOlderHistory, state.loadingOlderHistory, listState.canScrollBackward, automaticPages)) {
-            automaticPages += 1
-            sessionStore.loadOlderHistory()
-        }
-    }
-
-    Column(modifier = modifier.fillMaxSize()) {
-        if (state.aligning) {
-            androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth().heightIn(min = 2.dp))
-        }
-        Column(modifier = Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            state.olderHistoryNote?.let { note ->
-                SessionBanner(
-                    text = note,
-                    isError = state.olderHistoryFailed,
-                    actionLabel = if (state.olderHistoryFailed && !state.loadingOlderHistory) stringResource(R.string.session_try_again) else null,
-                    onAction = if (state.olderHistoryFailed && !state.loadingOlderHistory) ({ scope.launch { sessionStore.loadOlderHistory() } }) else null,
-                )
-            }
-            if (state.snapshotErrorCode != null && state.transcript.isNotEmpty()) {
-                SessionBanner(
-                    text = stringResource(R.string.session_baseline_refresh_failed, state.snapshotErrorCode.orEmpty()),
-                    isError = true,
-                    actionLabel = if (state.isLive) stringResource(R.string.session_retry) else stringResource(R.string.session_reconnect),
-                    onAction = { scope.launch { if (state.isLive) sessionStore.refreshTranscript() else sessionStore.reconnect("snapshot-retry") } },
-                )
-            }
-            if (!state.isLive && state.transcript.isNotEmpty()) {
-                Text(stringResource(R.string.session_disconnected_local_rows), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
-            ) {
-                item(key = "earlier-history", contentType = "earlier") {
-                    Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (state.loadingOlderHistory) {
-                            BusyInline(stringResource(R.string.session_loading_earlier_messages))
-                        } else {
-                            if (state.canLoadOlderHistory) QuietButton(onClick = { scope.launch { sessionStore.loadOlderHistory() } }) { Text(stringResource(R.string.session_load_earlier)) }
-                            QuietButton(onClick = { scope.launch { sessionStore.loadEntireHistory() } }) { Text(stringResource(R.string.session_load_all)) }
-                        }
-                    }
-                }
-                if (provenanceText != null) {
-                    item(key = "provenance", contentType = "meta") {
-                        Text(provenanceText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (transcriptBody is TranscriptRender.Body.EmptyBody) {
-                    item(key = "transcript-empty", contentType = "empty") {
-                        val empty = transcriptBody.value
-                        Column(modifier = Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                when (empty) {
-                                    TranscriptRender.Empty.Loading -> stringResource(R.string.session_slash_catalog_loading)
-                                    is TranscriptRender.Empty.Unreadable -> empty.explanation
-                                    else -> stringResource(R.string.session_nothing_from_agent_yet)
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            if (empty is TranscriptRender.Empty.Unreadable || empty is TranscriptRender.Empty.DidNotArrive) {
-                                QuietButton(onClick = { scope.launch { sessionStore.openSession(sessionId) } }) { Text(stringResource(R.string.session_retry)) }
-                            }
-                        }
-                    }
-                } else {
-                    items(items = timelineItems, key = { it.key }, contentType = { it::class }) { entry ->
-                        if (entry.key in hiddenKeys) return@items
-                        val group = toolGroupByMember[entry.key]
-                        val groupExpanded = group?.let { expandedGroups[it.expansionKey] ?: (it.expansionKey in autoOpen) } ?: true
-                        if (group != null && entry.key != group.key && !groupExpanded) return@items
-                        val edge = edges[entry.key]?.let { e -> if (group == null || !e.opens) e else if (e.closes) RunEdge.LAST else RunEdge.MIDDLE }
-                        Column {
-                            if (group != null && entry.key == group.key) {
-                                Spacer(Modifier.height(14.dp))
-                                Surface(shape = RoundedCornerShape(10.dp), color = WhaleTheme.colors.card, modifier = Modifier.fillMaxWidth().clickable { expandedGroups[group.expansionKey] = !groupExpanded }) {
-                                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(stringResource(R.string.session_tool_group_count, group.toolCount), style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                                        FoldChevron(open = groupExpanded, contentDescription = null)
-                                    }
-                                }
-                            }
-                            if (group == null || groupExpanded) Box(modifier = Modifier.padding(top = if (edge != null && !edge.opens) 0.dp else 14.dp)) {
-                                when (entry) {
-                                    is TimelineItem.Row -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        val item = entry.item
-                                        val inlineSurfaceKey = "$sessionId/${item.callId}"
-                                        if (item.task != null && item.task.kind == TaskMessage.Kind.NOTICE) {
-                                            SubagentStoppedCard(
-                                                fullText = item.text,
-                                                time = item.time,
-                                                peerSessionId = item.task.peerSessionId,
-                                                onOpenSession = onOpenSession,
-                                            )
-                                        } else {
-                                            TranscriptItemCard(
-                                                item = item,
-                                                sessionStore = sessionStore,
-                                                state = state,
-                                                sessionId = sessionId,
-                                                contextMode = contextMode,
-                                                uiSurfaceOverride = state.uiSurfaces[inlineSurfaceKey] ?: rememberedSurfaces[inlineSurfaceKey],
-                                                waitsForTurn = entry.waitsForTurn,
-                                                onOpenSession = onOpenSession,
-                                                onOpenQuestions = onOpenQuestions,
-                                                onForkFromRow = onForkFromRow,
-                                                edge = edge ?: RunEdge.SINGLE,
-                                                keepsFooter = spoken || entry.key in footed,
-                                            )
-                                            FileAttachmentEchoRow(item.fileAttachments)
-                                        }
-                                        entry.thread?.let { thread ->
-                                            DetailSubagentThreadCard(
-                                                thread = thread,
-                                                isExpanded = entry.threadExpanded,
-                                                notice = entry.threadNotice,
-                                                sessionStore = sessionStore,
-                                                state = state,
-                                                onToggle = { sessionStore.toggleThread(thread.childId) },
-                                                onOpenSession = onOpenSession,
-                                                onOpenQuestions = onOpenQuestions,
-                                                onForkFromRow = onForkFromRow,
-                                            )
-                                        }
-                                    }
-                                    is TimelineItem.TopicHead -> Surface(
-                                        modifier = Modifier.fillMaxWidth().clickable { onOpenSession(entry.placement.thread.id) },
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
-                                    ) {
-                                        Text(
-                                            entry.placement.thread.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.session_topic_threads_label),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(14.dp),
-                                        )
-                                    }
-                                    is TimelineItem.Subagent -> DetailSubagentThreadCard(
-                                        thread = entry.thread,
-                                        isExpanded = entry.expanded,
-                                        notice = entry.notice,
-                                        sessionStore = sessionStore,
-                                        state = state,
-                                        onToggle = { sessionStore.toggleThread(entry.thread.childId) },
-                                        onOpenSession = onOpenSession,
-                                        onOpenQuestions = onOpenQuestions,
-                                        onForkFromRow = onForkFromRow,
-                                    )
-                                    is TimelineItem.Surface -> UiSurfaceCard(surface = rememberedSurfaces[entry.surface.key] ?: entry.surface, sessionStore = sessionStore)
-                                    is TimelineItem.Gap -> {
-                                        val gapText = TranscriptRender.gap(entry.gap)
-                                        SessionBanner(text = gapText.title + " — " + gapText.detail, isError = true, actionLabel = gapText.action, onAction = if (gapText.action != null) ({ scope.launch { sessionStore.refreshTranscript() } }) else null)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if (!atTail && hasRows) {
-                Surface(
-                    onClick = {
-                        atTail = true
-                        scope.launch { if (lazyItemCount > 0) listState.animateScrollToItem(lazyItemCount - 1, DETAIL_TAIL_OFFSET) }
-                    },
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
-                    shape = CircleShape,
-                    color = WhaleTheme.colors.raised,
-                    shadowElevation = 6.dp,
-                    border = BorderStroke(0.75.dp, WhaleTheme.colors.pressed),
-                ) {
-                    Icon(WhaleIcons.Down, contentDescription = stringResource(R.string.session_latest), modifier = Modifier.padding(9.dp).size(18.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DetailSubagentThreadCard(
-    thread: SubagentThread,
-    isExpanded: Boolean,
-    notice: String?,
-    sessionStore: SessionStore,
-    state: SessionState,
-    onToggle: () -> Unit,
-    onOpenSession: (String) -> Unit,
-    onOpenQuestions: () -> Unit,
-    onForkFromRow: (TranscriptItem) -> Unit,
-) {
-    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(thread.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    RowMetaText(subagentStateLabel(thread.state))
-                }
-                IconButton(onClick = { onOpenSession(thread.childId) }, modifier = Modifier.size(36.dp)) {
-                    Icon(WhaleIcons.External, contentDescription = stringResource(R.string.session_open_session), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                }
-                FoldChevron(open = isExpanded, contentDescription = null)
-            }
-            if (!notice.isNullOrBlank()) Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (isExpanded) {
-                androidx.compose.material3.HorizontalDivider()
-                when {
-                    thread.isLoaded -> thread.process.forEach { child ->
-                        TranscriptItemCard(
-                            item = child, sessionStore = sessionStore, state = state, sessionId = thread.childId,
-                            contextMode = ContextBlockMode.FOLDED, compact = true, waitsForTurn = false,
-                            onOpenSession = onOpenSession, onOpenQuestions = onOpenQuestions, onForkFromRow = onForkFromRow,
-                        )
-                    }
-                    thread.replies.isEmpty() -> Text(stringResource(R.string.session_nothing_from_agent_yet), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else -> thread.replies.forEach { row -> MarkdownText(markdown = row.text) }
-                }
-            }
-        }
     }
 }
 
