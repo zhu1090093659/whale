@@ -105,26 +105,17 @@ public struct ActivityLayout: Sendable {
     rows: [TranscriptItem], boundaries: Set<UUID>, context: HostContextDisplay,
     turnActive: Bool = false, questionCalls: Set<String> = []
   ) {
-    // Only later work in the same turn makes prose a progress update. A missing result alone is not a live call.
-    var progress = Set<UUID>()
+    // Assistant prose is always chat content. Only live process rows in the current unfinished phase animate.
     var live = Set<UUID>()
-    var laterWork = false
     var tail = turnActive
     var lastTurn: Int?
     for row in rows.reversed() where row.delivery == nil {
       if (lastTurn != nil && row.turn != nil && lastTurn != row.turn) || (row.kind == .user && row.author == .person) {
-        laterWork = false
         tail = false
       }
       lastTurn = row.turn ?? lastTurn
       if tail && (row.streaming || row.card?.status == .running) { live.insert(row.id) }
-      switch row.kind {
-      case .assistant:
-        if laterWork && !row.streaming { progress.insert(row.id) }
-        tail = false
-      case .reasoning, .toolCall, .toolResult: laterWork = true
-      default: break
-      }
+      if row.kind == .assistant { tail = false }
     }
     var visible: [TranscriptItem] = []
     var runs: [UUID: TranscriptActivityRun] = [:]
@@ -146,7 +137,7 @@ public struct ActivityLayout: Sendable {
       if injected && !context.drawsSurface && !boundaries.contains(row.id) { continue }
       let machine = row.kind == .user && (row.author == .host || row.author == .tool)
       let process = row.card != nil || row.kind == .reasoning || row.kind == .toolCall || row.kind == .toolResult
-        || machine || injected || progress.contains(row.id)
+        || machine || injected
       let pendingQuestion = row.card?.kind == .question && (questionCalls.contains(row.callID)
         || (row.card?.status == .running && !questionCalls.isEmpty))
       if !process || boundaries.contains(row.id) || row.task != nil || row.jobNotice != nil || row.delivery != nil

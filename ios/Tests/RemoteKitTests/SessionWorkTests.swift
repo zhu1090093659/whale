@@ -59,7 +59,7 @@ import Testing
     #expect(split.runs[first.id]?.members.count == 1)
   }
 
-  @Test func singleStepsAndProgressAreFoldedWithoutHidingTheReply() throws {
+  @Test func singleStepsAreFoldedButAssistantMessagesNeverAre() throws {
     let thought = TranscriptItem(kind: .reasoning, text: "think", turn: 1)
     let progress = TranscriptItem(kind: .assistant, text: "checking", turn: 1)
     let call = TranscriptItem(kind: .toolCall, text: "{}", callID: "c1", card: ToolCard(name: "bash", summary: "ls", status: .running), turn: 1)
@@ -69,9 +69,10 @@ import Testing
     let single = ActivityLayout(rows: [thought], boundaries: [], context: .folded)
     let key = try #require(single.runs[thought.id]?.id)
     let layout = ActivityLayout(rows: [thought, progress, call, reply, prompt, next], boundaries: [], context: .folded, turnActive: true)
-    #expect(layout.visible.map { $0.id } == [thought.id, reply.id, prompt.id, next.id])
-    #expect(layout.activity(matching: key)?.members.map { $0.id } == [thought.id, progress.id, call.id])
-    #expect(layout.anchors[progress.id] == thought.id)
+    #expect(layout.visible.map { $0.id } == [thought.id, progress.id, call.id, reply.id, prompt.id, next.id])
+    #expect(layout.activity(matching: key)?.members.map { $0.id } == [thought.id])
+    #expect(layout.runs[call.id]?.members.map { $0.id } == [call.id])
+    #expect(layout.anchors[progress.id] == nil && layout.anchors[reply.id] == nil)
     #expect(layout.runs[thought.id]?.isRunning == false)
     #expect(layout.runs[next.id]?.isRunning == true)
     let ready = ActivityLayout(rows: [call], boundaries: [], context: .folded, turnActive: true)
