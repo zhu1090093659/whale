@@ -140,6 +140,29 @@ export function planAndroidReleaseTrigger(changedPaths, { wantAndroidRelease = t
   return { pushTriggers, bump, action: "workflow_dispatch", reason: "变更未触及 android/ 与 workflow，push 不会触发 Android 发布，须用 workflow_dispatch 手动触发" };
 }
 
+// 快照直接采用本地整树作为最新 origin/main 的子树：若本地源提交尚未包含 origin/main，
+// 而 origin/main 自共同祖先以来改动过的文件在候选快照树里又呈现差异，推送快照就会把这些
+// 远端较新文件回退、删除或覆盖（甚至误触发 Android 发版）。已在本地 merge 过最新 origin/main，
+// 或远端改动的文件与快照差异无交集（例如手动推过同树 public-main 后补回合）时才放行。
+export function evaluateSnapshotBaseline({ ancestorOfHead, hasCommonBase, remoteChangedPaths, snapshotDiffPaths }) {
+  if (ancestorOfHead) {
+    return { ok: true, overwrittenPaths: [], reason: "本地源提交已包含最新 origin/main（祖先关系成立）" };
+  }
+  if (!hasCommonBase) {
+    return { ok: false, overwrittenPaths: [], reason: "本地源提交与 origin/main 没有共同祖先，无法确认快照不会覆盖远端改动" };
+  }
+  const remoteSet = new Set(remoteChangedPaths || []);
+  const overwrittenPaths = uniq(snapshotDiffPaths || []).filter(p => remoteSet.has(p));
+  if (overwrittenPaths.length === 0) {
+    return { ok: true, overwrittenPaths: [], reason: "origin/main 自共同祖先以来的改动文件与快照差异无交集" };
+  }
+  return {
+    ok: false,
+    overwrittenPaths,
+    reason: `快照会回退、删除或覆盖 origin/main 较新改动涉及的 ${overwrittenPaths.length} 个文件（如 ${overwrittenPaths.slice(0, 5).join(", ")}）`,
+  };
+}
+
 export function evaluateIosReadiness({ processingState, usesNonExemptEncryption, internalBuildState }) {
   if (processingState === "FAILED" || processingState === "INVALID" || internalBuildState === "EXPIRED") {
     return { phase: "failed", done: true, ok: false, reason: `processingState=${processingState}, internalBuildState=${internalBuildState}` };
@@ -522,6 +545,35 @@ function reconcilePublishedMain(head, commit) {
   console.log(`已在本地 main 接回公开快照 ${commit.slice(0, 12)}，原提交历史保留，未再次推送`);
 }
 
+function assertSnapshotBaselineIncludesOrigin(originMain, head, source) {
+  const ancestorOfHead = gitOk(["merge-base", "--is-ancestor", originMain, head]).status === 0;
+  let base = "";
+  let remoteChangedPaths = [];
+  if (!ancestorOfHead) {
+    const mb = gitOk(["merge-base", originMain, head]);
+    base = mb.status === 0 ? mb.stdout.trim() : "";
+    if (base) {
+      remoteChangedPaths = git(["diff", "--name-only", "-z", base, originMain]).split("\0").filter(Boolean);
+    }
+  }
+  const snapshotDiffPaths = ancestorOfHead
+    ? []
+    : git(["diff", "--name-only", "-z", originMain, head]).split("\0").filter(Boolean);
+  const verdict = evaluateSnapshotBaseline({
+    ancestorOfHead,
+    hasCommonBase: Boolean(base),
+    remoteChangedPaths,
+    snapshotDiffPaths,
+  });
+  if (!verdict.ok) {
+    throw new ReleaseError(
+      `本地源分支 ${source}（${head.slice(0, 12)}）的树未包含最新 origin/main（${originMain.slice(0, 12)}）的最新改动：${verdict.reason}。` +
+      "为避免回退或覆盖远端较新提交（可能误触发 Android 发版），已在生成快照前拒绝，本地 public-main 与远端均未改动。" +
+      "请先同步 origin/main（例如执行 git merge origin/main 并解决冲突、完成本地验证后再提交），再重新运行 make release-snapshot"
+    );
+  }
+}
+
 function cmdSnapshot(opts) {
   const root = repoRoot();
   const source = opts.source || "main";
@@ -534,6 +586,7 @@ function cmdSnapshot(opts) {
   const originMain = git(["rev-parse", "origin/main"]);
   const head = git(["rev-parse", "HEAD"]);
   const tree = git(["rev-parse", `${head}^{tree}`]);
+  assertSnapshotBaselineIncludesOrigin(originMain, head, source);
   const msg = opts.message || "chore: sync open-source snapshot";
   const commit = snapshotCommit(head, tree, originMain, msg);
   if (git(["rev-parse", `${commit}^{tree}`]) !== tree) throw new ReleaseError("快照树与源树不一致（内部校验失败）");
