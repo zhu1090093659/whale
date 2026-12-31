@@ -189,7 +189,8 @@ struct AutomaticDirect: Sendable {
           outcome = await runParallel(feed: feed, dnsCache: dnsCache, wanState: wanState)
         }
         if !outcome.established, let code = outcome.failureCode {
-          let behavior = outcome.natBehavior != .unknown ? outcome.natBehavior : await wanState.lastBehavior
+          var behavior = outcome.natBehavior
+          if behavior == .unknown { behavior = await wanState.lastBehavior }
           onDiagnostic?(DirectDiagnostic(code: code, natBehavior: behavior))
         }
         let backoff = AutoDirectConfig.backoffSeconds[min(attemptIndex, AutoDirectConfig.backoffSeconds.count - 1)]
@@ -278,7 +279,8 @@ struct AutomaticDirect: Sendable {
         ?? lanResult?.failureCode
         ?? v6Result?.failureCode
         ?? (!hasLan ? .noLanCandidate : (localV6 == nil ? .noPublicIpv6 : .probeTimeout))
-      return AutoAttemptResult(established: false, failureCode: bestCode, natBehavior: wanResult?.natBehavior ?? await wanState.lastBehavior)
+      let fallbackBehavior = await wanState.lastBehavior
+      return AutoAttemptResult(established: false, failureCode: bestCode, natBehavior: wanResult?.natBehavior ?? fallbackBehavior)
     }
   }
 

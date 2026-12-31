@@ -743,15 +743,25 @@ struct DirectUpgradeTests {
       "origin": .string("https://region.example.org"), "slot": .string(secret), "phone": .string(secret)
     ])])])
     let fake = FakeBridgeSocket(taskIdentifier: 17)
-    var diagnostics: [DirectDiagnostic] = []
+    final class Recorder: @unchecked Sendable {
+      private let lock = NSLock()
+      private var _diagnostics: [DirectDiagnostic] = []
+      private var _udpSent = 0
+      private var _regionSent = 0
+      func addDiagnostic(_ d: DirectDiagnostic) { lock.withLock { _diagnostics.append(d) } }
+      func incUdp() { lock.withLock { _udpSent += 1 } }
+      func incRegion() { lock.withLock { _regionSent += 1 } }
+      var diagnostics: [DirectDiagnostic] { lock.withLock { _diagnostics } }
+      var udpSent: Int { lock.withLock { _udpSent } }
+      var regionSent: Int { lock.withLock { _regionSent } }
+    }
+    let recorder = Recorder()
     let bond = try #require(RouteBond(
       offer: offer, socket: fake, standby: false,
-      onDiagnostic: { diagnostics.append($0) }, startEdge: { _, _ in [] }))
+      onDiagnostic: { recorder.addDiagnostic($0) }, startEdge: { _, _ in [] }))
     defer { bond.stop() }
-    var udpSent = 0
-    var regionSent = 0
-    let udp = BondLane(kind: .udp, send: { if $0.hasPrefix("W1.d.") { udpSent += 1 }; return true }, datagramLimit: 65536, isLAN: true)
-    let region = BondLane(kind: .region, send: { if $0.hasPrefix("W1.d.") { regionSent += 1 }; return true })
+    let udp = BondLane(kind: .udp, send: { if $0.hasPrefix("W1.d.") { recorder.incUdp() }; return true }, datagramLimit: 65536, isLAN: true)
+    let region = BondLane(kind: .region, send: { if $0.hasPrefix("W1.d.") { recorder.incRegion() }; return true })
     func frame(_ kind: String, _ n: Int, _ text: String = "") -> BondEvent {
       let input = Data("H.\(kind).\(n).\(text)".utf8)
       let tag = HMAC<SHA256>.authenticationCode(for: input, using: SymmetricKey(data: key))
@@ -765,26 +775,26 @@ struct DirectUpgradeTests {
     _ = try bond.process(.up(udp))
     _ = try bond.process(frame("r", 2))
     for _ in 0..<3 { _ = try bond.process(.receive(udp.id, "W1.r.2.\(secret).")) }
-    #expect(diagnostics.contains { $0.code == .authRejected })
+    #expect(recorder.diagnostics.contains { $0.code == .authRejected })
 
     let payload = "{\"m\":\"" + String(repeating: "a", count: 9_000) + "\"}"
     for _ in 0..<4 { try bond.send(payload) }
-    #expect(diagnostics.contains { $0.code == .udpCongested })
+    #expect(recorder.diagnostics.contains { $0.code == .udpCongested })
     let cwndBefore = try #require(bond.udpCwndForTest(udp.id))
     _ = try bond.process(frame("a", 1))
     #expect((bond.udpCwndForTest(udp.id) ?? 0) > cwndBefore)
-    #expect(diagnostics.contains { $0.code == .udpActive })
+    #expect(recorder.diagnostics.contains { $0.code == .udpActive })
 
     #expect(bond.primaryLost())
     #expect(!bond.hasReliableSignalingPath)
-    let beforeSolo = udpSent
+    let beforeSolo = recorder.udpSent
     try bond.send(payload)
-    #expect(udpSent > beforeSolo)
+    #expect(recorder.udpSent > beforeSolo)
 
     _ = try bond.process(.up(region))
     _ = try bond.process(regionFrame("r", 3))
     #expect(bond.hasReliableSignalingPath)
-    #expect(regionSent >= 0)
+    #expect(recorder.regionSent >= 0)
   }
 
   @Test("Restricted routes cannot silently use an alternate path")
