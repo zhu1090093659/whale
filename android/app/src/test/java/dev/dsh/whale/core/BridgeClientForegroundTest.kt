@@ -193,6 +193,53 @@ class BridgeClientForegroundTest {
         it.notifyNetworkGeneration(3)
     }
 
+    @Test fun nonGatewayFailureAlsoWakesOnNewNetworkAfterRetryLimit() = runBlocking {
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        // First socket immediately closes cleanly before hello completes; retry limit is 0.
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.close(1001, "transient restart")
+            }
+        }))
+        val error = startHost(server) { _, _ -> }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val bridge = BridgeClient(
+            originProvider = { "ws://127.0.0.1:${server.port}" },
+            tokenProvider = { "paired-fixture" },
+            log = EventLog(), scope = scope, httpClient = httpClient(),
+            policy = ReconnectPolicy(baseDelayMillis = 20, maximumAttempts = 0),
+        )
+        try {
+            bridge.start()
+            withTimeout(5_000) {
+                bridge.link.first { it is LinkState.Failed }
+                bridge.notifyNetworkGeneration(2, available = true)
+                bridge.link.first { it == LinkState.Live(paired = true) }
+            }
+            assertTrue(server.requestCount == 2)
+            assertNull(error.get())
+        } finally {
+            bridge.stop()
+            scope.cancel()
+            runCatching { server.shutdown() }
+        }
+    }
+
+    @Test fun selfHostedPublicWssRelayOffersAutoDirect() = kotlinx.coroutines.test.runTest {
+        val client = BridgeClient(
+            originProvider = { "wss://relay.example.org" },
+            tokenProvider = { "paired-token" },
+            log = EventLog(), scope = backgroundScope,
+            allowLoopbackCandidates = true,
+        )
+        client.loopbackStunPort = 3478
+        val caps = client.clientHelloPayload(secureSession = false, relayAead = true).array("cap").orEmpty()
+            .mapNotNull { it.stringOrNull }
+        assertTrue(ProtocolV1.Capability.AUTO_DIRECT in caps)
+        client.stop()
+    }
+
     @Test fun stableConnectionRestoresRetryBudgetAfterADialFailure() = runBlocking {
         val server = MockWebServer()
         server.start(InetAddress.getByName("127.0.0.1"), 0)

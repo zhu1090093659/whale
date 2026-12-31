@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -14,7 +15,8 @@ import (
 )
 
 const (
-	streamQueueDepth        = 16
+	streamQueueDepth        = 256
+	maxStreamQueuedBytes    = 16 << 20
 	uploadChunkBytes        = 32 << 10
 	maxCloseReasonBytes     = 123
 	maxDownstreamFrameBytes = 10 << 20
@@ -109,6 +111,7 @@ type wsStream struct {
 	verdict     chan bool
 	events      chan wsEvent
 	abort       chan wsEvent
+	queuedBytes atomic.Int64
 }
 
 func newWSStream(id uint32, owner *connectorSocket) *wsStream {
@@ -119,9 +122,19 @@ func newWSStream(id uint32, owner *connectorSocket) *wsStream {
 }
 func (s *wsStream) resolveVerdict(ok bool) { s.verdictOnce.Do(func() { s.verdict <- ok }) }
 func (s *wsStream) push(kind byte, p []byte) {
+	if s.queuedBytes.Add(int64(len(p))) > maxStreamQueuedBytes {
+		s.queuedBytes.Add(-int64(len(p)))
+		s.fail("downstream-slow")
+		return
+	}
 	select {
 	case s.events <- wsEvent{kind: kind, payload: p}:
 	case <-s.ended:
+		s.queuedBytes.Add(-int64(len(p)))
+	default:
+		// Never block the host connector reader because one downstream client stopped reading.
+		s.queuedBytes.Add(-int64(len(p)))
+		s.fail("downstream-slow")
 	}
 }
 func (s *wsStream) closeWith(code int, reason string) {
@@ -286,6 +299,43 @@ func (s *Server) serveDownstreamSocket(w http.ResponseWriter, r *http.Request, i
 	}
 	defer func() { _ = conn.Close() }()
 	conn.SetReadLimit(maxDownstreamFrameBytes)
+	_ = conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
+	})
+	var writeMu sync.Mutex
+	writeFrame := func(kind byte, payload []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return writeDownstreamFrame(conn, kind, payload)
+	}
+	writePing := func() error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(connectorWriteTimeout))
+	}
+	writeClose := func(code int, reason string) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		writeDownstreamClose(conn, code, reason)
+	}
+
+	stopPing := make(chan struct{})
+	defer close(stopPing)
+	go func() {
+		ticker := time.NewTicker(wsPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if err := writePing(); err != nil {
+					return
+				}
+			case <-stopPing:
+				return
+			}
+		}
+	}()
 
 	done := make(chan struct{})
 	go func() {
@@ -295,6 +345,7 @@ func (s *Server) serveDownstreamSocket(w http.ResponseWriter, r *http.Request, i
 			if err != nil {
 				return
 			}
+			_ = conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
 			kind := chunkWSBinary
 			if mt == websocket.TextMessage {
 				kind = chunkWSText
@@ -308,16 +359,17 @@ func (s *Server) serveDownstreamSocket(w http.ResponseWriter, r *http.Request, i
 		select {
 		case ev := <-st.events:
 			if ev.kind == 0 {
-				writeDownstreamClose(conn, ev.code, ev.reason)
+				writeClose(ev.code, ev.reason)
 				return
 			}
-			if writeDownstreamFrame(conn, ev.kind, ev.payload) != nil {
+			st.queuedBytes.Add(-int64(len(ev.payload)))
+			if writeFrame(ev.kind, ev.payload) != nil {
 				st.sendClose("downstream-closed")
 				return
 			}
 			s.bridge.quotas.record(inst.id, len(ev.payload))
 		case ev := <-st.abort:
-			writeDownstreamClose(conn, ev.code, ev.reason)
+			writeClose(ev.code, ev.reason)
 			return
 		case <-done:
 			st.sendClose("downstream-closed")

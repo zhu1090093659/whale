@@ -8,6 +8,7 @@ import dev.dsh.whale.security.SecureRecordCodec
 import dev.dsh.whale.security.SecureSession
 import dev.dsh.whale.security.SecureSessionRole
 import dev.dsh.whale.security.SecureSessionStore
+import java.net.InetAddress
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.PrivateKey
@@ -203,7 +204,7 @@ class SecureBridgeTest {
         var onEncryptedRequest: ((String, Long, JsonObject, (JsonObject) -> Unit, WebSocket) -> Unit)? = null
 
         fun start(socketCount: Int = 1): FakeHost {
-            server.start()
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
             repeat(socketCount) { enqueueSocket() }
             return this
         }
@@ -212,7 +213,7 @@ class SecureBridgeTest {
             server.enqueue(MockResponse().withWebSocketUpgrade(Listener()))
         }
 
-        fun origin(): String = BridgeClient.normalizeOrigin(server.url("/").toString())
+        fun origin(): String = BridgeClient.normalizeOrigin("http://127.0.0.1:${server.port}/")
 
         private fun helloResult(): JsonObject = buildJsonObject {
             put("proto", ProtocolV1.PROTO)

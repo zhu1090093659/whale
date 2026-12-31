@@ -347,3 +347,33 @@ func TestBridgeReplacementLimitsPathsAndConnectorAuth(t *testing.T) {
 		}
 	})
 }
+
+func TestBridgeSlowDownstreamDoesNotBlockConnectorOrHealthyStream(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil)
+	c := h.attachOK(testID, testSecret)
+	slowPhone, slowOpen := h.openSocket(c, "/ios/v1")
+	defer func() { _ = slowPhone.Close() }()
+	healthyPhone, healthyOpen := h.openSocket(c, "/ios/v1")
+	defer func() { _ = healthyPhone.Close() }()
+
+	// Overfill the slow stream queue without reading from slowPhone.
+	payload := []byte(`{"t":"ev","seq":1}`)
+	for i := 0; i < streamQueueDepth+64; i++ {
+		c.sendChunk(chunkWSText, slowOpen.ID, payload)
+	}
+	// A healthy sibling stream must still deliver immediately.
+	c.sendChunk(chunkWSText, healthyOpen.ID, []byte(`{"t":"pong","ts":1}`))
+	_ = healthyPhone.SetReadDeadline(time.Now().Add(3 * time.Second))
+	mt, got, err := healthyPhone.ReadMessage()
+	h.check(err == nil && mt == websocket.TextMessage && string(got) == `{"t":"pong","ts":1}`, "healthy stream blocked: %v %q", err, string(got))
+	// Slow stream should be closed with downstream-slow reason.
+	_ = slowPhone.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		if _, _, err := slowPhone.ReadMessage(); err != nil {
+			var ce *websocket.CloseError
+			h.check(errors.As(err, &ce) && ce.Text == "downstream-slow", "slow close err: %v", err)
+			break
+		}
+	}
+}

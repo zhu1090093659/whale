@@ -460,6 +460,13 @@ struct OriginView: View {
               .dsContentSurface(DS.Radius.chip)
             Text("`/ios/v1` is appended by the client, so enter the origin only.").font(DS.Typography.l4)
               .foregroundStyle(DSColor.tertiaryLabel)
+            Text("Custom STUN servers (optional)").font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+            TextField("stun.example.com:3478", text: $model.customStunServersDraft)
+              .textInputAutocapitalization(.never).autocorrectionDisabled().font(.system(.footnote, design: .monospaced))
+              .foregroundStyle(DSColor.onSurface).padding(.horizontal, DS.Space.m).frame(minHeight: DS.Metric.tapTarget)
+              .dsContentSurface(DS.Radius.chip)
+            Text("Comma-separated host:port list tried before public defaults. Leave blank for automatic defaults.")
+              .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
           }
           VStack(alignment: .leading, spacing: DS.Space.s) {
             sectionLabel("current")
@@ -604,10 +611,47 @@ struct OriginView: View {
         if let ms = route.roundTripMs { field("Round trip", "\(ms) ms") }
         else { field("Connection setup", "\(route.handshakeMs) ms") }
         divider
+        if let diag = route.directDiagnostic {
+          field("Direct status", directStatusLabel(diag))
+          divider
+        }
         field("Direct addresses", String(route.directCandidates))
         divider
       }
     }
+  }
+
+  private func directStatusLabel(_ diagnostic: DirectDiagnostic) -> String {
+    let text: String = switch diagnostic.code {
+    case .udpActive: String(localized: "UDP active")
+    case .probing: String(localized: "Probing direct paths")
+    case .capabilityMissing: String(localized: "Host bridge lacks direct support")
+    case .hostPolicyOff: String(localized: "Disabled by host")
+    case .hostPolicyLanOnly: String(localized: "Host allows LAN only")
+    case .backgroundPaused: String(localized: "Paused in background")
+    case .lowPowerPaused: String(localized: "Paused in low-power mode")
+    case .routeModeRestricted: String(localized: "Restricted by route policy")
+    case .noSignalingPath: String(localized: "No reliable signaling path")
+    case .noLanCandidate: String(localized: "No same-subnet host")
+    case .noPublicIpv6: String(localized: "No public IPv6")
+    case .stunDnsFailed: String(localized: "STUN lookup failed")
+    case .stunTimeout: String(localized: "STUN timed out")
+    case .stunUnroutable: String(localized: "Unroutable NAT address")
+    case .symmetricNatBackoff: String(localized: "Symmetric NAT backoff")
+    case .exchangeFailed: String(localized: "Address exchange failed")
+    case .udpSendFailed: String(localized: "UDP send failed")
+    case .probeTimeout: String(localized: "UDP probe timed out")
+    case .authRejected: String(localized: "Direct auth rejected")
+    case .mappingExpired: String(localized: "Direct mapping expired")
+    case .udpCongested: String(localized: "UDP congested, using fallback")
+    }
+    let nat: String? = switch diagnostic.natBehavior {
+    case .cone: String(localized: "Cone NAT")
+    case .linearSymmetric: String(localized: "Linear symmetric NAT")
+    case .randomSymmetric: String(localized: "Random symmetric NAT")
+    case .unknown, .singleSample: nil
+    }
+    return nat.map { "\(text) · \($0)" } ?? text
   }
 
   private var linkNeedsPairing: Bool { model.store.diallingRole == .relay && model.store.linkFailure?.kind == .unauthorized }

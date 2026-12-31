@@ -548,17 +548,17 @@ class RendezvousClientTest {
         val (bundle, identity, _) = makeSignedBundle(now)
         val token = b64(ByteArray(32) { (it + 11).toByte() })
         val server = MockWebServer()
-        server.start()
-        try {
-            val responseBody = JsonObject(
-                mapOf(
-                    "bundle" to bundle,
-                    "observed" to JsonObject(mapOf("ip" to jsonStr("203.0.113.9"), "port" to jsonNum(51_234))),
-                ),
-            ).toString()
-            server.enqueue(MockResponse().setResponseCode(200).setBody(responseBody))
-            val client = RendezvousClient(
-                baseUrl = server.url("/").toString(),
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            try {
+                val responseBody = JsonObject(
+                    mapOf(
+                        "bundle" to bundle,
+                        "observed" to JsonObject(mapOf("ip" to jsonStr("203.0.113.9"), "port" to jsonNum(51_234))),
+                    ),
+                ).toString()
+                server.enqueue(MockResponse().setResponseCode(200).setBody(responseBody))
+                val client = RendezvousClient(
+                    baseUrl = "http://127.0.0.1:${server.port}/",
                 hostIdentity = identity,
                 okHttpClient = OkHttpClient(),
                 clock = { now },
@@ -608,12 +608,12 @@ class RendezvousClientTest {
         val (_, identity, _) = makeSignedBundle(1_700_000_000_000L)
         val token = b64(ByteArray(32) { (it + 21).toByte() })
         val server = MockWebServer()
-        server.start()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
         try {
             server.enqueue(MockResponse().setResponseCode(401).setBody("{\"error\":\"invalid_token\"}"))
             server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "3").setBody("{\"error\":\"rate-limited\"}"))
             server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "https://other.example/").setBody("{}"))
-            val client = RendezvousClient(server.url("/").toString(), identity, clock = { 1_700_000_000_000L })
+            val client = RendezvousClient("http://127.0.0.1:${server.port}/", identity, clock = { 1_700_000_000_000L })
 
             assertEquals(RendezvousFetchResult.AuthFailed(401, "invalid_token"), client.fetchBundle(token))
             assertEquals(RendezvousFetchResult.RateLimited(3_000L, "rate-limited"), client.fetchBundle(token, forceRefresh = true))

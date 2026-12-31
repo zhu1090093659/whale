@@ -96,6 +96,8 @@ internal class BondEdge private constructor(
 
     private suspend fun udp(at: InetSocketAddress, local: Boolean, bond: RouteBond) {
         DatagramSocket().use { socket ->
+            runCatching { socket.receiveBufferSize = AUTO_SOCKET_BUFFER_BYTES }
+            runCatching { socket.sendBufferSize = AUTO_SOCKET_BUFFER_BYTES }
             fun send(to: InetSocketAddress, text: String) {
                 val bytes = text.toByteArray()
                 socket.send(DatagramPacket(bytes, bytes.size, to))
@@ -106,7 +108,7 @@ internal class BondEdge private constructor(
             } catch (_: SocketTimeoutException) { null }
             var suffix = ""
             var target: InetSocketAddress? = null
-            socket.soTimeout = 180
+            socket.soTimeout = 150
             for (attempt in 1..24) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 send(at, "WM1.$handle$suffix")
@@ -119,8 +121,7 @@ internal class BondEdge private constructor(
                 }
             }
             val peer = target ?: return
-            socket.connect(peer)
-            socket.soTimeout = 500
+            socket.soTimeout = 250
             val lane = BondLane("udp") { text ->
                 text.length <= 1200 && runCatching { send(peer, text) }.isSuccess
             }
@@ -128,6 +129,7 @@ internal class BondEdge private constructor(
             try {
                 while (kotlinx.coroutines.currentCoroutineContext().isActive) {
                     val packet = receive() ?: continue
+                    if (packet.address != peer.address || packet.port != peer.port) continue
                     bond.receive(lane, String(data, 0, packet.length, Charsets.US_ASCII))
                 }
             } finally { bond.down(lane) }
@@ -137,6 +139,8 @@ internal class BondEdge private constructor(
     private suspend fun tcp(at: InetSocketAddress, local: Boolean, bond: RouteBond) {
         val (port, peer) = Socket().use { observer ->
             observer.reuseAddress = true
+            runCatching { observer.receiveBufferSize = AUTO_SOCKET_BUFFER_BYTES }
+            runCatching { observer.sendBufferSize = AUTO_SOCKET_BUFFER_BYTES }
             observer.soTimeout = 5000
             observer.connect(at, 2500)
             observer.getOutputStream().write("WM1.$handle\n".toByteArray())
@@ -150,6 +154,8 @@ internal class BondEdge private constructor(
             val socket = opened.socket ?: return
             socket.use {
                 socket.tcpNoDelay = true; socket.soTimeout = 25000
+                runCatching { socket.receiveBufferSize = AUTO_SOCKET_BUFFER_BYTES }
+                runCatching { socket.sendBufferSize = AUTO_SOCKET_BUFFER_BYTES }
                 val input = socket.getInputStream().buffered()
                 val out = socket.getOutputStream()
                 val packets = Channel<String>(128)

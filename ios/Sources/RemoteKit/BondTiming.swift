@@ -1,5 +1,7 @@
 // Confined to the bond event loop; all timestamps are monotonic milliseconds.
 final class BondTiming {
+  // ICE/DISCO-style fast progressive burst during initial UDP hole punching.
+  static let initialUdpProbeBurstMs: [Int64] = [0, 40, 60, 100, 150, 250, 400, 600]
   private let udp: Bool
   private var probes: [(id: Int, sent: Int64)] = []
   private var deviation: Int64 = 0
@@ -15,15 +17,18 @@ final class BondTiming {
 
   func sentProbe(_ id: Int, at now: Int64) {
     if !udp { probes.removeAll(keepingCapacity: true) }
-    if probes.count == 4 { probes.removeFirst() }
+    let limit = (udp && last == 0) ? 8 : 4
+    if probes.count == limit { probes.removeFirst() }
     probes.append((id, now))
   }
 
-  func probeDue(_ now: Int64) -> Bool {
+  func probeDue(_ now: Int64, lowPower: Bool = false) -> Bool {
     let interval: Int64
     if !udp { interval = last == 0 ? 1000 : 10_000 }
-    else if last == 0 { interval = probes.count < 4 ? 400 : 1000 }
-    else if probes.isEmpty { interval = 8000 }
+    else if last == 0 {
+      interval = probes.count < Self.initialUdpProbeBurstMs.count ? Self.initialUdpProbeBurstMs[probes.count] : 800
+    }
+    else if probes.isEmpty { interval = lowPower ? 20_000 : 8000 }
     else if probes.count < 3 { interval = max(1000, repairAfter) }
     else { interval = 3000 }
     return now - (probes.last?.sent ?? last) >= interval

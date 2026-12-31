@@ -1,5 +1,6 @@
 package dev.dsh.whale.core
 
+import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -53,11 +54,11 @@ class BridgeClientRoutingTest {
         var onPrompt: ((Long, WebSocket) -> Unit)? = null
 
         fun start(): RecordingServer {
-            server.start()
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
             return this
         }
 
-        fun origin(): String = BridgeClient.normalizeOrigin(server.url("/").toString())
+        fun origin(): String = BridgeClient.normalizeOrigin("http://127.0.0.1:${server.port}/")
 
         fun enqueueHello(
             auth: String = "paired",
@@ -220,7 +221,7 @@ class BridgeClientRoutingTest {
     @Test fun legacyOriginProviderApiStillWorksAndAdvertisesOnlyImplementedCapabilities() = routingTest {
         val host = server("legacy")
         host.enqueueHello()
-        val client = client(origin = { host.server.url("/ios/v1").toString() })
+        val client = client(origin = { "http://127.0.0.1:${host.server.port}/ios/v1" })
         client.start()
         withTimeout(5_000) { client.link.first { it is LinkState.Live && it.paired } }
 
@@ -674,7 +675,7 @@ class BridgeClientRoutingTest {
         host.enqueueHello(auth = "paired")
         var offeredToken: String? = "device-token"
         val client = client(
-            origin = { host.server.url("/ios/v1").toString() },
+            origin = { "http://127.0.0.1:${host.server.port}/ios/v1" },
             token = { offeredToken },
         )
         client.start()

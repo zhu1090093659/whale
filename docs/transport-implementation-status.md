@@ -11,6 +11,7 @@
 - 双端按同网段、原生公网 IPv6、STUN 辅助 IPv4 打洞的顺序尝试，原生 QUIC 仍是独立选项。默认第三方 `stun.cloudflare.com:3478` 可看到源 IP、端口和随机事务标识，不接收设备凭据及消息。宿主设置 `DSH_REMOTE_AUTO_DIRECT=lan` 只允许局域网自动 UDP，`off` 禁用本扩展；修改后需重新加载桥。手机临时选「仅中继」也不会发起自动探测。
 - Android JVM 与本地 JS 桥通过实际配对链接、设备签名、加密会话和两个独立的端口受限映射验证：无 LAN 提示的公网码、空目录、切断原 WebSocket 后读写、乱序和重复片、超大请求可靠回退、丢确认后单次写入、错误来源与事务拒绝、换网后再探测，以及关闭或限制探测。复跑见下方 `EncryptedRouteInteropTest`，自动用例仅需要 `WHALE_BRIDGE_DIR`，不请求公网。
 - [UDP 活性与恢复](../.agents/notes/implemented/bug-fix/2026-12-31-udp-path-progress-and-recovery.md)：Android 与配套桥的回环测试双向各丢一个小包，核验原路补回相同密文；切断 WebSocket 并屏蔽 UDP 探测应答后，持续 32 秒的业务往返仍保持同一写者，写操作只执行一次。另测同一网络下屏蔽旧映射，先转回可靠路径，再交换新映射恢复直连。初次协商仍需可达的已认证引导连接；只有 UDP 时不能承载超过 65536 字节的完整 `W1` 包。
+- [极速 UDP 打洞、选路与保活稳定性](../.agents/notes/implemented/architecture/2026-12-31-fast-udp-punching-and-connection-stability.md)：双端与 Go 服务端已同步完成保活防假死、非阻塞慢流隔离、高频渐进打洞突发、多 STUN 并发竞速与自建 STUN 优先配置、300s DNS 缓存与 2400ms 分阶段观测、双样本 NAT 分类与短周期对称 NAT 退避、`lan`/`v6`/`wan` 并行探测、W1 UDP AIMD 拥塞控制与在途字节记账、可靠信令路径解耦、省电模式 20s 稳态保活、脱敏结构化直连诊断（双端「连接与诊断」同步中英文显示）、0ms 建连协商与 Happy Eyeballs 400ms 冷启动兜底。Android 全量单测、Debug 构建、Lint 与结构校验已在本机执行；iOS 与 Go 因 Windows 缺工具链未编译未测，真机与公网实网仍未验收。
 - 这不是两层物理 NAT，也不证明实际 STUN 服务、LAN、公网 IPv6、运营商或手机上的可达性。iOS 新增实现和测试在 Windows 仅作语法解析，仍需 Xcode 与物理设备验证。
 
 ## 宿主直连 QUIC 与共享 Rendezvous

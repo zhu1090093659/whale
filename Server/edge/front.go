@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -81,28 +82,59 @@ func (f *front) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		defer down.Close()
 		f.preferred.Store(uint32(index))
+		var downMu, upMu sync.Mutex
 		done := make(chan struct{}, 2)
-		pipe := func(src, dst *websocket.Conn) {
+		stopPing := make(chan struct{})
+		defer close(stopPing)
+		sendPing := func(conn *websocket.Conn, mu *sync.Mutex) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) == nil
+		}
+		go func() {
+			ticker := time.NewTicker(20 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					if !sendPing(down, &downMu) || !sendPing(up, &upMu) {
+						return
+					}
+				case <-stopPing:
+					return
+				}
+			}
+		}()
+		pipe := func(src, dst *websocket.Conn, dstMu *sync.Mutex) {
 			defer func() { done <- struct{}{} }()
 			src.SetReadLimit(maxFrame)
+			_ = src.SetReadDeadline(time.Now().Add(60 * time.Second))
+			src.SetPongHandler(func(string) error {
+				return src.SetReadDeadline(time.Now().Add(60 * time.Second))
+			})
 			for {
-				_ = src.SetReadDeadline(time.Now().Add(90 * time.Second))
 				kind, body, err := src.ReadMessage()
 				if err != nil || kind != websocket.TextMessage {
 					var closeErr *websocket.CloseError
 					if errors.As(err, &closeErr) && closeErr.Code != 1006 {
+						dstMu.Lock()
 						_ = dst.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(closeErr.Code, ""), time.Now().Add(time.Second))
+						dstMu.Unlock()
 					}
 					return
 				}
+				_ = src.SetReadDeadline(time.Now().Add(60 * time.Second))
+				dstMu.Lock()
 				_ = dst.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if dst.WriteMessage(kind, body) != nil {
+				writeErr := dst.WriteMessage(kind, body)
+				dstMu.Unlock()
+				if writeErr != nil {
 					return
 				}
 			}
 		}
-		go pipe(down, up)
-		go pipe(up, down)
+		go pipe(down, up, &upMu)
+		go pipe(up, down, &downMu)
 		<-done
 		_ = up.Close()
 		_ = down.Close()

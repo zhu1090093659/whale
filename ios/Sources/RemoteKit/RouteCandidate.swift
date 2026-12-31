@@ -31,6 +31,7 @@ public struct RouteDiagnostics: Sendable, Equatable {
   public let roundTripMs: Int64?
   public var carrier: String = "websocket"
   public let directCandidates: Int
+  public var directDiagnostic: DirectDiagnostic? = nil
 }
 
 public enum TransportCapabilityName {

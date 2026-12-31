@@ -26,6 +26,7 @@ final class AppModel {
   private(set) var relayOrigin: URL
   private(set) var lanOrigin: URL?
   var originDraft: String
+  var customStunServersDraft: String
   private(set) var originError: String?
   private var coldLinkLiveAt: Date?
   private var relayRelaunchSpent = false
@@ -77,6 +78,7 @@ final class AppModel {
     let pair = plan.pair
     activeOrigin = resolved
     originDraft = hosts.active == nil && resolved == Self.defaultOrigin ? "" : resolved.absoluteString
+    customStunServersDraft = UserDefaults.standard.string(forKey: Self.customStunServersKey) ?? ""
     Self.storeOrigin(resolved)
     OriginLedger.setRelay(pair.relay)
     relayOrigin = pair.relay
@@ -108,7 +110,8 @@ final class AppModel {
       log: log,
       secrets: secrets,
       credentialVault: HostCredentialVault(hostID: plan.credentialHostID, secrets: secrets),
-      launchCache: cache
+      launchCache: cache,
+      customStunServers: parseCustomStunServers(customStunServersDraft)
     )
     store = wired.sessions
     board = wired.board
@@ -429,6 +432,9 @@ final class AppModel {
     }
     originError = nil
     originDraft = url.absoluteString
+    let trimmedStun = customStunServersDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    customStunServersDraft = trimmedStun
+    UserDefaults.standard.set(trimmedStun, forKey: Self.customStunServersKey)
     if let known = ledger.hosts.first(where: { OriginFailover.host($0, matches: url) }), known.id != ledger.activeID {
       log.write("APP", "\(url.absoluteString) names \(known.alias); switching to it")
       await switchHost(to: known.id)
@@ -713,6 +719,7 @@ final class AppModel {
       secrets: secrets,
       credentialVault: credentialVault,
       launchCache: cache,
+      customStunServers: parseCustomStunServers(customStunServersDraft),
       existingClient: reusingClient)
     store = wired.sessions
     board = wired.board
@@ -772,12 +779,20 @@ final class AppModel {
     secrets: SecretStore,
     credentialVault: any DeviceCredentialVault,
     launchCache: LaunchCache?,
+    customStunServers: [StunEndpoint] = [],
     existingClient: BridgeClient? = nil
   ) -> (
     sessions: SessionStore, board: BoardStore, jobs: JobsStore, squads: SquadsStore,
     client: BridgeClient
   ) {
-    let client = existingClient ?? BridgeClient(configuration: BridgeConfiguration(origin: relay, lanOrigin: lan, pinnedOrigin: pinnedOrigin), log: log, relayTier: relayTier)
+    let client = existingClient ?? BridgeClient(
+      configuration: BridgeConfiguration(
+        origin: relay, lanOrigin: lan, pinnedOrigin: pinnedOrigin, customStunServers: customStunServers),
+      log: log, relayTier: relayTier,
+      routeRaceConfig: RouteRaceConfig(
+        maxInFlightProbes: 4, maxSameOriginInFlight: 1,
+        staggerMs: 100, tierGraceMs: 400, dialBudgetMs: 5_000, cooldownMs: 10_000,
+        relayFallbackAfterMs: 400))
     let sessions = SessionStore(
       client: client,
       log: log,
@@ -1432,6 +1447,7 @@ final class AppModel {
   }
   private static let createWorkspaceKey = "WhaleCreateWorkspace"
   private static let createPresetKey = "WhaleCreatePreset"
+  private static let customStunServersKey = "whale.customStunServers"
 }
 struct HostSwitch: Identifiable, Equatable {
   let from: String?
