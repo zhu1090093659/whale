@@ -158,6 +158,11 @@ public actor BridgeClient {
   private var bond: RouteBond?
   private var bondFailureNanos: UInt64?
   private var bondPump: Task<Void, Never>?
+  private var bondNegotiatingGeneration: UInt64?
+  private var bondUnavailableGeneration: UInt64?
+  private var pendingEarlyBondFrames: [String] = []
+  private var plainAeadSendInFlight = 0
+  private var plainAeadSendDrainWaiters: [CheckedContinuation<Void, Never>] = []
   private var directForeground = true
   private var directDiagnostic: DirectDiagnostic?
   private var customStunServers: [StunEndpoint]
@@ -1143,7 +1148,8 @@ public actor BridgeClient {
     // After a bond failure, keep the replacement AEAD socket stable during recovery cooldown and bulk reads.
     if let last = bondFailureNanos, MonotonicClock.milliseconds(since: last) < Self.bondFailureCooldownMs { return }
     if bondFailureNanos != nil && !pending.isEmpty { return }
-    guard !stopped, bond == nil, currentState.isLive, activeSocketPairedAuth,
+    guard !stopped, bond == nil, bondNegotiatingGeneration != connectionGeneration,
+          bondUnavailableGeneration != connectionGeneration, currentState.isLive, activeSocketPairedAuth,
           aeadSession?.ready == true, let current = socket else { return }
     if !directForeground {
       recordDirectDiagnostic(DirectDiagnostic(code: .backgroundPaused))
@@ -1167,6 +1173,14 @@ public actor BridgeClient {
     if !standby && !discover {
       recordDirectDiagnostic(DirectDiagnostic(code: .capabilityMissing))
     }
+    bondNegotiatingGeneration = generation
+    pendingEarlyBondFrames.removeAll()
+    defer {
+      if bondNegotiatingGeneration == generation {
+        bondNegotiatingGeneration = nil
+        pendingEarlyBondFrames.removeAll()
+      }
+    }
     let relayHost = activeOrigin?.host(percentEncoded: false)
     let stunServers = customStunServers
     let lowPower = lowPowerMode
@@ -1182,16 +1196,26 @@ public actor BridgeClient {
           if lowPower() { recordDirectDiagnostic(DirectDiagnostic(code: .lowPowerPaused)) }
         }
       }
+      while plainAeadSendInFlight > 0, !Task.isCancelled, !stopped, socket === current, connectionGeneration == generation {
+        await waitForPlainAeadSendDrain()
+      }
       // The offer belongs to the AEAD session. Automatic endpoints are exchanged separately on the current network.
       guard !Task.isCancelled, !stopped, socket === current, connectionGeneration == generation,
-            (discover || networkGeneration == network), routeMode == .automatic, activeSocketPairedAuth,
-            let route = RouteBond(
-              offer: offer, socket: current, standby: standby, allowDirect: direct,
-              allowAuto: discover, relayStunHost: relayHost,
-              customStunServers: stunServers, lowPowerMode: lowPower,
-              onDiagnostic: { [weak self] diag in Task { await self?.recordDirectDiagnostic(diag) } }
-            ) else { return }
+            bond == nil, (discover || networkGeneration == network), routeMode == .automatic, activeSocketPairedAuth else { return }
+      guard let route = RouteBond(
+        offer: offer, socket: current, standby: standby, allowDirect: direct,
+        allowAuto: discover, relayStunHost: relayHost,
+        customStunServers: stunServers, lowPowerMode: lowPower,
+        onDiagnostic: { [weak self] diag in Task { await self?.recordDirectDiagnostic(diag) } }
+      ) else {
+        bondUnavailableGeneration = generation
+        return
+      }
       bond = route
+      let earlyFrames = pendingEarlyBondFrames
+      pendingEarlyBondFrames.removeAll()
+      bondNegotiatingGeneration = nil
+      for packet in earlyFrames { route.primaryReceive(packet) }
       refreshAutomaticDirect()
       let events = route.stream
       bondPump = Task { [weak self] in
@@ -1268,8 +1292,12 @@ public actor BridgeClient {
         let opened = try session.handleWireText(wire)
         for inner in opened.innerTexts {
           lastReceivedAtNanos = MonotonicClock.now()
-          let frame = try Envelope.decode(inner)
-          dispatchFrame(frame, byteCount: inner.utf8.count, socket: socket) { detail in log.write("RECV", detail) }
+          do {
+            let frame = try Envelope.decode(inner)
+            dispatchFrame(frame, byteCount: inner.utf8.count, socket: socket) { detail in log.write("RECV", detail) }
+          } catch {
+            log.write("WARN", "undecodable bonded inner frame: \(error.localizedDescription)")
+          }
         }
       }
       if bond.lastVerifiedInboundAt != previousActivity {
@@ -1278,6 +1306,7 @@ public actor BridgeClient {
       if bond.lastRTT > 0 { routeRoundTripMs = bond.lastRTT }
       return true
     } catch {
+      log.write("WARN", "bond failed: \(bond.lastFailureReason ?? Self.describe(error))")
       bondFailureNanos = MonotonicClock.now()
       bond.stop(); socket.cancel(with: .goingAway, reason: nil)
       return false
@@ -1387,8 +1416,21 @@ public actor BridgeClient {
     continuation?.resume(returning: false)
   }
 
+  private func waitForPlainAeadSendDrain() async {
+    guard plainAeadSendInFlight > 0 else { return }
+    await withCheckedContinuation { continuation in
+      plainAeadSendDrainWaiters.append(continuation)
+    }
+  }
+
   private func clearSecureSessionState() {
     bond?.stop(); bond = nil; bondPump?.cancel(); bondPump = nil
+    bondNegotiatingGeneration = nil
+    bondUnavailableGeneration = nil
+    pendingEarlyBondFrames.removeAll()
+    let waiters = plainAeadSendDrainWaiters
+    plainAeadSendDrainWaiters.removeAll()
+    for waiter in waiters { waiter.resume() }
     negotiatingSecure?.handshake.abort()
     negotiatingSecure = nil
     secureHandshakeTimeoutTask?.cancel(); secureHandshakeTimeoutTask = nil
@@ -2910,8 +2952,12 @@ public actor BridgeClient {
         throw aeadFailure ?? error
       }
       guard generation == connectionGeneration, self.socket === socket, !Task.isCancelled else { throw BridgeClientError.disconnected }
-      if case .string(let packet) = message, packet.hasPrefix("W1."), let bond {
-        bond.primaryReceive(packet); continue
+      if case .string(let packet) = message, packet.hasPrefix("W1.") {
+        if let bond {
+          bond.primaryReceive(packet); continue
+        } else if bondNegotiatingGeneration == generation, pendingEarlyBondFrames.count < 32 {
+          pendingEarlyBondFrames.append(packet); continue
+        }
       }
       lastReceivedAtNanos = MonotonicClock.now()
       if isSecureActive(generation: generation), let codec = secureCodec {
@@ -3045,10 +3091,22 @@ public actor BridgeClient {
       if let bond {
         do { try bond.send(sealed) }
         catch {
+          log.write("WARN", "bond send failed: \(bond.lastFailureReason ?? Self.describe(error))")
           bondFailureNanos = MonotonicClock.now()
           bond.stop(); target.cancel(with: .goingAway, reason: nil); throw error
         }
-      } else { try await target.send(.string(sealed)) }
+      } else {
+        plainAeadSendInFlight += 1
+        defer {
+          plainAeadSendInFlight -= 1
+          if plainAeadSendInFlight == 0 {
+            let waiters = plainAeadSendDrainWaiters
+            plainAeadSendDrainWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+          }
+        }
+        try await target.send(.string(sealed))
+      }
       return
     }
     try await target.send(.string(text))
