@@ -147,7 +147,7 @@ fun ConnectionScreen(
     onPaired: suspend (PairingOutcome, String?) -> Unit = { _, _ -> },
     onPreparePairing: suspend (String?) -> Unit = {},
     onSwitchOrigin: (String) -> Unit = { core.origin = it; core.bridge.restart() },
-    onUnpaired: () -> Unit = { core.credentials.clear(); core.bridge.reconnectNow("device unpaired") },
+    onUnpaired: () -> Unit = { core.credentials.clear(); core.bridge.stop() },
     pairingHooks: PairingAttemptHooks? = null,
     onAddHost: (() -> Unit)? = null,
     officialUsed: Int = 0,
@@ -181,7 +181,9 @@ fun ConnectionScreen(
                             }
                             Text(route?.origin ?: core.origin, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        IconAction(WhaleIcons.Refresh, stringResource(R.string.session_reconnect), { core.bridge.reconnectNow("connection screen") })
+                        if (credential != null) {
+                            IconAction(WhaleIcons.Refresh, stringResource(R.string.session_reconnect), { core.bridge.reconnectNow("connection screen") })
+                        }
                     }
                     (link as? LinkState.Retrying)?.let { retry ->
                         Text(

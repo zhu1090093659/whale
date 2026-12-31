@@ -778,6 +778,8 @@ object SnapshotMerge {
 object SessionHistory {
     const val BASELINE_PAGE_BYTES = 1536 * 1024
     const val HISTORY_PAGE_BYTES = 2 * 1024 * 1024
+    // Leave room for the sealed envelope and other responses ahead of the receipt deadline.
+    const val RELAY_PAGE_BYTES = 256 * 1024
     const val CHECK_BYTES = 64 * 1024
     const val BUDGET_LIMIT_RATIO = 0.9
 

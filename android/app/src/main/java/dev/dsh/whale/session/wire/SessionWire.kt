@@ -45,6 +45,7 @@ interface SessionBridge {
     val signals: Flow<BridgeSignal>
     /** Stable per-host key for scoping local drafts/caches; null on legacy fakes. */
     val hostKey: String? get() = null
+    val viaRelay: Boolean get() = false
 
     suspend fun request(method: String, payload: JsonObject = emptyPayload()): JsonObject
     suspend fun requestElement(method: String, payload: JsonObject = emptyPayload()): JsonElement
@@ -59,6 +60,7 @@ class BridgeClientSessionBridge(private val client: BridgeClient) : SessionBridg
     override val hostCapabilities: StateFlow<Set<String>> get() = client.hostCapabilities
     override val signals: Flow<BridgeSignal> get() = client.signals
     override val hostKey: String? get() = client.activeHostIdentity.value ?: client.route.value?.origin
+    override val viaRelay: Boolean get() = client.route.value?.tier == 3
 
     override suspend fun request(method: String, payload: JsonObject): JsonObject = client.request(method, payload)
     override suspend fun requestElement(method: String, payload: JsonObject): JsonElement = client.requestElement(method, payload)
@@ -166,6 +168,7 @@ data class RosterAnswer(val frame: DeltaFrame, val body: Body) {
 /** Typed protocol requests for the session domain. Method names and payload keys are frozen by protocol-v1. */
 class SessionWireApi(private val bridge: SessionBridge) {
     private val methods = ProtocolV1.Method
+    val viaRelay: Boolean get() = bridge.viaRelay
 
     suspend fun sessionList(since: String?): WireAnswer {
         val el = bridge.requestElement(methods.SESSION_LIST, SincePayload.make(since))

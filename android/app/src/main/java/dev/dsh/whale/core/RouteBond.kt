@@ -75,7 +75,8 @@ internal class RouteBond(
                 for (event in queue) event()
             } catch (error: Exception) { if (isActive) fail() }
         }
-        scope.launch { while (isActive) { delay(100); if (queue.trySend(::tick).isFailure) break } }
+        // A full burst must not permanently stop receipts, repairs and expiry checks.
+        scope.launch { while (isActive) { delay(100); queue.send(::tick) } }
         if (direct != null) directDialer?.start(scope, direct, this)
         if (automatic != null && autoMode != null) scope.launch { automatic.run(autoMode, this@RouteBond) }
         for (edge in edges) edge.start(scope, context, localTest, this)

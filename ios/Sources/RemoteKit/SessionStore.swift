@@ -390,7 +390,9 @@ public final class SessionStore {
   private let credentialVault: any DeviceCredentialVault
   private let now: () -> Date
   private var signalTask: Task<Void, Never>?
-  private var hasBeenLive = false
+  @ObservationIgnored private var preparingOpen = false
+  @ObservationIgnored private var automaticLoadGeneration: Int?
+  @ObservationIgnored private var latestSnapshot = 0
   private var backgroundedAt: Date?
   private var titlesAsked: Set<String> = []
   private var titleReaskedAtTurnEnd: String?
@@ -604,7 +606,7 @@ public final class SessionStore {
   public func routeDiagnostics() async -> RouteDiagnostics { await client.routeDiagnostics() }
   public func selectRouteMode(_ mode: RouteMode) async -> Bool { await client.selectRouteMode(mode) }
 
-  public func start() {
+  public func start(forPairing: Bool = false) {
     guard signalTask == nil else { return }
     signalTask = Task { [weak self] in
       guard let stream = await self?.clientSignals() else { return }
@@ -616,7 +618,7 @@ public final class SessionStore {
     Task {
       await restorePendingCards()
       await restoreOutbox()
-      guard signalTask != nil else { return }
+      guard signalTask != nil, forPairing || credential == .present else { return }
       await client.start()
     }
   }
@@ -643,7 +645,7 @@ public final class SessionStore {
     }
   }
   func adoptLink(_ state: LinkState) async {
-    let wasLive = link.isLive
+    let wasLive = link == .live(paired: true)
     link = state
     if state.isLive, let origin = diallingOrigin {
       linkFailure = nil
@@ -654,6 +656,9 @@ public final class SessionStore {
       dropTurnStall("the link is down")
       disarmTurnWatch()
       followGeneration &+= 1
+      settleGap()
+      if pager.inFlight { pager.fail() }
+      loadingOlderHistory = false; olderHistoryNote = nil
       cancelHistoryCheck()
       attachmentFetches.removeAll(); attachmentFailures.removeAll()
       toolImages.onLinkDown()
@@ -687,13 +692,11 @@ public final class SessionStore {
         log.write("SYNC", "the link is live again; the failure from the old socket is withdrawn")
         errorMessage = nil
       }
-      if hasBeenLive, !wasLive {
-        log.write("SYNC", "reconnected; re-aligning on the open session")
+      if isPaired, !wasLive, selectedSessionID != nil {
+        log.write("SYNC", "connected; re-aligning on the open session")
         await realign(reason: "reconnect")
-        if approvalListAvailable { await refreshPendingApprovals(reason: "reconnect") }
         if queueAvailable, let sessionID = selectedSessionID { _ = await refreshSessionQueue(sessionID: sessionID) }
       }
-      hasBeenLive = true
       if isPaired {
         await pumpOutbox()
       }
@@ -1328,15 +1331,24 @@ public final class SessionStore {
     rosterRead = nil
   }
   func readRoster() async {
+    let generation = followGeneration
     var since = launchCache?.token(.roster)
     var reAsked = false
     while true {
       let started = Date()
       let answer: WireAnswer
       do { answer = try await rosterWire.sessionList(since: since) } catch {
+        guard generation == followGeneration else { return }
+        if let failure = error as? BridgeRequestFailure {
+          switch failure {
+          case .notConnected, .disconnected: return
+          case .refused, .timeout: break
+          }
+        }
         report(error, action: "session.list")
         return
       }
+      guard generation == followGeneration else { return }
       let parsed = RosterAnswer.parse(answer.payload)
       let elapsed = Date().timeIntervalSince(started) * 1000
       switch parsed.body {
@@ -1510,6 +1522,7 @@ public final class SessionStore {
     openInFlightSessionID = sessionID
     defer { if openInFlightSessionID == sessionID { openInFlightSessionID = nil } }
     if let resumed = resumableResident(for: sessionID) {
+      preparingOpen = false; latestSnapshot &+= 1
       let outgoing = selectedSessionID == sessionID ? nil : captureResident()
       cancelHistoryCheck()
       install(resumed.state)
@@ -1542,7 +1555,10 @@ public final class SessionStore {
     resetHistory(sessionID: sessionID)
     titleReaskedAtTurnEnd = nil
     syncTurnWatch()
+    preparingOpen = true
     await paintCachedTranscript(sessionID: sessionID)
+    guard selectedSessionID == sessionID else { return }
+    preparingOpen = false
     repaintOutboxRows()
     #if DEBUG
       if let readings = UsageFixture.armedReadings {
@@ -1641,6 +1657,7 @@ public final class SessionStore {
   }
   private func resetHistory(sessionID: String?) {
     cancelHistoryCheck()
+    automaticLoadGeneration = nil; preparingOpen = false; latestSnapshot &+= 1
     historyStatus = .loading; historyExplanation = nil; emptyByDesign = false; olderHistoryNote = nil; historyAnchor = nil
     pager = HistoryPager(oldestCursor: nil, hasMore: false)
     historySessionID = sessionID
@@ -3321,14 +3338,18 @@ public final class SessionStore {
     }
     switch read {
     case .loaded(let token, let id):
-      credential = token == nil ? .absent : .present; deviceID = id
-      await client.setToken(token)
-      log.write("PAIR", token == nil ? "no stored device token" : "stored device token loaded")
+      let stored = token?.isEmpty == false ? token : nil
+      let restored = credential != .present && stored != nil
+      credential = stored == nil ? .absent : .present; deviceID = id
+      await client.setToken(stored)
+      if restored, signalTask != nil { await client.start() }
+      log.write("PAIR", stored == nil ? "no stored device token" : "stored device token loaded")
     case .failed(let text): report(text, action: "keychain read")
     }
   }
   public func unpair() async {
     try? credentialVault.forgetDeviceCredentials()
+    await client.stop()
     await client.setToken(nil)
     paired = false; credential = .absent; deviceID = nil; pendingApprovals = []; questions = []; hiddenQuestionKeys = []
     approvalArrivalGen = [:]; pendingFiles = []; stagedFileReceipts = [:]; stagedFileMeta = [:]; sessionQueue = nil
@@ -3507,24 +3528,32 @@ public final class SessionStore {
     sessionID: String
   ) async throws -> JSONValue {
     var attempt = 0
+    let generation = followGeneration, snapshot = latestSnapshot
     while true {
       do { return try await readWire.request(ProtocolV1.Method.sessionSnapshot, payload: payload) } catch {
         let code = (error as? BridgeRequestFailure)?.bridgeFailure?.code
-        guard attempt < baselineRetryDelays.count,
-              SessionHistory.isTransientBaselineRefusal(error),
-              sessionID == selectedSessionID,
-              link.isLive else { throw error }
+        var retryable = SessionHistory.isTransientBaselineRefusal(error)
+        if let failure = error as? BridgeRequestFailure, case .timeout = failure, attempt == 0 { retryable = true }
+        guard attempt < baselineRetryDelays.count, retryable, generation == followGeneration, snapshot == latestSnapshot,
+              sessionID == selectedSessionID, link.isLive else { throw error }
         let delay = baselineRetryDelays[attempt]
         attempt += 1
         log.write("SYNC", "snapshot(\(reason)) refused with \(code ?? "no code"); "
           + "retry \(attempt)/\(baselineRetryDelays.count) in \(Int(delay / .milliseconds(1)))ms")
-        try? await Task.sleep(for: delay)
-        guard sessionID == selectedSessionID, link.isLive else { throw error }
+        try await Task.sleep(for: delay)
+        guard generation == followGeneration, snapshot == latestSnapshot,
+              sessionID == selectedSessionID, link.isLive else { throw error }
       }
     }
   }
   private func loadSnapshot(sessionID: String, reason: String) async {
-    guard link.isLive else { return }
+    guard sessionID == selectedSessionID, link.isLive, !preparingOpen else { return }
+    if reason == "open" || reason == "reconnect" {
+      guard automaticLoadGeneration != followGeneration else { return }
+      automaticLoadGeneration = followGeneration
+    }
+    latestSnapshot &+= 1
+    let snapshot = latestSnapshot
     let startFollowGeneration = followGeneration
     // CE-03 (RK-08): reference-counted inFlightLoadCount prevents overlapping loads
     let wasAligning = inFlightLoadCount > 0
@@ -3534,7 +3563,8 @@ public final class SessionStore {
     let alignStartedAt = wasAligning ? nil : MonotonicClock.now()
     if alignStartedAt != nil { log.write("SYNC", "aligning start (\(reason))") }
     defer {
-      if !landed, sessionID == selectedSessionID, !transcript.isEmpty, transcriptGap == nil {
+      if !landed, snapshot == latestSnapshot, sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive,
+         !Task.isCancelled, !transcript.isEmpty, transcriptGap == nil, historyStatus != .unavailable, credential != .absent {
         transcriptGap = .answerDidNotArrive
         log.write("SYNC", "snapshot(\(reason)) left the rows where they were: "
           + "\(transcript.count) row(s) kept, older=\(canLoadOlderHistory ? "offered" : "closed")")
@@ -3549,6 +3579,10 @@ public final class SessionStore {
     }
     do {
       let fetchStartedAt = MonotonicClock.now()
+      let viaRelay = await readWire.viaRelay
+      guard snapshot == latestSnapshot, sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive else { return }
+      let pageBytes = viaRelay && hostCapabilities.contains(ProtocolV1.snapshotPageCapability)
+        ? SessionHistory.relayPageBytes : SessionHistory.baselinePageBytes
       let held = continuableBaseline
       let cursor = SnapshotCursor.decide(
         overlappingLoad: wasAligning,
@@ -3567,14 +3601,15 @@ public final class SessionStore {
         }
       }
       var payload = try await baselineAnswer(
-        SessionHistory.snapshotRequest(sessionID: sessionID, sinceSeq: sinceSeq),
+        SessionHistory.snapshotRequest(sessionID: sessionID, maxBytes: pageBytes, sinceSeq: sinceSeq),
         reason: reason,
         sessionID: sessionID)
+      guard snapshot == latestSnapshot, sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive else { return }
       if let asked = sinceSeq, SessionHistory.incrementCannotContinue(sinceSeq: asked, inSnapshot: payload) {
         log.write("SYNC", "snapshot(\(reason)) since \(asked) answered lastSeq="
           + "\(SessionHistory.lastSeq(inSnapshot: payload).map(String.init) ?? "none"): " + "read as a reset")
         sinceSeq = nil; paintedPrefix = []; heldBaseline = nil; payload = try await baselineAnswer(
-          SessionHistory.snapshotRequest(sessionID: sessionID),
+          SessionHistory.snapshotRequest(sessionID: sessionID, maxBytes: pageBytes),
           reason: reason,
           sessionID: sessionID)
       }
@@ -3594,7 +3629,7 @@ public final class SessionStore {
         payload, carriedCalls: durablePrefix.map(SnapshotMerge.carriedCalls) ?? []
       )
       let renderMilliseconds = Date().timeIntervalSince(renderStarted) * 1000
-      guard sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive else {
+      guard snapshot == latestSnapshot, sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive else {
         log.write("SYNC", String(format: "snapshot(%@) finished for a stale session/generation; dropped", reason))
         return
       }
@@ -3692,14 +3727,14 @@ public final class SessionStore {
       let answeredPayload = payload
       let answerBytes = await Self.offMainActor { (try? answeredPayload.encodeUTF8())?.count ?? 0 }
       // CE-16: re-check selectedSessionID after offMainActor suspension before mutating pager.
-      guard sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive else {
+      guard snapshot == latestSnapshot, sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive else {
         log.write("SYNC", String(format: "snapshot(%@) finished off-main for a session no longer open; pager left untouched", reason))
         return
       }
       let hostHasMore = SessionHistory.hasMore(inSnapshot: payload)
       let budgetLimited = SessionHistory.pageWasBudgetLimited(
         responseBytes: answerBytes,
-        maxBytes: SessionHistory.baselinePageBytes,
+        maxBytes: pageBytes,
         hostHasMore: hostHasMore != false)
       let servesDeep = hostCapabilities.contains(ProtocolV1.deepHistoryCapability)
         && !legacyHistorySessions.contains(sessionID)
@@ -3719,12 +3754,10 @@ public final class SessionStore {
         )
         historySessionID = sessionID
       }
-      let percent = SessionHistory.baselinePageBytes > 0
-        ? Int(Double(answerBytes) / Double(SessionHistory.baselinePageBytes) * 100)
-        : 0
+      let percent = Int(Double(answerBytes) / Double(pageBytes) * 100)
       let more = hostHasMore.map { $0 ? "yes" : "no" } ?? "unknown"
       log.write("SYNC", "pager(\(reason)): basis=\(start.basis.rawValue) hostHasMore=\(more) "
-        + "answer=\(answerBytes)/\(SessionHistory.baselinePageBytes)B (\(percent)%) "
+        + "answer=\(answerBytes)/\(pageBytes)B (\(percent)%) "
         + "budgetLimited=\(budgetLimited ? "yes" : "no") " + "canLoadOlder=\(canLoadOlderHistory ? "yes" : "no") "
         + "method=\(pager.method == .deep ? "deep" : "legacy") " + "unsupported=\(pager.unsupported ? "yes" : "no")")
       if !rendered.unknownTypes.isEmpty {
@@ -3735,7 +3768,8 @@ public final class SessionStore {
         reason, rendered.items.count, rendered.lastSeq, turnCount,
         renderMilliseconds, fetchMilliseconds))
     } catch {
-      guard sessionID == selectedSessionID else {
+      guard snapshot == latestSnapshot, sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive,
+            !Task.isCancelled, !(error is CancellationError) else {
         log.write("SYNC", String(format: "snapshot(%@) failed for a session that is no longer open; dropped", reason))
         return
       }
@@ -3747,11 +3781,13 @@ public final class SessionStore {
         historyExplanation = HistoryExplanation.text(for: row, names: titles)
         log.write("SYNC", "\(reason): \(failure.code); this session's history is not readable from here")
       } else {
-        let explanation = row?.isSubagent == true
+        let refusal = (error as? BridgeRequestFailure)?.bridgeFailure
+        let explanation = refusal != nil && row?.isSubagent == true
           ? HistoryExplanation.text(for: row, names: titles)
           : nil
         historyExplanation = explanation; historyStatus = explanation == nil ? .failed : .unavailable
-        report(error, action: "session.snapshot")
+        // The transcript already has a repair action; do not also show a transport alert.
+        if let refusal, refusal.requiresRepairing || transcript.isEmpty { report(error, action: "session.snapshot") }
       }
     }
   }
@@ -3822,8 +3858,12 @@ public final class SessionStore {
   public func loadOlderHistory() async {
     guard link.isLive, let sessionID = selectedSessionID else { return }
     guard !loadingOlderHistory else { return }
+    let generation = followGeneration
     loadingOlderHistory = true
-    defer { loadingOlderHistory = false }
+    defer { if generation == followGeneration { loadingOlderHistory = false } }
+    let viaRelay = await readWire.viaRelay
+    let pageBytes = viaRelay ? SessionHistory.relayPageBytes : SessionHistory.historyPageBytes
+    guard sessionID == selectedSessionID, generation == followGeneration, link.isLive else { return }
     guard var cursor = pager.beginNextPage() else { return }
     historySessionID = sessionID
     let started = Date()
@@ -3831,12 +3871,12 @@ public final class SessionStore {
       let method = pager.method
       do {
         let payload = try await readWire.request(
-          method.method, payload: SessionHistory.request(sessionID: sessionID, before: cursor)
+          method.method, payload: SessionHistory.request(sessionID: sessionID, before: cursor, maxBytes: pageBytes)
         )
         let renderStarted = Date()
         let page = await Self.historyPageOffMainActor(payload)
         let renderMilliseconds = Date().timeIntervalSince(renderStarted) * 1000
-        guard sessionID == selectedSessionID, historySessionID == sessionID else {
+        guard generation == followGeneration, sessionID == selectedSessionID, historySessionID == sessionID else {
           log.write("SYNC", "history page finished for a session that is no longer open; dropped")
           return
         }
@@ -3870,7 +3910,7 @@ public final class SessionStore {
           Date().timeIntervalSince(started) * 1000, renderMilliseconds))
         return
       } catch {
-        guard sessionID == selectedSessionID, historySessionID == sessionID else { return }
+        guard generation == followGeneration, sessionID == selectedSessionID, historySessionID == sessionID else { return }
         let code = (error as? BridgeRequestFailure)?.bridgeFailure?.code
         let unsupported = SessionHistory.isUnsupported(error)
         pager.fail(unsupported: unsupported)

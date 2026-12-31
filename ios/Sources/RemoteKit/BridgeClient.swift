@@ -152,6 +152,7 @@ public actor BridgeClient {
   private var socket: (any BridgeSocket)?
   private var activeReader: Task<Void, Error>?
   private var bond: RouteBond?
+  private var bondFailureNanos: UInt64?
   private var bondPump: Task<Void, Never>?
   private var directForeground = true
   private var activeOrigin: URL?
@@ -463,6 +464,7 @@ public actor BridgeClient {
     }
   }
   public func stop() {
+    bondFailureNanos = nil
     routeMode = .automatic; lockedOrigin = nil
     stopped = true
     runLoop?.cancel(); runLoop = nil; upgradeLoop?.cancel(); upgradeLoop = nil; retrySleep?.cancel(); retrySleep = nil
@@ -1096,8 +1098,10 @@ public actor BridgeClient {
   }
 
   private func activateBondIfNeeded() async {
+    // Let the next encrypted socket restore follow before negotiating optional paths again.
+    if let last = bondFailureNanos, MonotonicClock.milliseconds(since: last) < 60_000 { return }
     guard !stopped, directForeground, !configuration.pinnedOrigin, !basePair.pinned, routeMode == .automatic,
-          bond == nil, currentState.isLive, activeSocketPairedAuth,
+          bond == nil, pending.isEmpty, currentState.isLive, activeSocketPairedAuth,
           aeadSession?.ready == true, let current = socket,
           declaredCapabilities.contains(ProtocolV1.Method.transportBond),
           declaredCapabilities.contains(ProtocolV1.transportRoutesCapability) else { return }
@@ -1162,6 +1166,7 @@ public actor BridgeClient {
       if bond.lastRTT > 0 { routeRoundTripMs = bond.lastRTT }
       return true
     } catch {
+      bondFailureNanos = MonotonicClock.now()
       bond.stop(); socket.cancel(with: .goingAway, reason: nil)
       return false
     }
@@ -2890,7 +2895,10 @@ public actor BridgeClient {
       let sealed = try aeadSession.sealInner(text)
       if let bond {
         do { try bond.send(sealed) }
-        catch { bond.stop(); target.cancel(with: .goingAway, reason: nil); throw error }
+        catch {
+          bondFailureNanos = MonotonicClock.now()
+          bond.stop(); target.cancel(with: .goingAway, reason: nil); throw error
+        }
       } else { try await target.send(.string(sealed)) }
       return
     }

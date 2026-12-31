@@ -300,6 +300,26 @@ class ScreenRenderTest(private val dark: Boolean) {
 
     @Test fun sessionList() { showRoster(roster); shoot("sessions") }
 
+    @Config(qualifiers = "en-rUS-w320dp-h568dp-xhdpi")
+    @Test fun firstLaunchInEnglish() {
+        showRoster(SessionState(authBroken = true, credentialState = dev.dsh.whale.session.model.CredentialState.ABSENT))
+        rule.onNode(hasText("Pair")).assertIsDisplayed()
+        shoot("first-launch-en")
+    }
+
+    @Test fun firstLaunchOffersPairingInsteadOfRetrying() {
+        var opened = false
+        val state = SessionState(authBroken = true, credentialState = dev.dsh.whale.session.model.CredentialState.ABSENT)
+        page(0) {
+            SessionRosterPane(sessionStore, state, SessionRosterFilter(), {}, null, {}, {}, { opened = true }, {}, { _, _ -> }, {})
+        }
+        rule.onNode(hasText("重新连接")).assertDoesNotExist()
+        rule.onNode(hasText("配对")).assertIsDisplayed()
+        shoot("first-launch")
+        tapText("配对")
+        rule.runOnIdle { assertTrue(opened) }
+    }
+
     @Test fun sessionOptionsMenu() { showRoster(roster); tap("列表选项"); awaitText("手动排序"); shoot("sessions-options") }
 
     private val createSessionPreviewState = roster.copy(
@@ -418,6 +438,35 @@ class ScreenRenderTest(private val dark: Boolean) {
     }
 
     @Test fun conversationPage() { showConversation(conversation); shoot("conversation") }
+
+    @Config(qualifiers = "en-rUS-w320dp-h568dp-xhdpi")
+    @Test fun conversationReconnectInEnglish() {
+        showConversation(conversation.copy(link = LinkState.Connecting, snapshotErrorCode = "transport"))
+        rule.onNode(hasText("Reconnecting… Showing saved messages.")).assertIsDisplayed()
+        rule.onNode(hasText("Try again")).assertDoesNotExist()
+        shoot("conversation-reconnecting-en")
+    }
+
+    @Test fun conversationReconnectKeepsRowsWithOneLocalHint() {
+        showConversation(conversation.copy(
+            link = LinkState.Retrying(1, 500, "bond offline"), snapshotErrorCode = "transport",
+            transcriptGap = dev.dsh.whale.session.model.TranscriptGap.ANSWER_DID_NOT_ARRIVE,
+        ))
+        rule.onNode(hasText("正在重连，暂时显示本地记录。")).assertIsDisplayed()
+        rule.onNode(hasText("transport", substring = true)).assertDoesNotExist()
+        rule.onNode(hasText("bond offline", substring = true)).assertDoesNotExist()
+        rule.onNode(hasText("重试")).assertDoesNotExist()
+        rule.onNode(hasText("Try again")).assertDoesNotExist()
+        shoot("conversation-reconnecting")
+    }
+
+    @Test fun conversationFailureHasOneLocalRetry() {
+        showConversation(conversation.copy(snapshotErrorCode = "transport"))
+        rule.onNode(hasText("暂时无法同步最新消息，正在显示本地记录。")).assertIsDisplayed()
+        rule.onNode(hasText("重试")).assertIsDisplayed()
+        rule.onNode(hasText("重新连接")).assertDoesNotExist()
+        shoot("conversation-retry")
+    }
 
     @Test fun firstExchangeDoesNotOfferOlderMessagesOnADeepHistoryHost() {
         val bridge = FakeSessionBridge()

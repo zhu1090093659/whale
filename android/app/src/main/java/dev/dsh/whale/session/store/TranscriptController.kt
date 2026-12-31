@@ -1,5 +1,6 @@
 package dev.dsh.whale.session.store
 
+import dev.dsh.whale.core.BridgeRequestFailure
 import dev.dsh.whale.core.EventLog
 import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.core.string
@@ -88,6 +89,8 @@ internal class TranscriptController(
     private var titleReaskedAtTurnEnd: String? = null
     private val legacyHistorySessions = HashSet<String>()
     private var inFlightLoadCount = 0
+    private var preparingOpen = false
+    private var automaticLoadEpoch: Long? = null
     private var socketEpoch = 0L
     private var snapshotGenCounter = 0L
     private var latestSnapshotGen = 0L
@@ -127,6 +130,8 @@ internal class TranscriptController(
     fun onLinkDown() {
         synchronized(lock) {
             socketEpoch += 1L
+            inFlightLoadCount = 0
+            if (pager.inFlight) pager = pager.fail()
             cancelHistoryCheckLocked()
             streamJob?.cancel()
             streamJob = null
@@ -138,6 +143,8 @@ internal class TranscriptController(
                 s.copy(
                     transcript = settled,
                     aligning = false,
+                    loadingOlderHistory = false,
+                    olderHistoryNote = null,
                     threads = s.threads,
                     toolImages = dev.dsh.whale.session.model.ToolImageBook.onLinkDown(s.toolImages),
                 )
@@ -147,6 +154,8 @@ internal class TranscriptController(
 
     fun resetForNewSession(sessionId: String) {
         synchronized(lock) {
+            preparingOpen = true
+            automaticLoadEpoch = null
             for ((_, job) in threadJobs) job.cancel()
             threadJobs.clear()
             streamJob?.cancel()
@@ -565,25 +574,27 @@ internal class TranscriptController(
         sessionId: String,
         sinceSeq: Long?,
         reason: String,
+        maxBytes: Int,
+        current: () -> Boolean,
     ): JsonObject {
         var attempt = 0
         while (true) {
             try {
-                return wire.sessionSnapshot(sessionId, SessionHistory.BASELINE_PAGE_BYTES, sinceSeq)
+                return wire.sessionSnapshot(sessionId, maxBytes, sinceSeq)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 val code = e.bridgeCodeOrNull()
-                val canRetry = attempt < baselineRetryDelaysMillis.size &&
-                    SessionHistory.isTransientBaselineRefusal(e) &&
-                    readState().selectedSessionId == sessionId &&
-                    isLinkLive()
+                // A replacement socket owns its own follow subscription. Only retry a read on this one.
+                val interrupted = e is BridgeRequestFailure.Timeout || e is BridgeRequestFailure.Transport
+                val canRetry = attempt < baselineRetryDelaysMillis.size && current() &&
+                    (SessionHistory.isTransientBaselineRefusal(e) || (interrupted && attempt == 0))
                 if (!canRetry) throw e
                 val waitMs = baselineRetryDelaysMillis[attempt]
                 attempt += 1
                 log.write("SYNC", "snapshot(" + reason + ") refused with " + (code ?: "no code") + "; retry " + attempt + " in " + waitMs + "ms")
                 delay(waitMs)
-                if (readState().selectedSessionId != sessionId || !isLinkLive()) throw e
+                if (!current()) throw e
             }
         }
     }
@@ -598,17 +609,33 @@ internal class TranscriptController(
     }
 
     suspend fun loadSnapshot(sessionId: String, reason: String, quiet: Boolean = false) {
-        if (!isLinkLive()) return
-        val startSocketEpoch = synchronized(lock) { socketEpoch }
+        val startSocketEpoch: Long
         val myGen: Long
         val wasAligning: Boolean
         synchronized(lock) {
+            val state = readState()
+            if (state.selectedSessionId != sessionId) return
+            if (reason == "open") preparingOpen = false
+            if (preparingOpen || !isLinkLive()) return
+            if (reason == "open" || reason == "reconnect") {
+                // A Live notification may race the cache paint. Only one establishes follow.
+                if (automaticLoadEpoch == state.liveEpoch) return
+                automaticLoadEpoch = state.liveEpoch
+            }
+            startSocketEpoch = socketEpoch
             wasAligning = inFlightLoadCount > 0
             inFlightLoadCount += 1
             snapshotGenCounter += 1L
             myGen = snapshotGenCounter
             latestSnapshotGen = myGen
-            if (!quiet) updateState { it.copy(aligning = true) }
+            updateState { s ->
+                s.copy(aligning = !quiet || s.aligning, snapshotErrorCode = null,
+                    historyStatus = if (s.transcript.isEmpty()) HistoryStatus.LOADING else s.historyStatus)
+            }
+        }
+        fun current() = synchronized(lock) {
+            myGen == latestSnapshotGen && socketEpoch == startSocketEpoch &&
+                readState().selectedSessionId == sessionId && isLinkLive()
         }
         var landed = false
         try {
@@ -616,6 +643,9 @@ internal class TranscriptController(
             val held = synchronized(lock) { continuableBaselineLocked }
             val preMarker: String? = held?.marker
             val caps = readState().effectiveCapabilities
+            val maxBytes = if (wire.viaRelay && ProtocolV1.Capability.SNAPSHOT_PAGE in caps) {
+                SessionHistory.RELAY_PAGE_BYTES
+            } else SessionHistory.BASELINE_PAGE_BYTES
             when (val cursor = SnapshotCursor.decide(wasAligning, ProtocolV1.Capability.SNAPSHOT_SINCE in caps, held?.seq)) {
                 is SnapshotCursor.Decision.Since -> sinceSeq = cursor.seq
                 is SnapshotCursor.Decision.Whole -> {
@@ -627,7 +657,8 @@ internal class TranscriptController(
             }
             val beforeFetch = readState().transcript
             val beforeTail = if (sinceSeq != null) beforeFetch.drop(beforeFetch.indexOfFirst { it.id == preMarker } + 1) else emptyList()
-            var payload = fetchBaselineWithRetry(sessionId, sinceSeq, reason)
+            var payload = fetchBaselineWithRetry(sessionId, sinceSeq, reason, maxBytes, ::current)
+            if (!current()) return
             if (sinceSeq != null && SessionHistory.incrementCannotContinue(sinceSeq, payload)) {
                 log.write("SYNC", "snapshot(" + reason + ") since " + sinceSeq + " cannot continue; re-reading whole window")
                 sinceSeq = null
@@ -635,7 +666,7 @@ internal class TranscriptController(
                     paintedPrefix = emptyList()
                     heldBaseline = null
                 }
-                payload = fetchBaselineWithRetry(sessionId, null, reason)
+                payload = fetchBaselineWithRetry(sessionId, null, reason, maxBytes, ::current)
             }
             val increment = sinceSeq != null && SessionHistory.mode(payload) == SessionHistory.SnapshotMode.SINCE
             val preRenderPrefix: List<TranscriptItem> = synchronized(lock) {
@@ -648,9 +679,7 @@ internal class TranscriptController(
             }
             val carried = SnapshotMerge.carriedCalls(preRenderPrefix)
             val rendered = SnapshotRenderer.render(payload, carried)
-            val answerBytes = payload.toString().toByteArray(Charsets.UTF_8).size
-
-            if (readState().selectedSessionId != sessionId || socketEpoch != startSocketEpoch) {
+            if (!current()) {
                 log.write("SYNC", "snapshot(" + reason + ") answer for closed session or dead socket; dropped")
                 return
             }
@@ -706,7 +735,7 @@ internal class TranscriptController(
                 }
                 if (!applied) {
                     log.write("SYNC", "snapshot(" + reason + ") since answer could not be placed against current marker; kept live rows")
-                    if (myGen == latestSnapshotGen && readState().transcript.isNotEmpty()) {
+                    if (current() && readState().transcript.isNotEmpty()) {
                         updateState { it.copy(transcriptGap = TranscriptGap.ANSWER_DID_NOT_ARRIVE) }
                     }
                     return
@@ -717,7 +746,9 @@ internal class TranscriptController(
             }
 
             val hostHasMore = SessionHistory.hasMore(payload)
-            val budgetLimited = SessionHistory.pageWasBudgetLimited(answerBytes, SessionHistory.BASELINE_PAGE_BYTES, hostHasMore != false)
+            val budgetLimited = hostHasMore == false && SessionHistory.pageWasBudgetLimited(
+                payload.toString().toByteArray(Charsets.UTF_8).size, maxBytes, hostHasMore = false,
+            )
             synchronized(lock) {
                 val currentAtEntry = readState()
                 // Re-check selection, generation and socket watermark under the lock: a slower whole
@@ -783,61 +814,34 @@ internal class TranscriptController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            if (readState().selectedSessionId != sessionId || socketEpoch != startSocketEpoch) return
-            val failure = e.bridgeFailureOrNull()
-            val code = failure?.code ?: "transport"
-            updateState { s -> s.copy(emptyByDesign = false, snapshotErrorCode = code) }
-            val row = readState().sessions.firstOrNull { it.id == sessionId }
-            if (failure != null && failure.code == ProtocolV1.Code.SESSION_NOT_FOLLOWABLE) {
-                val explanation = HistoryExplanation.text(row, readState().titles)
-                updateState { s ->
-                    s.copy(historyStatus = HistoryStatus.UNAVAILABLE, historyExplanation = explanation)
-                }
-                log.write("SYNC", reason + ": " + failure.code + "; history is not readable from this phone")
-            } else {
-                val subExplanation = if (row?.isSubagent == true) HistoryExplanation.text(row, readState().titles) else null
+            synchronized(lock) {
+                if (!current()) return
+                val failure = e.bridgeFailureOrNull()
+                val code = failure?.code ?: if (e is BridgeRequestFailure.Timeout) "timeout" else "transport"
+                val repairing = failure?.requiresRepairing == true
+                val row = readState().sessions.firstOrNull { it.id == sessionId }
+                val unavailable = code == ProtocolV1.Code.SESSION_NOT_FOLLOWABLE || (failure != null && row?.isSubagent == true)
+                // One local failure surface. A transport interruption is not evidence of a gap in the log.
                 updateState { s ->
                     s.copy(
-                        historyStatus = if (subExplanation != null) HistoryStatus.UNAVAILABLE else HistoryStatus.FAILED,
-                        historyExplanation = subExplanation ?: s.historyExplanation,
+                        emptyByDesign = false, snapshotErrorCode = code,
+                        historyStatus = if (unavailable) HistoryStatus.UNAVAILABLE else HistoryStatus.FAILED,
+                        historyExplanation = if (unavailable) HistoryExplanation.text(row, s.titles) else null,
+                        authBroken = repairing || s.authBroken, paired = !repairing && s.paired,
+                        credentialState = if (repairing) dev.dsh.whale.session.model.CredentialState.ABSENT else s.credentialState,
                     )
                 }
-                reportFailure(e, "session.snapshot")
+                log.write("SYNC", "snapshot($reason) failed: $code")
             }
         } finally {
             synchronized(lock) {
-                inFlightLoadCount = maxOf(0, inFlightLoadCount - 1)
-                val stillAligning = inFlightLoadCount > 0
-                if (landed && socketEpoch == startSocketEpoch && readState().selectedSessionId == sessionId) {
-                    checkHistoryLocked(sessionId)
-                }
-                val shouldSetGap = !landed && myGen == latestSnapshotGen &&
-                    readState().selectedSessionId == sessionId &&
-                    readState().transcript.isNotEmpty() &&
-                    readState().transcriptGap == null
-                updateState { s ->
-                    s.copy(
-                        aligning = stillAligning,
-                        transcriptGap = if (shouldSetGap) TranscriptGap.ANSWER_DID_NOT_ARRIVE else s.transcriptGap,
-                    )
+                if (socketEpoch == startSocketEpoch) {
+                    inFlightLoadCount = maxOf(0, inFlightLoadCount - 1)
+                    if (landed && current()) checkHistoryLocked(sessionId)
+                    updateState { it.copy(aligning = inFlightLoadCount > 0) }
                 }
             }
         }
-    }
-
-    private fun reportFailure(error: Throwable, action: String) {
-        val failure = error.bridgeFailureOrNull()
-        val detail = failureDetail(error)
-        val repairing = failure?.requiresRepairing == true
-        updateState { s ->
-            s.copy(
-                errorMessage = action + ": " + detail,
-                authBroken = if (repairing) true else s.authBroken,
-                paired = if (repairing) false else s.paired,
-                credentialState = if (repairing) dev.dsh.whale.session.model.CredentialState.ABSENT else s.credentialState,
-            )
-        }
-        log.write("ERROR", action + ": " + detail)
     }
 
     private fun rebaseTurnLocked() {
@@ -897,7 +901,9 @@ internal class TranscriptController(
         if (!isLinkLive()) return
         val sessionId = readState().selectedSessionId ?: return
         var cursor: JsonElement? = null
+        val epoch: Long
         synchronized(lock) {
+            epoch = socketEpoch
             if (readState().loadingOlderHistory || readState().selectedSessionId != sessionId) return
             updateState { it.copy(loadingOlderHistory = true) }
             val (nextPager, nextCursor) = pager.beginNextPage()
@@ -916,11 +922,12 @@ internal class TranscriptController(
                 val isDeep = method == HistoryMethod.DEEP
                 val currentCursor = cursor
                 try {
-                    val payload = wire.sessionHistory(sessionId, currentCursor, SessionHistory.HISTORY_PAGE_BYTES, isDeep)
+                    val maxBytes = if (wire.viaRelay) SessionHistory.RELAY_PAGE_BYTES else SessionHistory.HISTORY_PAGE_BYTES
+                    val payload = wire.sessionHistory(sessionId, currentCursor, maxBytes, isDeep)
                     val page = SessionHistory.page(payload)
-                    if (readState().selectedSessionId != sessionId || historySessionId != sessionId) return
                     val olderRows: List<TranscriptItem>
                     synchronized(lock) {
+                        if (epoch != socketEpoch || readState().selectedSessionId != sessionId || historySessionId != sessionId) return
                         val (nextPager, items) = pager.accept(page)
                         pager = nextPager
                         val existingIds = readState().transcript.map { it.id }.toHashSet()
@@ -957,6 +964,7 @@ internal class TranscriptController(
                     var retryCursor: JsonElement? = null
                     var switchedToLegacy = false
                     synchronized(lock) {
+                        if (epoch != socketEpoch || readState().selectedSessionId != sessionId || historySessionId != sessionId) return
                         pager = pager.fail(unsupported)
                         if (unsupported && method == HistoryMethod.DEEP) {
                             legacyHistorySessions.add(sessionId)
@@ -989,7 +997,9 @@ internal class TranscriptController(
             }
         } finally {
             synchronized(lock) {
-                updateState { it.copy(loadingOlderHistory = false, canLoadOlderHistory = pager.hasMore && !pager.unsupported) }
+                if (epoch == socketEpoch && readState().selectedSessionId == sessionId) {
+                    updateState { it.copy(loadingOlderHistory = false, canLoadOlderHistory = pager.hasMore && !pager.unsupported) }
+                }
             }
         }
     }
@@ -1104,7 +1114,10 @@ internal class TranscriptController(
     fun noteBaselineTimeout(sessionId: String) {
         synchronized(lock) {
             if (readState().selectedSessionId != sessionId) return
-            updateState { s -> s.copy(aligning = false, snapshotErrorCode = s.snapshotErrorCode ?: "timeout") }
+            updateState { s ->
+                s.copy(aligning = false, snapshotErrorCode = "timeout",
+                    historyStatus = if (s.transcript.isEmpty()) HistoryStatus.FAILED else s.historyStatus)
+            }
         }
     }
 

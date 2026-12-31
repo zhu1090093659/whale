@@ -573,7 +573,7 @@ final class AppModel {
     log.write("HOST", "pairing with \(address.absoluteString)"
       + (relay.map { ", relay \($0.absoluteString)" } ?? ", no relay named")
       + "; the handshake runs on a link of its own")
-    probe.start()
+    probe.start(forPairing: true)
     defer {
       probe.stop()
       Task { await client.setPairingBootstrapToken(nil) }

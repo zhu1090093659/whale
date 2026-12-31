@@ -1189,7 +1189,8 @@ class SessionStoreActionsTest {
             assertNull(vault.credential)
             assertTrue(h.store.state.value.unpaired)
             assertEquals(CredentialState.ABSENT, h.store.state.value.credentialState)
-            assertTrue(h.bridge.lifecycleCalls.contains("reconnect:unpaired"))
+            assertEquals("stop", h.bridge.lifecycleCalls.last())
+            assertFalse(h.bridge.lifecycleCalls.contains("reconnect:unpaired"))
             assertTrue(h.store.state.value.questions.isEmpty() && h.store.state.value.approvals.isEmpty())
 
             h.bridge.clearCalls()

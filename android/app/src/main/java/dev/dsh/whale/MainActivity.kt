@@ -3,8 +3,10 @@ package dev.dsh.whale
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Bundle
+import android.view.Display
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,6 +16,15 @@ import androidx.lifecycle.lifecycleScope
 import dev.dsh.whale.ui.WhaleAppRoot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+
+// A window preference, not a fixed video frame rate or a resolution-changing mode ID.
+internal data class ScreenMode(val width: Int, val height: Int, val hz: Float) {
+    constructor(mode: Display.Mode) : this(mode.physicalWidth, mode.physicalHeight, mode.refreshRate)
+
+    fun preferredRate(modes: List<ScreenMode>): Float = modes.asSequence()
+        .filter { it.width == width && it.height == height && it.hz.isFinite() && it.hz > 60f }
+        .maxOfOrNull { it.hz } ?: 0f
+}
 
 class MainActivity : ComponentActivity() {
     val deepLink = MutableStateFlow<Uri?>(null)
@@ -36,6 +47,38 @@ class MainActivity : ComponentActivity() {
                 onConsumeSharedDraft = ::consumeSharedDraft,
             )
         }
+    }
+
+    private val displayChanges = object : DisplayManager.DisplayListener {
+        override fun onDisplayChanged(displayId: Int) {
+            if (display?.displayId == displayId) preferHighRefreshRate()
+        }
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+    }
+
+    private fun preferHighRefreshRate() {
+        val screen = display ?: return
+        setRefreshPreference(ScreenMode(screen.mode).preferredRate(screen.supportedModes.map(::ScreenMode)))
+    }
+
+    private fun setRefreshPreference(hz: Float) {
+        val params = window.attributes
+        if (params.preferredRefreshRate == hz) return
+        params.preferredRefreshRate = hz
+        window.attributes = params
+    }
+
+    override fun onResume() {
+        super.onResume()
+        getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayChanges, null)
+        preferHighRefreshRate()
+    }
+
+    override fun onPause() {
+        getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayChanges)
+        setRefreshPreference(0f)
+        super.onPause()
     }
 
     override fun onStart() {

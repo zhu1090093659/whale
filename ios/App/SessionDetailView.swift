@@ -377,8 +377,8 @@ struct SessionDetailView: View {
       root: model.store.sessions.first { $0.id == sessionID }?.workspacePath)
 
     return VStack(spacing: 0) {
-      if let note = model.store.olderHistoryNote {
-        DSBanner(kind: model.store.olderHistoryFailed ? .failure : .notice, text: note)
+      if model.store.link.isLive, model.store.transcriptGap == nil, let note = model.store.olderHistoryNote {
+        DSBanner(kind: model.store.olderHistoryFailed ? .failure : .notice, text: NSLocalizedString(note, comment: ""))
           .dsBannerChrome(reduceMotion: reduceMotion)
       }
       if let notice = model.shareNotice {
@@ -862,6 +862,10 @@ struct SessionDetailView: View {
             emptyByDesign: model.store.emptyByDesign
           ) {
           case .rows: EmptyView()
+          case .empty where !model.store.link.isLive:
+            DSEmptyState(icon: .flash, title: "Not connected", detail: "Messages will sync when the host reconnects.") {
+              DSActionButton(title: "Reconnect now", role: .primary, icon: .refresh) { model.store.reconnect() }
+            }
           case .empty(.loading):
             DSEmptyState(
               icon: .arrowDownCircle,
@@ -884,8 +888,9 @@ struct SessionDetailView: View {
               detail: "Nothing of it is on this phone, so there is nothing to draw here."
             ) {
               DSActionButton(title: "Try again", role: .primary, icon: .refresh) {
-                Task { await model.store.open(sessionID: sessionID) }
+                Task { await model.store.refreshTranscript() }
               }
+              .disabled(model.store.aligning)
             }
             .accessibilityIdentifier("transcript-unavailable")
           }
@@ -957,7 +962,10 @@ struct SessionDetailView: View {
             }
             .accessibilityElement(children: .contain).accessibilityIdentifier("ui-surface-trailing").transition(rowTransition)
           }
-          if let gap = model.store.transcriptGap {
+          if !model.store.link.isLive, !model.store.transcript.isEmpty {
+            Text("Showing saved messages until the host reconnects.")
+              .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).dsMultiline().dsLeading()
+          } else if let gap = model.store.transcriptGap, !model.store.aligning {
             TranscriptGapLine(gap: gap)
               .accessibilityIdentifier("transcript-gap").transition(rowTransition)
           }

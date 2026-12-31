@@ -262,6 +262,7 @@ class BridgeClient(
     private val running = AtomicBoolean(false)
     private val skipBackoff = AtomicBoolean(false)
     @Volatile private var cooldownUntilMs: Long = 0L
+    @Volatile private var bondFailedAtMs: Long? = null
     @Volatile private var learnedHostIdentity: String? = null
     @Volatile private var learnedCandidates: List<RouteCandidate> = emptyList()
     @Volatile private var learnedBootId: String? = null
@@ -439,6 +440,7 @@ class BridgeClient(
         }
         startJob?.cancel()
         startJob = null
+        bondFailedAtMs = null
         reconnectRequests.tryReceive().getOrNull()
         failAllPending(BridgeRequestFailure.NotConnected)
         _hostCapabilities.value = emptySet()
@@ -997,6 +999,9 @@ class BridgeClient(
     }
 
     private suspend fun tryBond(c: SocketConnection) {
+        // Keep the replacement AEAD socket stable while follow and other bulk reads catch up.
+        if (bondFailedAtMs?.let { monotonicMs() - it < 60_000 } == true ||
+            pending.values.any { it.connection === c && it.method in PROGRESS_READS }) return
         if (c.bond != null || !appForeground || !c.paired || !c.useAead || active !== c ||
             _routeMode.value != RouteMode.AUTO || pinnedOriginProvider?.invoke() != null ||
             ProtocolV1.Capability.TRANSPORT_BOND !in c.peerCapabilities ||
@@ -1032,7 +1037,12 @@ class BridgeClient(
                             c.aeadSession?.handleWireText(sealed)
                         }
                     },
-                    fail = { terminate(c, PathCandidateException("bond offline")) },
+                    fail = {
+                        if (active === c && !c.closed.isCompleted) {
+                            bondFailedAtMs = monotonicMs()
+                            terminate(c, PathCandidateException("bond offline"))
+                        }
+                    },
                     report = { type, elapsed ->
                         synchronized(writerLock) {
                             if (active === c) _route.value = _route.value?.copy(

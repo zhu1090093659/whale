@@ -205,7 +205,8 @@ class SessionStore(
         wire = wire, cache = cache, log = log, scope = scope,
         readState = { _state.value }, updateState = { f -> _state.update(f) },
         nowMillis = nowMillis, baselineRetryDelaysMillis = baselineRetryDelaysMillis,
-        streamBatching = streamBatching, isLinkLive = { _state.value.isLive },
+        streamBatching = streamBatching,
+        isLinkLive = { _state.value.let { it.isLiveAndPaired && bridge.link.value == it.link } },
         onReconciled = { launchOutboxPump() },
         onTurnEnded = { sid -> handleTurnEnded(sid) },
         onOutboxEntryClaimed = { entryId -> forgetClaimedOutboxEntry(entryId) },
@@ -227,7 +228,6 @@ class SessionStore(
     private var startupJob: Job? = null
     @Volatile private var started = false
     @Volatile private var stopped = false
-    @Volatile private var hasBeenLive = false
     @Volatile private var lastLinkLive = false
     private var askedQuestionList = false
     private var askedUiList = false
@@ -299,9 +299,14 @@ class SessionStore(
                         signalJob.cancel()
                     }
                 }
-                if (started && !stopped) bridge.start()
+                if (started && !stopped) startPairedBridge()
             }
         }
+    }
+
+    // Collectors also run on the pairing screen. An address alone is not a reason to dial.
+    private fun startPairedBridge() {
+        if (_state.value.credentialState == CredentialState.PRESENT) bridge.start()
     }
 
     fun start() {
@@ -311,7 +316,7 @@ class SessionStore(
             stopped = false
         }
         startCollectors()
-        if (collectorJobs.any { it.isActive }) bridge.start()
+        if (collectorJobs.any { it.isActive }) startPairedBridge()
     }
 
     fun stop() {
@@ -367,6 +372,7 @@ class SessionStore(
     }
 
     fun reconnect(reason: String = "user") {
+        if (_state.value.credentialState != CredentialState.PRESENT) return
         log.write("LINK", "forced reconnect: " + reason)
         bridge.reconnectNow(reason)
     }
@@ -377,7 +383,7 @@ class SessionStore(
         val nowLive = linkState is LinkState.Live
         val wasLive = synchronized(lifecycleLock) {
             val prev = lastLinkLive
-            lastLinkLive = nowLive
+            lastLinkLive = (linkState as? LinkState.Live)?.paired == true
             prev
         }
         if (!nowLive) {
@@ -424,6 +430,8 @@ class SessionStore(
             )
         }
 
+        if (!isPaired) return
+
         val askQ = synchronized(cardFlagLock) {
             if (!askedQuestionList && ProtocolV1.Capability.QUESTION_LIST in caps) {
                 askedQuestionList = true
@@ -448,24 +456,18 @@ class SessionStore(
         }
         if (askA) scope.launch { cards.refreshPendingApprovals("new socket") }
 
-        if (isPaired) {
-            scope.launch { refreshSessions() }
-            val jobs = _state.value.jobs
-            if (jobs.wanted != null) scope.launch {
-                if (_state.value.jobs.wanted == jobs.wanted) loadJobs(jobs.scope, jobs.sessionId)
-            }
-            if (!wasLive) {
-                val selected = _state.value.selectedSessionId
-                if (selected != null && (!hasBeenLive || !wasLive)) {
-                    transcript.realign(if (hasBeenLive) "reconnect" else "open")
-                    scope.launch { loadComposerControls() }
-                    scope.launch { cards.refreshPendingApprovals("reconnect") }
-                    if (_state.value.queueSupported) scope.launch { refreshQueue(selected, quiet = true) }
-                }
-                hasBeenLive = true
-            }
+        scope.launch { refreshSessions() }
+        val jobs = _state.value.jobs
+        if (jobs.wanted != null) scope.launch {
+            if (_state.value.jobs.wanted == jobs.wanted) loadJobs(jobs.scope, jobs.sessionId)
         }
-        hasBeenLive = hasBeenLive || wasLive
+        if (!wasLive) {
+            val selected = _state.value.selectedSessionId ?: return
+            transcript.realign("reconnect")
+            if (_state.value.selectedSessionId != selected) return
+            scope.launch { loadComposerControls() }
+            if (_state.value.queueSupported) scope.launch { refreshQueue(selected, quiet = true) }
+        }
     }
 
     private suspend fun consumeSignal(signal: BridgeSignal) {
@@ -564,7 +566,8 @@ class SessionStore(
     }
 
     private suspend fun readRosterInternal() {
-        if (!_state.value.isLive) return
+        val initial = _state.value
+        if (!initial.isLiveAndPaired) return
         _state.update { it.copy(rosterLoading = true, rosterAsked = true) }
         try {
             var since = synchronized(rosterLock) { rosterToken }?.takeIf { it.isNotEmpty() }
@@ -575,9 +578,13 @@ class SessionStore(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Throwable) {
+                    // Terminating the socket also fails session.list. The link owns that single notice.
+                    if (e is BridgeRequestFailure.Transport || e is BridgeRequestFailure.Disconnected ||
+                        e == BridgeRequestFailure.NotConnected || _state.value.liveEpoch != initial.liveEpoch) return
                     reportFailure(e, "session.list")
                     return
                 }
+                if (_state.value.liveEpoch != initial.liveEpoch || !_state.value.isLiveAndPaired) return
                 val parsed = RosterAnswer.parse(answer.payload)
                 when (val body = parsed.body) {
                     is RosterAnswer.Body.Reset -> {
@@ -682,6 +689,13 @@ class SessionStore(
 
     suspend fun open(sessionId: String) = openSession(sessionId)
 
+    /** The router may have finished opening before the detail pane enters composition. */
+    suspend fun ensureSessionOpen(sessionId: String) {
+        if (_state.value.selectedSessionId != sessionId) return openSession(sessionId)
+        val pending = synchronized(openLock) { openJob?.takeIf { openInFlightSessionId == sessionId } }
+        pending?.await()
+    }
+
     suspend fun openSession(sessionId: String) {
         if (sessionId.isBlank()) return
         var shouldStart = false
@@ -739,13 +753,15 @@ class SessionStore(
         // Cached rows are already readable: reconcile quietly in the background instead of
         // replacing them with the full-screen history loading state. Bound snapshot wait so a slow
         // cold/archived/subagent host endpoint never stalls openSession forever.
+        val epoch = _state.value.liveEpoch
         val landed = withTimeoutOrNull(openSnapshotTimeoutMillis) {
             transcript.loadSnapshot(sessionId, "open", quiet = paintedFromCache)
             true
         } ?: false
-        if (!landed && _state.value.selectedSessionId == sessionId) {
+        if (!landed && _state.value.liveEpoch == epoch && _state.value.isLiveAndPaired) {
             transcript.noteBaselineTimeout(sessionId)
         }
+        if (!_state.value.isLiveAndPaired || _state.value.selectedSessionId != sessionId) return
         launchOutboxPump()
         // Non-critical controls/titles/queue load concurrently and never block the detail surface.
         scope.launch { if (_state.value.selectedSessionId == sessionId) loadComposerControls() }
@@ -2470,7 +2486,7 @@ class SessionStore(
     }
 
     fun adoptStoredCredential(vault: DeviceCredentialVault, reconnect: Boolean = false) {
-        val credential = try { vault.load() } catch (ce: CancellationException) { throw ce } catch (e: Exception) {
+        val credential = try { vault.load()?.takeIf { it.deviceToken.isNotBlank() } } catch (ce: CancellationException) { throw ce } catch (e: Exception) {
             log.write("ERROR", "credential read failed: " + (e.message ?: ""))
             null
         }
@@ -2480,10 +2496,12 @@ class SessionStore(
                 deviceId = credential?.deviceId,
                 signerKind = credential?.signerKind,
                 paired = if (credential == null) false else s.paired,
-                authBroken = if (credential == null) true else s.authBroken,
+                authBroken = credential == null,
             )
         }
-        if (reconnect) bridge.reconnectNow("credential-adopted")
+        if (reconnect) {
+            if (credential == null) bridge.stop() else bridge.reconnectNow("credential-adopted")
+        }
     }
 
     suspend fun unpair(vault: DeviceCredentialVault) {
@@ -2504,7 +2522,7 @@ class SessionStore(
             )
         }
         transcript.repaintOutboxRows(emptyList())
-        bridge.reconnectNow("unpaired")
+        bridge.stop()
         log.write("PAIR", "device token removed")
     }
 
