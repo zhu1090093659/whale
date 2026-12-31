@@ -13,6 +13,8 @@
 - [UDP 活性与恢复](../.agents/notes/implemented/bug-fix/2026-12-31-udp-path-progress-and-recovery.md)：Android 与配套桥的回环测试双向各丢一个小包，核验原路补回相同密文；切断 WebSocket 并屏蔽 UDP 探测应答后，持续 32 秒的业务往返仍保持同一写者，写操作只执行一次。另测同一网络下屏蔽旧映射，先转回可靠路径，再交换新映射恢复直连。初次协商仍需可达的已认证引导连接；只有 UDP 时不能承载超过 65536 字节的完整 `W1` 包。
 - [极速 UDP 打洞、选路与保活稳定性](../.agents/notes/implemented/architecture/2026-12-31-fast-udp-punching-and-connection-stability.md)：双端与 Go 服务端已同步完成保活防假死、非阻塞慢流隔离、高频渐进打洞突发、多 STUN 并发竞速与自建 STUN 优先配置、300s DNS 缓存与 2400ms 分阶段观测、双样本 NAT 分类与短周期对称 NAT 退避、`lan`/`v6`/`wan` 并行探测、W1 UDP AIMD 拥塞控制与在途字节记账、可靠信令路径解耦、省电模式 20s 稳态保活、脱敏结构化直连诊断（双端「连接与诊断」同步中英文显示）、0ms 建连协商与 Happy Eyeballs 400ms 冷启动兜底。Android 全量单测、Debug 构建、Lint 与结构校验已在本机执行；iOS 与 Go 因 Windows 缺工具链未编译未测，真机与公网实网仍未验收。
 - 这不是两层物理 NAT，也不证明实际 STUN 服务、LAN、公网 IPv6、运营商或手机上的可达性。iOS 新增实现和测试在 Windows 仅作语法解析，仍需 Xcode 与物理设备验证。
+- 宿主自有隧道入口（[协议 §41.10](./protocol-v1.md)）：仓外桥在 `autoTunnel` 的隧道实际运行后，把每个当前 HTTPS 入口转为 WSS 的 `host` / tier 1 候选写入同一签名目录；快速隧道模式默认启动 2 个独立入口（`DSH_REMOTE_TUNNEL_COPIES` 可设为 1–3），停止或更换 URL 时以新代次撤回或替换。手工配置的 `trycloudflare.com` 与官方服务域名不由此放行。双端已有的签名候选解析、验签和 `RouteRacer` 路径按真实握手与往返时间选择入口；本次由 `dsh-remote-bridge` 的定向 Vitest 覆盖多入口、代次与域名边界，未用真实 Cloudflare 隧道或真机证明吞吐、阻断与切换。这里轮换有效主机名及其证书匹配的 SNI，不是伪装 SNI、固定边缘 IP 或两端 NAT 打洞。
+- 自动直连丢回执：双端与仓外宿主已把“某个 W1 包等待超时”的故障范围从整条会话收窄到该直连路径；同一条已封存包改走仍可用的主路径并重新计时，不重新发起 RPC。Android `RouteBondStabilityTest` 与宿主 `bond.spec.ts` 已覆盖该路径；真实 VPN、UDP 限速、丢回执后的界面表现仍待物理设备复验，见[决策记录](../.agents/notes/implemented/bug-fix/2026-12-31-udp-loss-keeps-primary-session.md)。
 
 ## 宿主直连 QUIC 与共享 Rendezvous
 

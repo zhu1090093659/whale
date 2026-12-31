@@ -54,6 +54,7 @@ internal class RouteBond(
     private val lowPowerMode: () -> Boolean = { false },
     private val onDiagnostic: (DirectDiagnostic) -> Unit = {},
     private val onFailureReason: (String) -> Unit = {},
+    private val waitingTimeoutMs: Long = WAITING_TIMEOUT_MS,
 ) : AutoCloseable {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]) + Dispatchers.IO)
     private val primary = BondLane("primary", send = primarySend)
@@ -64,7 +65,7 @@ internal class RouteBond(
     // Unbounded control queue avoids silent event drops during bursts; payload memory remains bounded by waiting/used limits.
     private val queue = Channel<() -> Unit>(Channel.UNLIMITED)
     private val lanes = mutableSetOf(primary)
-    private class Pending(val raw: String, val start: Long, var lane: BondLane, var at: Long = start, var repaired: Boolean = false)
+    private class Pending(val raw: String, var start: Long, var lane: BondLane, var at: Long = start, var repaired: Boolean = false)
     private val waiting = mutableMapOf<Long, Pending>()
     private val buffered = mutableMapOf<Long, String>()
     private var used = 0
@@ -276,7 +277,24 @@ internal class RouteBond(
         var localRepairs = 4
         var localRepairBytes = LOCAL_REPAIR_BYTE_BUDGET
         for (entry in waiting.values) {
-            if (now - entry.start > WAITING_TIMEOUT_MS) return failWith("waiting-timeout")
+            if (now - entry.start > waitingTimeoutMs) {
+                // A lost alternate path must not tear down a live primary session. Re-send only
+                // the already sealed W1 packet on primary and give that copy a fresh deadline.
+                val fallback = primary.takeIf { it in lanes && it !== entry.lane } ?: return failWith("waiting-timeout")
+                val previous = entry.lane
+                if (!fallback.send(entry.raw)) return failWith("waiting-timeout")
+                if (previous in lanes) {
+                    previous.inflightBytes = (previous.inflightBytes - entry.raw.length).coerceAtLeast(0)
+                    previous.avoid = now + AVOID_BACKOFF_MS[previous.consecutiveAvoids.coerceIn(0, AVOID_BACKOFF_MS.lastIndex)]
+                    previous.consecutiveAvoids = minOf(AVOID_BACKOFF_MS.lastIndex, previous.consecutiveAvoids + 1)
+                }
+                fallback.inflightBytes += entry.raw.length
+                entry.lane = fallback
+                entry.at = now
+                entry.start = now
+                entry.repaired = true
+                continue
+            }
             val current = entry.lane
             if (current in lanes) {
                 if (now - entry.at < current.timing.repairAfter) continue
@@ -303,6 +321,7 @@ internal class RouteBond(
                     current.inflightBytes = (current.inflightBytes - entry.raw.length).coerceAtLeast(0)
                     other.inflightBytes += entry.raw.length
                 }
+                if (other !== current) entry.start = now
                 entry.lane = other; entry.at = now; itemRepaired(entry)
             }
         }

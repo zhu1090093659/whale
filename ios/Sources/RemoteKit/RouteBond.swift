@@ -53,7 +53,7 @@ final class RouteBond {
   }
   private struct Pending {
     let packet: String
-    let start: Int64
+    var start: Int64
     var at: Int64
     var lane: UUID
     var repaired = false
@@ -71,6 +71,7 @@ final class RouteBond {
   private let relayStunHost: String?
   private let lowPowerMode: @Sendable () -> Bool
   private let onDiagnostic: (@Sendable (DirectDiagnostic) -> Void)?
+  private let waitingTimeoutMs: Int64
   private var customStunServers: [StunEndpoint]
   private var autoTask: Task<Void, Never>?
   var detached: Bool { paths[primary] == nil }
@@ -94,12 +95,14 @@ final class RouteBond {
         customStunServers: [StunEndpoint] = [],
         lowPowerMode: @escaping @Sendable () -> Bool = { false },
         onDiagnostic: (@Sendable (DirectDiagnostic) -> Void)? = nil,
+        waitingTimeoutMs: Int64 = RouteBond.waitingTimeoutMs,
         startEdge: (BondEdge, BondEdge.Feed) -> [Task<Void, Never>] = { $0.start($1) }) {
     self.standby = standby
     self.relayStunHost = relayStunHost
     self.customStunServers = customStunServers
     self.lowPowerMode = lowPowerMode
     self.onDiagnostic = onDiagnostic
+    self.waitingTimeoutMs = waitingTimeoutMs
     guard let raw = offer.string("key"), let bytes = Base64URL.decode(raw), bytes.count == 32 else { return nil }
     let edges = offer.array("edges").prefix(3).compactMap { BondEdge($0) }
     let direct = allowDirect ? DirectQUIC(offer["direct"]) : nil
@@ -294,9 +297,27 @@ final class RouteBond {
       var localRepairs = 4
       var localRepairBytes = Self.localRepairByteBudget
       for (n, var item) in waiting {
-        if clock - item.start > Self.waitingTimeoutMs {
-          lastFailureReason = "waiting-timeout"
-          throw BridgeClientError.disconnected
+        if clock - item.start > waitingTimeoutMs {
+          // A lost direct copy must not tear down a live primary session. Resend only the
+          // already sealed W1 packet on primary and give that copy a fresh deadline.
+          guard item.lane != primary, let fallback = paths[primary], fallback.lane.send(item.packet) else {
+            lastFailureReason = "waiting-timeout"
+            throw BridgeClientError.disconnected
+          }
+          if let previous = paths[item.lane] {
+            let size = item.packet.utf8.count
+            previous.inflightBytes = max(0, previous.inflightBytes - size)
+            let index = min(Self.avoidBackoffMs.count - 1, max(0, previous.consecutiveAvoids))
+            previous.avoid = clock + Self.avoidBackoffMs[index]
+            previous.consecutiveAvoids = min(Self.avoidBackoffMs.count - 1, previous.consecutiveAvoids + 1)
+          }
+          fallback.inflightBytes += item.packet.utf8.count
+          item.lane = primary
+          item.at = clock
+          item.start = clock
+          item.repaired = true
+          waiting[n] = item
+          continue
         }
         let size = item.packet.utf8.count
         if let state = paths[item.lane] {
@@ -325,6 +346,7 @@ final class RouteBond {
             }
             other.inflightBytes += size
           }
+          if other.lane.id != item.lane { item.start = clock }
           item.lane = other.lane.id; item.at = clock; item.repaired = true; waiting[n] = item
         }
       }

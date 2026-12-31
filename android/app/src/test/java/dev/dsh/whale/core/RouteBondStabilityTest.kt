@@ -141,6 +141,56 @@ class RouteBondStabilityTest {
         }
     }
 
+    @Test fun lostUdpDeliveryFallsBackToPrimaryWithoutEndingTheSession() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val primarySends = mutableListOf<String>()
+        val udpSends = mutableListOf<String>()
+        val failed = AtomicBoolean(false)
+        val lastPrimaryPing = java.util.concurrent.atomic.AtomicLong()
+        val lastUdpPing = java.util.concurrent.atomic.AtomicLong()
+        val bond = RouteBond(
+            parent = scope, offer = offer, context = null, localTest = true,
+            standby = false, directDialer = null,
+            primarySend = { raw ->
+                if (raw.startsWith("W1.p.")) lastPrimaryPing.set(pingIdOf(raw))
+                if (raw.startsWith("W1.d.")) synchronized(primarySends) { primarySends.add(raw) }
+                true
+            },
+            deliver = {}, fail = { failed.set(true) }, report = { _, _ -> },
+            waitingTimeoutMs = 500L,
+        )
+        val udpLane = BondLane(kind = "udp", datagramLimit = AUTO_PACKET_LIMIT, lan = true) { raw ->
+            if (raw.startsWith("W1.p.")) lastUdpPing.set(pingIdOf(raw))
+            if (raw.startsWith("W1.d.")) synchronized(udpSends) { udpSends.add(raw) }
+            true
+        }
+        try {
+            bond.start()
+            waitUntil { lastPrimaryPing.get() > 0L }
+            bond.primaryReceive(hostPacket("r", lastPrimaryPing.get()))
+            bond.up(udpLane)
+            waitUntil { lastUdpPing.get() > 0L }
+            bond.receive(udpLane, hostPacket("r", lastUdpPing.get()))
+            waitUntil { bond.warm && bond.hasRecentDirectActivity() }
+
+            assertTrue(bond.send("{\"preset\":true}"))
+            waitUntil { synchronized(udpSends) { udpSends.isNotEmpty() } }
+            // Drop the UDP copy. The same sealed W1 packet must move to live primary.
+            waitUntil { synchronized(primarySends) { primarySends.isNotEmpty() } }
+            val sent = synchronized(primarySends) { primarySends.first() }
+            val sequence = sent.split('.', limit = 5)[2].toLong()
+            // Acknowledge only after the original UDP deadline: primary earned a fresh one.
+            delay(300)
+            assertFalse("direct loss must not end the primary session", failed.get())
+            bond.primaryReceive(hostPacket("a", sequence))
+            delay(80)
+            assertFalse(failed.get())
+        } finally {
+            bond.close()
+            scope.cancel()
+        }
+    }
+
     @Test fun lanUdpConfirmationRetiresRedundantWanUdpLane() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val wanRetired = AtomicBoolean(false)
