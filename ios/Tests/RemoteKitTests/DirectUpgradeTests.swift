@@ -572,6 +572,40 @@ struct DirectUpgradeTests {
     }
   }
 
+  @Test("Verified UDP accepts a late probe, ignores duplicates and renews from fresh receipts")
+  func udpTimingEvidence() {
+    let lane = BondTiming(udp: true)
+    #expect(!lane.receipt(sent: 1, at: 2))
+    lane.sentProbe(1, at: 100)
+    lane.sentProbe(2, at: 500)
+    #expect(lane.pong(1, at: 600))
+    #expect(!lane.pong(1, at: 620))
+    #expect(lane.repairAfter == 1500)
+    #expect(lane.receipt(sent: 650, at: 750))
+    #expect(!lane.pong(2, at: 760))
+    #expect(lane.last == 750 && lane.rtt == 450)
+    #expect(!lane.probeDue(8749) && lane.probeDue(8750))
+  }
+
+  @Test("Three elapsed checks demote UDP; stale and unrelated replies cannot restore it")
+  func udpTimingFailure() {
+    let lane = BondTiming(udp: true)
+    lane.sentProbe(1, at: 80)
+    #expect(lane.pong(1, at: 100))
+    #expect(lane.repairAfter == 250)
+    for t in [8100, 9100, 10100] {
+      #expect(lane.probeDue(Int64(t)))
+      lane.sentProbe(t, at: Int64(t))
+    }
+    #expect(!lane.suspect(11099) && lane.suspect(11100))
+    #expect(!lane.pong(8100, at: 11101))
+    #expect(!lane.pong(42, at: 11101))
+    #expect(!lane.receipt(sent: 8000, at: 11101))
+    #expect(lane.pong(10100, at: 11102))
+    #expect(!lane.suspect(11103))
+    #expect(lane.repairAfter > 250 && lane.repairAfter <= 1500)
+  }
+
   @Test("Bond delivery ignores forged tags, orders retransmissions and keeps the writer across a lost primary")
   func bondOrderAndRepair() throws {
     let key = Data(repeating: 7, count: 32)

@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -130,6 +131,40 @@ class PairingAttemptTest {
             dev.dsh.whale.core.RouteCandidate.legacyRelay("wss://relay-b.example")!!,
         ),
     )
+
+    @Test fun placeholderDoesNotReceiveABareTicketButExplicitLinksStillWork() = runTest {
+        val host = FakePairingHost().apply {
+            liveLink = LinkState.Idle
+            credential = null
+            origin = CoreContainer.DEFAULT_ORIGIN
+            relayOrigin = null
+            directOrigins = emptyList()
+            activeHostId = null
+        }
+        val failure = runCatching {
+            runPairingAttempt("ticket", BootstrapToken("ticket"), "paired", host.hooks)
+        }.exceptionOrNull()
+        assertTrue(failure is PairingAddressRequired)
+        assertEquals(listOf("snapshot"), host.events)
+        val link = "${host.origin}/ios/v1#token=ticket"
+        runPairingAttempt(link, BootstrapToken.parse(link)!!, "paired", host.hooks)
+        assertEquals(1, host.pairCalls)
+    }
+
+    @Test fun gatewayTimeoutIsNotCancellationAndRestoresPreviousHost() = runTest {
+        val host = FakePairingHost()
+        val state = MutableStateFlow<LinkState>(LinkState.Retrying(2, 20_000, "HTTP 530", 530))
+        val hooks = object : PairingAttemptHooks by host.hooks {
+            override suspend fun awaitLive(timeoutMillis: Long) = state.awaitPairingLink(timeoutMillis)
+        }
+        val failure = runCatching { runPairingAttempt(parsedB.token, parsedB, "paired", hooks) }.exceptionOrNull()
+        assertEquals(530, (failure as PairingLinkUnavailable).gatewayStatus)
+        assertEquals(0, host.pairCalls)
+        assertBackOnHostA(host)
+        state.value = LinkState.Failed("HTTP 530 is only peer text")
+        val ordinary = runCatching { state.awaitPairingLink(100) }.exceptionOrNull()
+        assertNull((ordinary as PairingLinkUnavailable).gatewayStatus)
+    }
 
     @Test fun overQuotaRejectsBeforePublishingTicketOrDialling() = runTest {
         val h = FakePairingHost()

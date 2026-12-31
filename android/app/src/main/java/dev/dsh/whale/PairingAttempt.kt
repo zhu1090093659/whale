@@ -10,13 +10,34 @@ import dev.dsh.whale.core.RouteCandidate
 import dev.dsh.whale.security.DeviceCredential
 import java.net.URI
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class RouteSnapshot(
     val origin: String,
     val directOrigins: List<String>,
     val relayOrigin: String?,
-)
+) {
+    internal val isPlaceholder: Boolean
+        get() = origin == CoreContainer.DEFAULT_ORIGIN && directOrigins.isEmpty() && relayOrigin == null
+}
+
+internal class PairingAddressRequired : Exception()
+internal class PairingLinkUnavailable(val gatewayStatus: Int?) : Exception()
+
+/** A local dial deadline is a pairing failure; cancellation by the caller must still propagate. */
+internal suspend fun StateFlow<LinkState>.awaitPairingLink(timeoutMillis: Long): LinkState.Live {
+    var gatewayStatus: Int? = null
+    val result = withTimeoutOrNull(timeoutMillis) {
+        first { state ->
+            if (state is LinkState.Retrying || state is LinkState.Failed) gatewayStatus = state.gatewayStatus
+            state is LinkState.Live || state is LinkState.Failed
+        }
+    }
+    return result as? LinkState.Live ?: throw PairingLinkUnavailable(gatewayStatus)
+}
 
 data class PairingHostSnapshot(
     val routes: RouteSnapshot,
@@ -72,6 +93,9 @@ suspend fun runPairingAttempt(
     val changesRoute = parsed.origin != null || parsed.candidates.isNotEmpty() || parsed.relayOrigin != null
     if (!changesRoute && hooks.isLivePaired()) {
         throw IllegalStateException(alreadyPairedMessage)
+    }
+    if (!changesRoute && snapshot.credential == null && snapshot.routes.isPlaceholder) {
+        throw PairingAddressRequired()
     }
     hooks.preparePairing(parsed) // Validate before publishing a ticket, stopping stores or dialling.
     var routeMutationAttempted = false

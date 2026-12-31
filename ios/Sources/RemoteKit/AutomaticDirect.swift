@@ -76,14 +76,17 @@ struct AutomaticDirect: Sendable {
   typealias Exchange = @Sendable (JSONValue) async throws -> JSONValue
   let mode: String
   let subnets: [SubnetPrefix]
+  let allowed: @Sendable () async -> Bool
   let exchange: Exchange
 
   func start(_ feed: BondEdge.Feed) -> Task<Void, Never> {
     Task {
-      var backoff = 10
+      var backoff = 5
       while !Task.isCancelled {
+        let started = ContinuousClock.now
+        var established = false
         for kind in mode == "lan" ? ["lan"] : ["lan", "v6", "wan"] {
-          if Task.isCancelled { return }
+          guard !Task.isCancelled, await allowed(), !Task.isCancelled else { return }
           if kind == "lan" && subnets.isEmpty { continue }
           let v6 = kind == "v6" ? AutoDirectIP.localIPv6() : nil
           if kind == "v6" && v6 == nil { continue }
@@ -91,10 +94,11 @@ struct AutomaticDirect: Sendable {
           let reached = await withTaskCancellationHandler {
             await attempt(kind, socket, v6: v6, feed: feed)
           } onCancel: { socket.stop() }
-          if reached { backoff = 10; break }
+          if reached { established = true; break }
         }
-        do { try await Task.sleep(for: .seconds(backoff)) } catch { return }
-        backoff = min(120, backoff * 2)
+        let wait: Duration = established ? max(.zero, .seconds(5) - (ContinuousClock.now - started)) : .seconds(backoff)
+        do { try await Task.sleep(for: wait) } catch { return }
+        backoff = established ? 5 : min(120, backoff * 2)
       }
     }
   }
@@ -254,7 +258,8 @@ private final class AutoSocket: @unchecked Sendable {
     guard connect(target, port), !lock.withLock({ stopped }) else { return false }
     let prefix = "D1." + slot + "."
     let lane = BondLane(kind: .udp, send: { [weak self] in self?.send($0, prefix: prefix) == true },
-                        datagramLimit: 65536, confirmed: { [weak self] in self?.confirmed() })
+                        datagramLimit: 65536, confirmed: { [weak self] in self?.confirmed() },
+                        retire: { [weak self] in self?.stop() })
     var pieces = DirectPieces()
     let started = now
     feed.yield(.up(lane))

@@ -29,10 +29,15 @@ data class ReconnectPolicy(
 }
 
 sealed interface LinkState {
+    /** A real pre-upgrade HTTP response, never inferred from an exception or peer close text. */
+    val gatewayStatus: Int? get() = null
+
     data object Idle : LinkState
     data object Connecting : LinkState
     data class Live(val paired: Boolean) : LinkState
-    data class Retrying(val attempt: Int, val delayMillis: Long, val reason: String) : LinkState
-    data class Failed(val reason: String) : LinkState
+    data class Retrying(
+        val attempt: Int, val delayMillis: Long, val reason: String, override val gatewayStatus: Int? = null,
+    ) : LinkState
+    data class Failed(val reason: String, override val gatewayStatus: Int? = null) : LinkState
     data object Closed : LinkState
 }

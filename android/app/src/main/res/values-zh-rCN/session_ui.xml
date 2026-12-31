@@ -41,6 +41,7 @@
     <string name="connection_pair_phone">配对这台手机</string>
     <string name="connection_scan_qr">扫描二维码</string>
     <string name="connection_reconnect_attempt">重连尝试第 %1$d 次：%2$s</string>
+    <string name="connection_gateway_unavailable">网关未能建立连接（HTTP %1$d）。请检查宿主是否在线、中继是否已连接，再重试。</string>
     <string name="connection_scan_qr_title">扫描配对二维码</string>
     <string name="connection_close">关闭</string>
     <string name="connection_frame_log">帧日志</string>

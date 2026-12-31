@@ -58,6 +58,13 @@ struct SessionListView: View {
           HostSwitchBanner(phase: phase, retry: { retryHostSwitch(phase) }) { failedHostSwitch = nil }
           .dsBannerTransition(reduceMotion: reduceMotion).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
           .listRowSeparator(.hidden)
+        } else if !visible.isEmpty, let failure = gatewayFailure {
+          DSBanner(
+            kind: .action, failure: DSFailure(text: failure.sentence, raw: failure.summary),
+            action: DSBanner.Action(title: "Reconnect now") { model.store.reconnect() }
+          )
+          .dsBannerTransition(reduceMotion: reduceMotion).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+          .listRowSeparator(.hidden)
         }
         if model.store.credential != .absent,
            model.store.errorMessage != nil || model.originError != nil {
@@ -665,13 +672,22 @@ struct SessionListView: View {
     if filters.hideSubagent { names.append(String(localized: "subagent sessions")) }
     return names
   }
+  private var gatewayFailure: LinkFailure? {
+    guard model.store.credential == .present, let failure = model.store.linkFailure, failure.gatewayStatus != nil else { return nil }
+    switch model.store.link {
+    case .failed: return failure
+    case .retrying(let attempt, _, _) where attempt >= 3: return failure
+    default: return nil
+    }
+  }
   @ViewBuilder private func emptyState(_ reason: RosterRender.Empty) -> some View {
     switch reason {
     case .notConnected:
       DSEmptyState(
         icon: .flash,
-        title: "Not connected",
-        detail: "Link is \(NSLocalizedString(model.store.link.word, comment: "")). The host must be running with the remote bridge loaded before it can list anything."
+        title: String(localized: "Not connected"),
+        detail: gatewayFailure?.sentence ?? String(localized:
+          "Link is \(NSLocalizedString(model.store.link.word, comment: "")). The host must be running with the remote bridge loaded before it can list anything.")
       ) {
         DSActionButton(title: "Reconnect now", role: .primary, icon: .refresh) { model.store.reconnect() }
       }

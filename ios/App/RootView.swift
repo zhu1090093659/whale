@@ -465,8 +465,10 @@ struct OriginView: View {
             sectionLabel("current")
             VStack(spacing: 0) {
               routeRows
-              field("dialling", model.store.diallingOrigin?.absoluteString ?? model.relayOrigin.absoluteString)
-              divider
+              if model.pairingFallbackOrigin != nil {
+                field("dialling", model.store.diallingOrigin?.absoluteString ?? model.relayOrigin.absoluteString)
+                divider
+              }
               field("lan", model.lanOrigin?.absoluteString ?? String(localized: "none"))
               divider
               field("device", model.store.deviceID ?? String(localized: "not paired"))

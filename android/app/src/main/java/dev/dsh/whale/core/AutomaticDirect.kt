@@ -84,6 +84,7 @@ internal class AutoPieces {
 internal class AutomaticDirect(
     private val fixture: Int?,
     private val allowed: () -> Boolean,
+    private val keepVerified: () -> Boolean,
     private val wifi: () -> Boolean,
     private val generation: () -> Long,
     private val exchange: suspend (JsonObject) -> JsonObject,
@@ -94,20 +95,23 @@ internal class AutomaticDirect(
     }.flatMap { it.interfaceAddresses }
 
     suspend fun run(mode: String, bond: RouteBond) {
-        var backoff = 10
+        var backoff = 5
         while (currentCoroutineContext().isActive && !bond.detached) {
-            if (!allowed()) { backoff = 10; delay(1000); continue }
+            if (!allowed()) { backoff = 5; delay(1000); continue }
             val network = generation()
+            val started = clock()
+            var established = false
             for (kind in if (mode == "lan") listOf("lan") else listOf("lan", "v6", "wan")) {
                 if (!allowed() || generation() != network || bond.detached) break
                 try {
-                    if (attempt(kind, network, bond)) { backoff = 10; break }
+                    if (attempt(kind, network, bond)) { established = true; break }
                 } catch (cancel: CancellationException) { currentCoroutineContext().ensureActive() }
                 catch (_: Exception) { /* No path on this interface. The paired socket remains live. */ }
             }
-            val until = clock() + backoff * 1000L
+            // An established mapping that went stale can be replaced without another cold backoff.
+            val until = if (established) started + 5000 else clock() + backoff * 1000L
             while (allowed() && !bond.detached && generation() == network && clock() < until) delay(1000)
-            backoff = if (generation() != network) 10 else minOf(120, backoff * 2)
+            backoff = if (established || generation() != network) 5 else minOf(120, backoff * 2)
         }
     }
 
@@ -171,7 +175,7 @@ internal class AutomaticDirect(
             val prefix = "D1.$slot."
             val parts = AutoPieces()
             var serial = 0L
-            val lane = BondLane("udp", AUTO_PACKET_LIMIT) { packet ->
+            val lane = BondLane("udp", AUTO_PACKET_LIMIT, retire = socket::close) { packet ->
                 packet.length <= AUTO_PACKET_LIMIT && runCatching {
                     val count = (packet.length + 1023) / 1024
                     val id = ++serial
@@ -185,12 +189,15 @@ internal class AutomaticDirect(
             val buf = ByteArray(1201)
             bond.up(lane)
             try {
-                while (currentCoroutineContext().isActive && generation() == network && (allowed() || bond.detached)) {
+                while (currentCoroutineContext().isActive && generation() == network &&
+                    (allowed() || bond.detached || (lane.last != 0L && keepVerified()))
+                ) {
                     val now = clock()
                     val last = lane.last
                     if ((last == 0L && now - lane.born > 2700) || (last > 0 && now - last > 24000)) break
                     val reply = DatagramPacket(buf, buf.size)
                     try { socket.receive(reply) } catch (_: SocketTimeoutException) { continue }
+                    catch (_: java.net.SocketException) { break }
                     if (reply.length > 1200) continue
                     val frame = String(buf, 0, reply.length, Charsets.US_ASCII)
                     if (frame.startsWith(prefix)) parts.accept(frame.drop(prefix.length), now)?.let { bond.receive(lane, it) }

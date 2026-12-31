@@ -144,6 +144,55 @@ class BridgeClientForegroundTest {
         }
     }
 
+    private fun gatewayRecovery(
+        attempts: Int,
+        wake: suspend (BridgeClient) -> Unit,
+    ) = runBlocking {
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        server.enqueue(MockResponse().setResponseCode(530).setBody("private upstream details"))
+        val error = startHost(server) { _, _ -> }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val bridge = BridgeClient(
+            originProvider = { "ws://127.0.0.1:${server.port}" },
+            tokenProvider = { "paired-fixture" },
+            log = EventLog(), scope = scope, httpClient = httpClient(),
+            routeBook = RouteBook(backoffBaseMs = 60_000, backoffMaxMs = 60_000, jitter = { it }),
+            policy = ReconnectPolicy(baseDelayMillis = 20, maximumAttempts = attempts),
+            foregroundReconnectAwayMillis = 0,
+        )
+        try {
+            bridge.start()
+            withTimeout(5_000) {
+                val failure = bridge.link.first { it is LinkState.Failed || (it is LinkState.Retrying && it.delayMillis > 30_000) }
+                assertTrue((failure is LinkState.Failed) == (attempts == 0))
+                assertTrue(failure.gatewayStatus == 530)
+                assertTrue("private upstream details" !in failure.toString() && "Expected HTTP 101" !in failure.toString())
+                wake(bridge)
+                bridge.link.first { it == LinkState.Live(paired = true) }
+            }
+            assertTrue(server.requestCount == 2)
+            assertNull(error.get())
+        } finally {
+            bridge.stop()
+            scope.cancel()
+            runCatching { server.shutdown() }
+        }
+    }
+
+    @Test fun manualRetrySkipsTheSecondAddressWait() = gatewayRecovery(1) { it.reconnectNow("test") }
+
+    @Test fun foregroundRecoversGatewayAfterRetryLimit() = gatewayRecovery(0) {
+        it.appBackgrounded()
+        it.appForegrounded()
+    }
+
+    @Test fun newNetworkRecoversGatewayAfterRetryLimit() = gatewayRecovery(0) {
+        it.notifyNetworkGeneration(2, available = false)
+        assertNull(withTimeoutOrNull(150) { it.link.first { state -> state !is LinkState.Failed } })
+        it.notifyNetworkGeneration(3)
+    }
+
     @Test fun stableConnectionRestoresRetryBudgetAfterADialFailure() = runBlocking {
         val server = MockWebServer()
         server.start(InetAddress.getByName("127.0.0.1"), 0)

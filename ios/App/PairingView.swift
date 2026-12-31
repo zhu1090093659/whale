@@ -101,6 +101,8 @@ struct PairingView: View {
         DSDisclosure(
           summary: pairedSentence,
           detail: String(localized: "Pairing again is only needed after the host forgets this device."))
+      } else if model.pairingFallbackOrigin == nil {
+        DSDisclosure(summary: notConnectedSentence, detail: String(localized: "Use a full pairing link or QR code that includes the host address."))
       } else if !model.store.link.isLive {
         DSDisclosure(
           summary: notConnectedSentence,

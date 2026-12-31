@@ -15,6 +15,7 @@ struct BondLane: Sendable {
   let send: @Sendable (String) -> Bool
   var datagramLimit = 1200
   var confirmed: (@Sendable () -> Void)?
+  var retire: (@Sendable () -> Void)?
 }
 
 enum BondEvent: Sendable {
@@ -27,13 +28,19 @@ final class RouteBond {
     let lane: BondLane
     let born = Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000)
     var seenProbe = false
-    var ping = 0, sent: Int64 = 0, last: Int64 = 0, rtt: Int64 = 0, avoid: Int64 = 0
+    var avoid: Int64 = 0
+    let timing: BondTiming
+    init(lane: BondLane) {
+      self.lane = lane
+      timing = BondTiming(udp: lane.kind == .udp)
+    }
   }
   private struct Pending {
     let packet: String
     let start: Int64
     var at: Int64
     var lane: UUID
+    var repaired = false
   }
   private let key: SymmetricKey
   private var paths: [UUID: Status] = [:]
@@ -88,16 +95,24 @@ final class RouteBond {
     for edge in edges { workers.append(contentsOf: startEdge(edge, events)) }
   }
 
+  var hasRecentAutomatic: Bool {
+    let clock = now
+    return autoTask != nil && paths.values.contains {
+      $0.lane.retire != nil && $0.timing.last != 0 && clock - $0.timing.last < 10_000
+    }
+  }
+
   func pauseAutomatic() {
     // Never tear down the only remaining live lane just because the scene went inactive.
     guard !detached else { return }
     autoTask?.cancel(); autoTask = nil
   }
 
-  func refreshAutomatic(subnets: [SubnetPrefix], exchange: @escaping AutomaticDirect.Exchange) {
+  func refreshAutomatic(subnets: [SubnetPrefix], allowed: @escaping @Sendable () async -> Bool,
+                        exchange: @escaping AutomaticDirect.Exchange) {
     guard let mode = autoMode, !detached else { return }
     pauseAutomatic()
-    autoTask = AutomaticDirect(mode: mode, subnets: subnets, exchange: exchange).start(events)
+    autoTask = AutomaticDirect(mode: mode, subnets: subnets, allowed: allowed, exchange: exchange).start(events)
   }
 
   func stop() {
@@ -124,10 +139,11 @@ final class RouteBond {
     if standby, except != primary, let direct = paths[primary], direct.avoid <= clock { return direct }
     for s in paths.values {
       let lane = s.lane
-      if lane.id == except || (lane.id != primary && (s.last == 0 || clock - s.last > 25_000)) { continue }
+      if lane.id == except || (lane.id != primary && (s.timing.last == 0 || clock - s.timing.last > 25_000)) { continue }
       if lane.kind == .udp && size > lane.datagramLimit || lane.kind == .tcp && size > 65536 { continue }
       let cost: Int64 = lane.kind == .quic ? -2 : (lane.kind == .region ? 10 : (lane.id == primary ? 5 : 0))
-      let rank = (s.rtt == 0 ? 500 : s.rtt) + cost + (s.avoid > clock ? 10000 : 0)
+      let penalty: Int64 = s.avoid > clock || s.timing.suspect(clock) ? 10000 : 0
+      let rank = (s.timing.rtt == 0 ? 500 : s.timing.rtt) + cost + penalty
       if rank < score { score = rank; winner = s }
     }
     return winner
@@ -148,8 +164,8 @@ final class RouteBond {
     waiting[outgoing] = Pending(packet: data, start: now, at: now, lane: selected.lane.id)
   }
   private func probe(_ id: UUID) {
-    guard var state = paths[id] else { return }
-    pingID += 1; state.ping = pingID; state.sent = now; paths[id] = state
+    guard let state = paths[id] else { return }
+    pingID += 1; state.timing.sentProbe(pingID, at: now)
     _ = state.lane.send(packet("p", pingID))
   }
   func process(_ event: BondEvent) throws -> [String] {
@@ -158,20 +174,34 @@ final class RouteBond {
     case .down(let id): paths.removeValue(forKey: id)
     case .tick:
       let clock = now
+      let primaryLast = paths[primary]?.timing.last ?? 0
+      let canExchange = primaryLast != 0 && clock - primaryLast <= 15_000
       for (id, s) in paths {
-        if (s.lane.kind == .udp || s.lane.kind == .tcp) && clock - max(s.last, s.born) > 30000 {
+        if canExchange, let retire = s.lane.retire, s.timing.suspect(clock), clock - s.timing.last >= 12_000 {
+          paths.removeValue(forKey: id); retire(); continue
+        }
+        if (s.lane.kind == .udp || s.lane.kind == .tcp) && clock - max(s.timing.last, s.born) > 30000 {
           paths.removeValue(forKey: id); continue
         }
-        if clock - s.sent > (s.last == 0 ? 1000 : 10000) { probe(id) }
+        if s.timing.probeDue(clock) { probe(id) }
       }
       guard best(0) != nil else { throw BridgeClientError.disconnected }
+      var localRepairs = 4
       for (n, var item) in waiting {
         if clock - item.start > 12000 { throw BridgeClientError.disconnected }
-        if let state = paths[item.lane], clock - item.at < max(250, state.rtt * 3) { continue }
         let size = item.packet.utf8.count
+        if let state = paths[item.lane] {
+          if clock - item.at < state.timing.repairAfter { continue }
+          if !item.repaired, state.lane.kind == .udp, size <= 1024, localRepairs > 0,
+             state.avoid <= clock, !state.timing.suspect(clock), state.lane.send(item.packet) {
+            item.at = clock; item.repaired = true; waiting[n] = item; localRepairs -= 1; continue
+          }
+        }
         guard let other = best(size, except: item.lane) ?? (clock - item.at >= 1200 ? best(size) : nil) else { continue }
-        paths[item.lane]?.avoid = clock + 10000
-        if other.lane.send(item.packet) { item.lane = other.lane.id; item.at = clock; waiting[n] = item }
+        if other.lane.id != item.lane { paths[item.lane]?.avoid = clock + 10000 }
+        if other.lane.send(item.packet) {
+          item.lane = other.lane.id; item.at = clock; item.repaired = true; waiting[n] = item
+        }
       }
     case .receive(let id, let raw): return try receive(id, raw)
     }
@@ -188,15 +218,15 @@ final class RouteBond {
     switch f[1] {
     case "p":
       _ = state.lane.send(packet("r", n))
-      if id != primary, state.last == 0, !state.seenProbe {
+      if id != primary, state.timing.last == 0, !state.seenProbe {
         paths[id]?.seenProbe = true; probe(id)
       }
-    case "r" where n == state.ping:
-      paths[id]?.last = now; paths[id]?.ping = 0; paths[id]?.rtt = max(1, now - state.sent)
-      state.lane.confirmed?()
+    case "r":
+      if state.timing.pong(n, at: now) { state.lane.confirmed?() }
     case "a":
       if let sent = waiting.removeValue(forKey: n) {
-        used -= sent.packet.utf8.count; lastKind = state.lane.kind; lastRTT = state.rtt
+        if !sent.repaired, sent.lane == id, state.timing.receipt(sent: sent.at, at: now) { state.lane.confirmed?() }
+        used -= sent.packet.utf8.count; lastKind = state.lane.kind; lastRTT = state.timing.rtt
       }
     case "d":
       guard n < next + 256, f[4].first == "{" else { return [] }

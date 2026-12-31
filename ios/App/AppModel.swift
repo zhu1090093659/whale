@@ -76,7 +76,7 @@ final class AppModel {
     let resolved = plan.activeOrigin
     let pair = plan.pair
     activeOrigin = resolved
-    originDraft = resolved.absoluteString
+    originDraft = hosts.active == nil && resolved == Self.defaultOrigin ? "" : resolved.absoluteString
     Self.storeOrigin(resolved)
     OriginLedger.setRelay(pair.relay)
     relayOrigin = pair.relay
@@ -578,7 +578,12 @@ final class AppModel {
       probe.stop()
       Task { await client.setPairingBootstrapToken(nil) }
     }
-    guard await linkIsLive(probe, within: 25) else { throw HostPairingError.noLink(origin: address.absoluteString) }
+    guard await linkIsLive(probe, within: 25) else {
+      if let failure = probe.linkFailure, failure.gatewayStatus != nil {
+        throw HostPairingError.refused(failure.sentence)
+      }
+      throw HostPairingError.noLink(origin: address.absoluteString)
+    }
     guard await probe.pair(bootstrapToken: token) else {
       throw HostPairingError.refused(probe.errorMessage ?? String(localized: "The host did not take this code."))
     }
@@ -607,12 +612,18 @@ final class AppModel {
     await rememberPairing()
     await move(to: host.id, leaving: previous)
   }
+  var pairingFallbackOrigin: URL? {
+    if ledger.active == nil, activeOrigin == Self.defaultOrigin, Self.launchedOrigin() == nil { return nil }
+    return activeOrigin
+  }
   func pairHost(withCode raw: String) async throws {
-    let parsed = BootstrapToken.parse(raw)
+    guard let parsed = BootstrapToken.parse(raw), let address = parsed.origin ?? pairingFallbackOrigin else {
+      throw HostPairingError.missingAddress
+    }
     try await pairHost(
-      origin: (parsed?.origin ?? activeOrigin).absoluteString,
+      origin: address.absoluteString,
       token: raw,
-      relayOrigin: parsed?.relayOrigin?.absoluteString)
+      relayOrigin: parsed.relayOrigin?.absoluteString)
   }
   func forgetHost(_ id: String) async {
     guard let host = ledger.host(id: id) else { return }
@@ -1433,12 +1444,14 @@ enum HostSwitchLanding: Equatable {
   case none
 }
 enum HostPairingError: Error, Equatable, LocalizedError {
+  case missingAddress
   case unusableOrigin(String)
   case noLink(origin: String)
   case refused(String)
   case noToken
   var errorDescription: String? {
     switch self {
+    case .missingAddress: return String(localized: "Use a full pairing link or QR code that includes the host address.")
     case .unusableOrigin(let text):
       return String(
         format: NSLocalizedString("%@ is not an address this phone can dial. Scan or paste the code again.", comment: ""),

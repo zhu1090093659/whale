@@ -489,6 +489,16 @@ struct ConnectivityModuleSmokeTests {
     #expect(debouncer.flush(nowMs: 399) == nil)
     #expect(debouncer.flush(nowMs: 400) == 2)
     #expect(fp1.networkContextKey != fp2.networkContextKey)
+    let offline = NetworkEnvironmentFingerprint(
+      statusSatisfied: false, defaultInterfaceName: "en0", defaultInterfaceType: "wifi",
+      availableInterfaceTypes: ["wifi"], nonLinkLocalPrefixes: fp1.nonLinkLocalPrefixes
+    )
+    #expect(!fp1.offersNewPath(after: nil))
+    #expect(!fp1.offersNewPath(after: fp1))
+    #expect(!offline.offersNewPath(after: fp1))
+    #expect(fp1.networkContextKey == offline.networkContextKey)
+    #expect(fp1.offersNewPath(after: offline))
+    #expect(fp2.offersNewPath(after: fp1))
 
     let prefix = SubnetPrefix(cidr: "192.168.31.0/24")
     let snapshot = NetworkPathSnapshot(

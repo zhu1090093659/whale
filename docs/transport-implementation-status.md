@@ -10,6 +10,7 @@
 
 - 双端按同网段、原生公网 IPv6、STUN 辅助 IPv4 打洞的顺序尝试，原生 QUIC 仍是独立选项。默认第三方 `stun.cloudflare.com:3478` 可看到源 IP、端口和随机事务标识，不接收设备凭据及消息。宿主设置 `DSH_REMOTE_AUTO_DIRECT=lan` 只允许局域网自动 UDP，`off` 禁用本扩展；修改后需重新加载桥。手机临时选「仅中继」也不会发起自动探测。
 - Android JVM 与本地 JS 桥通过实际配对链接、设备签名、加密会话和两个独立的端口受限映射验证：无 LAN 提示的公网码、空目录、切断原 WebSocket 后读写、乱序和重复片、超大请求可靠回退、丢确认后单次写入、错误来源与事务拒绝、换网后再探测，以及关闭或限制探测。复跑见下方 `EncryptedRouteInteropTest`，自动用例仅需要 `WHALE_BRIDGE_DIR`，不请求公网。
+- [UDP 活性与恢复](../.agents/notes/implemented/bug-fix/2026-12-31-udp-path-progress-and-recovery.md)：Android 与配套桥的回环测试双向各丢一个小包，核验原路补回相同密文；切断 WebSocket 并屏蔽 UDP 探测应答后，持续 32 秒的业务往返仍保持同一写者，写操作只执行一次。另测同一网络下屏蔽旧映射，先转回可靠路径，再交换新映射恢复直连。初次协商仍需可达的已认证引导连接；只有 UDP 时不能承载超过 65536 字节的完整 `W1` 包。
 - 这不是两层物理 NAT，也不证明实际 STUN 服务、LAN、公网 IPv6、运营商或手机上的可达性。iOS 新增实现和测试在 Windows 仅作语法解析，仍需 Xcode 与物理设备验证。
 
 ## 宿主直连 QUIC 与共享 Rendezvous

@@ -7,6 +7,41 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AutomaticDirectTest {
+    @Test fun lateProbeAndFreshReceiptsKeepOneVerifiedUdpPath() {
+        val lane = BondTiming(udp = true)
+        assertEquals(false, lane.receipt(1, 2))
+        lane.sentProbe(1, 100)
+        lane.sentProbe(2, 500)
+        assertEquals(true, lane.pong(1, 600))
+        assertEquals(false, lane.pong(1, 620))
+        assertEquals(1500L, lane.repairAfter)
+        assertEquals(true, lane.receipt(650, 750))
+        assertEquals(false, lane.pong(2, 760))
+        assertEquals(750L, lane.last)
+        assertEquals(450L, lane.rtt)
+        assertEquals(false, lane.probeDue(8749))
+        assertEquals(true, lane.probeDue(8750))
+    }
+
+    @Test fun requireThreeElapsedChecksAndRejectStaleOrUnrelatedSamples() {
+        val lane = BondTiming(udp = true)
+        lane.sentProbe(1, 80)
+        assertEquals(true, lane.pong(1, 100))
+        assertEquals(250L, lane.repairAfter)
+        for (t in listOf(8100L, 9100L, 10100L)) {
+            assertEquals(true, lane.probeDue(t))
+            lane.sentProbe(t, t)
+        }
+        assertEquals(false, lane.suspect(11099))
+        assertEquals(true, lane.suspect(11100))
+        assertEquals(false, lane.pong(8100, 11101))
+        assertEquals(false, lane.pong(42, 11101))
+        assertEquals(false, lane.receipt(8000, 11101))
+        assertEquals(true, lane.pong(10100, 11102))
+        assertEquals(false, lane.suspect(11103))
+        assertEquals(true, lane.repairAfter in 251L..1500L)
+    }
+
     @Test fun onlyTheUnpinnedRelayAeadHandshakeOffersDiscovery() = kotlinx.coroutines.test.runTest {
         var pinned: String? = null
         val client = BridgeClient({ "wss://relay.test" }, { null }, EventLog(), backgroundScope,

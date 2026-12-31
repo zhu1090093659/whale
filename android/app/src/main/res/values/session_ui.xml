@@ -41,6 +41,7 @@
     <string name="connection_pair_phone">Pair this phone</string>
     <string name="connection_scan_qr">Scan QR code</string>
     <string name="connection_reconnect_attempt">Reconnect attempt %1$d: %2$s</string>
+    <string name="connection_gateway_unavailable">The gateway could not connect (HTTP %1$d). Check that the host is online and its relay is connected, then try again.</string>
     <string name="connection_scan_qr_title">Scan pairing QR</string>
     <string name="connection_close">Close</string>
     <string name="connection_frame_log">Frame log</string>
