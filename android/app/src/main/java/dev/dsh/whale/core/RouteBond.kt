@@ -53,6 +53,7 @@ internal class RouteBond(
     private val onActivity: () -> Unit = {},
     private val lowPowerMode: () -> Boolean = { false },
     private val onDiagnostic: (DirectDiagnostic) -> Unit = {},
+    private val onFailureReason: (String) -> Unit = {},
 ) : AutoCloseable {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]) + Dispatchers.IO)
     private val primary = BondLane("primary", send = primarySend)
@@ -94,12 +95,16 @@ internal class RouteBond(
     }
     private fun packet(kind: String, n: Long, data: String = ""): String =
         "W1.$kind.$n.${mac("C", kind, n, data)}.$data"
+    private fun failWith(reason: String) {
+        onFailureReason(reason)
+        fail()
+    }
     fun start() {
         scope.launch {
             try {
                 probe(primary)
                 for (event in queue) event()
-            } catch (error: Exception) { if (isActive) fail() }
+            } catch (error: Exception) { if (isActive) failWith("loop-${error.javaClass.simpleName}") }
         }
         // Faster tick improves loss recovery and direct-path handover responsiveness.
         scope.launch { while (isActive) { delay(50); queue.send(::tick) } }
@@ -177,7 +182,7 @@ internal class RouteBond(
                 if (n >= next + 256 || !data.startsWith("{")) return
                 if (n >= next && n !in buffered) {
                     used += data.length
-                    if (used > 24 * 1024 * 1024) return fail()
+                    if (used > 24 * 1024 * 1024) return failWith("recv-buffer-limit")
                     buffered[n] = data
                 }
                 lane.send(packet("a", n))
@@ -237,11 +242,11 @@ internal class RouteBond(
         val n = ++outgoing
         val raw = packet("d", n, text)
         used += raw.length
-        if (waiting.size >= 256 || used > 24 * 1024 * 1024) return@trySend fail()
-        var lane = best(raw) ?: return@trySend fail()
+        if (waiting.size >= 256 || used > 24 * 1024 * 1024) return@trySend failWith("send-buffer-limit")
+        var lane = best(raw) ?: return@trySend failWith("no-send-lane")
         if (!lane.send(raw)) {
-            lane = best(raw, lane) ?: return@trySend fail()
-            if (!lane.send(raw)) return@trySend fail()
+            lane = best(raw, lane) ?: return@trySend failWith("no-send-lane")
+            if (!lane.send(raw)) return@trySend failWith("no-send-lane")
         }
         lane.inflightBytes += raw.length
         waiting[n] = Pending(raw, now(), lane)
@@ -267,11 +272,11 @@ internal class RouteBond(
         val lowPower = lowPowerMode()
         for (lane in lanes) if (lane.timing.probeDue(now, lowPower)) probe(lane)
         warm = best("", primary) != null
-        if (primary !in lanes && !warm) return fail()
+        if (primary !in lanes && !warm) return failWith("no-live-lane")
         var localRepairs = 4
         var localRepairBytes = LOCAL_REPAIR_BYTE_BUDGET
         for (entry in waiting.values) {
-            if (now - entry.start > WAITING_TIMEOUT_MS) return fail()
+            if (now - entry.start > WAITING_TIMEOUT_MS) return failWith("waiting-timeout")
             val current = entry.lane
             if (current in lanes) {
                 if (now - entry.at < current.timing.repairAfter) continue
@@ -322,5 +327,19 @@ internal class RouteBond(
         const val UDP_SSTHRESH_BYTES = 64 * 1024
         const val MAX_UDP_CWND_BYTES = 128 * 1024
         val AVOID_BACKOFF_MS = longArrayOf(1_500L, 3_000L, 6_000L, 10_000L)
+
+        fun hasAlternatePaths(
+            offer: JsonObject,
+            localTest: Boolean,
+            standby: Boolean,
+            directDialer: DirectDialer?,
+            allowAuto: Boolean,
+        ): Boolean {
+            val hasEdges = offer.array("edges").orEmpty().take(3).any { BondEdge.parse(it as? JsonObject, localTest) != null }
+            val hasDirect = directDialer != null && DirectTarget.parse(offer.obj("direct"), localTest) != null
+            val auto = offer.string("auto")
+            val hasAuto = allowAuto && !standby && (auto == "lan" || auto == "all")
+            return hasEdges || hasDirect || hasAuto
+        }
     }
 }
