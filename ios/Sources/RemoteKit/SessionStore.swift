@@ -390,6 +390,7 @@ public final class SessionStore {
   private let credentialVault: any DeviceCredentialVault
   private let now: () -> Date
   private var signalTask: Task<Void, Never>?
+  @ObservationIgnored private var hasConnectedPaired = false
   @ObservationIgnored private var preparingOpen = false
   @ObservationIgnored private var automaticLoadGeneration: Int?
   @ObservationIgnored private var latestSnapshot = 0
@@ -687,6 +688,8 @@ public final class SessionStore {
       Task { await self.refreshPendingApprovals(reason: "new socket") }
     }
     if case .live(let isPaired) = state {
+      let reconnecting = hasConnectedPaired
+      if isPaired { hasConnectedPaired = true }
       paired = isPaired
       if !wasLive, errorMessage != nil {
         log.write("SYNC", "the link is live again; the failure from the old socket is withdrawn")
@@ -695,7 +698,10 @@ public final class SessionStore {
       if isPaired, !wasLive, selectedSessionID != nil {
         log.write("SYNC", "connected; re-aligning on the open session")
         await realign(reason: "reconnect")
-        if queueAvailable, let sessionID = selectedSessionID { _ = await refreshSessionQueue(sessionID: sessionID) }
+        // First connection establishes follow; only a replacement restores an existing queue.
+        if reconnecting, queueAvailable, let sessionID = selectedSessionID {
+          _ = await refreshSessionQueue(sessionID: sessionID)
+        }
       }
       if isPaired {
         await pumpOutbox()
@@ -3525,7 +3531,8 @@ public final class SessionStore {
   private func baselineAnswer(
     _ payload: JSONValue,
     reason: String,
-    sessionID: String
+    sessionID: String,
+    retryTimeout: Bool
   ) async throws -> JSONValue {
     var attempt = 0
     let generation = followGeneration, snapshot = latestSnapshot
@@ -3533,7 +3540,9 @@ public final class SessionStore {
       do { return try await readWire.request(ProtocolV1.Method.sessionSnapshot, payload: payload) } catch {
         let code = (error as? BridgeRequestFailure)?.bridgeFailure?.code
         var retryable = SessionHistory.isTransientBaselineRefusal(error)
-        if let failure = error as? BridgeRequestFailure, case .timeout = failure, attempt == 0 { retryable = true }
+        if retryTimeout, attempt == 0, let failure = error as? BridgeRequestFailure, case .timeout = failure {
+          retryable = true
+        }
         guard attempt < baselineRetryDelays.count, retryable, generation == followGeneration, snapshot == latestSnapshot,
               sessionID == selectedSessionID, link.isLive else { throw error }
         let delay = baselineRetryDelays[attempt]
@@ -3583,6 +3592,8 @@ public final class SessionStore {
       guard snapshot == latestSnapshot, sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive else { return }
       let pageBytes = viaRelay && hostCapabilities.contains(ProtocolV1.snapshotPageCapability)
         ? SessionHistory.relayPageBytes : SessionHistory.baselinePageBytes
+      // Never extend a cold direct open with a second timeout before showing its retry action.
+      let retryTimeout = viaRelay || !transcript.isEmpty
       let held = continuableBaseline
       let cursor = SnapshotCursor.decide(
         overlappingLoad: wasAligning,
@@ -3603,7 +3614,7 @@ public final class SessionStore {
       var payload = try await baselineAnswer(
         SessionHistory.snapshotRequest(sessionID: sessionID, maxBytes: pageBytes, sinceSeq: sinceSeq),
         reason: reason,
-        sessionID: sessionID)
+        sessionID: sessionID, retryTimeout: retryTimeout)
       guard snapshot == latestSnapshot, sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive else { return }
       if let asked = sinceSeq, SessionHistory.incrementCannotContinue(sinceSeq: asked, inSnapshot: payload) {
         log.write("SYNC", "snapshot(\(reason)) since \(asked) answered lastSeq="
@@ -3611,7 +3622,7 @@ public final class SessionStore {
         sinceSeq = nil; paintedPrefix = []; heldBaseline = nil; payload = try await baselineAnswer(
           SessionHistory.snapshotRequest(sessionID: sessionID, maxBytes: pageBytes),
           reason: reason,
-          sessionID: sessionID)
+          sessionID: sessionID, retryTimeout: retryTimeout)
       }
       let fetchMilliseconds = MonotonicClock.milliseconds(since: fetchStartedAt)
       let increment = sinceSeq != nil && SessionHistory.mode(inSnapshot: payload) == .since

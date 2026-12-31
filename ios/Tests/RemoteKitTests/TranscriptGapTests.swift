@@ -160,14 +160,16 @@ private func temporaryDirectory(_ stem: String) throws -> URL {
     #expect(calls.first?.maxBytes == 256 * 1024)
     #expect(store.transcript.first?.text == "one")
   }
-  @Test("A timeout retries once, then uses one repair surface and keeps cached rows") @MainActor
+  @Test("A relay timeout retries one small page, then uses one repair surface and keeps cached rows") @MainActor
   func transientReadRetry() async {
-    let host = GapHost(["one"])
-    let store = makeStore(host, capabilities: [])
+    let host = GapHost(["one"], viaRelay: true)
+    let store = makeStore(host, capabilities: [ProtocolV1.snapshotPageCapability])
     await store.adoptLink(.live(paired: true))
     await host.timeOut(1)
     await store.open(sessionID: "s1")
     #expect(await host.callCount() == 2)
+    let attempts = await host.calls()
+    #expect(attempts.allSatisfy { $0.maxBytes == 256 * 1024 })
     #expect(store.historyStatus == .ready)
     await host.timeOut(2)
     await store.refreshTranscript()
