@@ -24,6 +24,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -235,6 +237,9 @@ class ScreenRenderTest(private val dark: Boolean) {
 
     private fun tap(description: String) { rule.onAllNodes(hasContentDescription(description)).onFirst().performClick() }
     private fun tapText(text: String) { rule.onAllNodes(hasText(text)).onFirst().performClick() }
+    private fun inActivitySheet(text: String, substring: Boolean = false) = rule.onNode(
+        hasText(text, substring = substring) and hasAnyAncestor(hasAnyDescendant(hasText("本轮过程"))),
+    )
     private fun awaitText(text: String) {
         rule.waitUntil(5_000) { rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
     }
@@ -504,8 +509,8 @@ class ScreenRenderTest(private val dark: Boolean) {
         rule.onNode(hasText("Android 构建已通过。iOS 还在等待可用的构建机器。")).assertIsDisplayed()
         rule.onNode(spinner).assertDoesNotExist()
         shoot("conversation-folded")
-        tapText("思考过程"); awaitText("先确认名称和构建号。")
-        tapText("完成"); tapText("运行命令"); awaitText("未收到结果")
+        tap("查看完整过程：思考过程"); awaitText("先确认名称和构建号。")
+        tapText("完成"); tap("查看完整过程：运行命令"); awaitText("未收到结果")
         rule.onNode(spinner).assertDoesNotExist()
         tapText("完成"); awaitText("我先查看 CI 状态。")
     }
@@ -519,7 +524,7 @@ class ScreenRenderTest(private val dark: Boolean) {
             SessionDetailPane(sessionStore, current, "s1", "", {}, ContextBlockMode.FOLDED, {}, {}, {}, {}, {}, {}, {}, null, {})
         }
         rule.onNode(spinner).assertExists()
-        tapText("运行命令"); awaitText("本轮过程")
+        tap("查看完整过程：运行命令"); awaitText("本轮过程")
         rule.runOnIdle { current = raw.afterTurnEnd("s1", false) }
         awaitText("未收到结果")
         rule.onNode(spinner).assertDoesNotExist()
@@ -540,14 +545,13 @@ class ScreenRenderTest(private val dark: Boolean) {
             ),
         )
         showConversation(state)
-        tapText("运行代码 等 2 项")
+        tap("查看完整过程：运行代码 等 2 项")
         awaitText("本轮过程")
         assertTrue(rule.onAllNodes(hasText("已启动 1 个工具")).fetchSemanticsNodes().isEmpty())
         assertTrue(rule.onAllNodes(hasText("a.kt", substring = true)).fetchSemanticsNodes().isEmpty())
-        tapText("检查代码")
-        awaitText("已启动 1 个工具")
-        rule.waitForIdle()
-        assertTrue(rule.onAllNodes(hasText("a.kt", substring = true)).fetchSemanticsNodes().isNotEmpty())
+        inActivitySheet("检查代码").performClick()
+        inActivitySheet("已启动 1 个工具").assertExists()
+        inActivitySheet("a.kt", substring = true).assertExists()
         shoot("ptc-expanded")
     }
 
@@ -564,13 +568,14 @@ class ScreenRenderTest(private val dark: Boolean) {
             call("w2", "bash", "{\"command\":\"./gradlew test\"}", result = "", done = false),
             TranscriptItem(TranscriptItem.Kind.REASONING, thought + "\n\n" + thought, id = "live", turn = 1, streaming = true),
         ))
-        tapText("运行代码 · 运行命令 等 2 项")
-        awaitText("思考过程"); shoot("work-running")
+        awaitText("思考过程"); shoot("work-live-inline")
+        tap("查看完整过程：运行代码 · 运行命令 等 2 项")
+        inActivitySheet("思考过程").assertExists(); shoot("work-running")
     }
 
     @Test fun settledThoughtReadsAsMarkdown() {
         showConversation(workState(TranscriptItem(TranscriptItem.Kind.REASONING, thought, id = "r1", turn = 1), call("w1", "bash", "{\"command\":\"git status\"}")))
-        tapText("运行命令")
+        tap("查看完整过程：运行命令")
         tapText("思考过程"); awaitText("可以直接用")
         assertTrue(rule.onAllNodes(hasText("`GLM`", substring = true)).fetchSemanticsNodes().isEmpty())
         shoot("work-thought")
@@ -578,7 +583,7 @@ class ScreenRenderTest(private val dark: Boolean) {
 
     @Test fun programOutputIsSplitIntoFilesAndShortened() {
         showConversation(workState(call("w1", "code_run", "{\"code\":\"await tools.read({ file_path: 'packages/web/account-quota.ts' }); await tools.bash({ command: 'git status --short' })\",\"description\":\"读取额度工具\"}", result = listing)))
-        tapText("运行代码"); awaitText("本轮过程")
+        tap("查看完整过程：运行代码"); awaitText("本轮过程")
         tapText("读取额度工具"); awaitText("account-quota.ts")
         assertTrue(rule.onAllNodes(hasText("line40", substring = true)).fetchSemanticsNodes().isEmpty())
         shoot("work-code-output")
@@ -591,9 +596,56 @@ class ScreenRenderTest(private val dark: Boolean) {
             call("w2", "todo_write", "{\"todos\":[{\"content\":\"统一展开样式\",\"status\":\"completed\"},{\"content\":\"补上渲染测试\",\"status\":\"pending\"}]}"),
             call("w3", "bash", "{\"command\":\"sleep 5\"}", result = "", done = false),
         ))
-        tapText("运行命令 · 待办清单 等 3 项")
-        tapText("运行命令"); awaitText("1 test failed"); tapText("待办清单"); awaitText("补上渲染测试")
+        tap("查看完整过程：运行命令 · 待办清单 等 3 项")
+        inActivitySheet("cd android", substring = true).performClick()
+        inActivitySheet("1 test failed", substring = true).assertExists()
+        inActivitySheet("待办清单").performClick()
+        inActivitySheet("补上渲染测试").assertExists()
         shoot("work-command")
+    }
+
+    @Test fun liveStepsKeepAnExplicitlyOpenedToolVisibleWhenItFinishes() {
+        fun command(done: Boolean) = call("build", "bash", """{"command":"check build"}""",
+            result = if (done) "verification passed" else "", done = done)
+        var state by mutableStateOf(workState(command(false)))
+        page(0, bar = false) {
+            SessionDetailPane(sessionStore, state, "s1", "", {}, ContextBlockMode.FOLDED, {}, {}, {}, {}, {}, {}, {}, null, {})
+        }
+        rule.onNode(hasText("check build")).performClick()
+        rule.runOnIdle { state = workState(command(true)).afterTurnEnd("s1", false) }
+        rule.onNode(hasText("verification passed", substring = true)).assertExists()
+        shoot("work-inline-pinned")
+    }
+
+    @Test fun liveStepsStayInABoundedWindowAndCollapseAfterTheLastTool() {
+        val steps = (1..9).map { n -> call("t$n", "bash", """{"command":"inspect step $n"}""", done = n < 9) }
+        var state by mutableStateOf(workState(*steps.toTypedArray()))
+        page(0, bar = false) {
+            SessionDetailPane(sessionStore, state, "s1", "", {}, ContextBlockMode.FOLDED, {}, {}, {}, {}, {}, {}, {}, null, {})
+        }
+        awaitText("inspect step 9")
+        rule.onNode(hasText("inspect step 9")).assertIsDisplayed()
+        rule.onNode(hasText("检查各线路用量")).assertIsDisplayed()
+        shoot("work-inline-active")
+        rule.runOnIdle { state = state.afterTurnEnd("s1", false) }
+        rule.onNode(hasText("inspect step 9")).assertDoesNotExist()
+        rule.onNode(hasText("运行命令 等 9 项")).assertIsDisplayed()
+        shoot("work-inline-finished")
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w320dp-h568dp-xhdpi")
+    fun liveStepsOnANarrowScreenKeepTheFullActivityButton() {
+        val command = "./gradlew testDebugUnitTest --tests SessionUiLogicTest"
+        showConversation(workState(
+            call("t1", "bash", """{"command":"git status"}"""),
+            call("t2", "bash", """{"command":"$command"}""", done = false),
+        ))
+        rule.onNode(hasText(command)).assertIsDisplayed()
+        rule.onNode(hasContentDescription("Open full activity: Run command · 2 calls")).assertIsDisplayed()
+        shoot("work-inline-narrow-en")
+        tap("Open full activity: Run command · 2 calls")
+        awaitText("Turn activity")
     }
 
     @Test fun sessionWorkSurfaces() {

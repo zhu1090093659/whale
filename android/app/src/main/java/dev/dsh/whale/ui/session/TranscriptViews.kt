@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -119,7 +120,7 @@ import kotlinx.coroutines.launch
 private const val REMEMBERED_SURFACE_LIMIT = 24
 
 /** Past the end of any row: the list clamps it, which lands on the last row's bottom instead of its top. */
-private const val TAIL_OFFSET = 1_000_000
+internal const val TAIL_OFFSET = 1_000_000
 
 @Composable
 fun TranscriptTimeline(
@@ -181,18 +182,27 @@ fun TranscriptTimeline(
         val key = toolGroupByMember[rowKey]?.key ?: rowKey
         return displayItems.indexOfFirst { it.key == key }
     }
-    var activityKey by remember(sessionId) { mutableStateOf<String?>(null) }
+    val expansions = remember(sessionId, sessionStore) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    // Carry a choice made on a thought to its first tool before a snapshot replaces local row IDs.
+    SideEffect {
+        for ((key, choice) in expansions.toMap()) {
+            val callKey = toolGroupByMember[key]?.expansionKey ?: continue
+            if (callKey !in expansions) expansions[callKey] = choice
+        }
+    }
+    var activityKey by remember(sessionId, sessionStore) { mutableStateOf<String?>(null) }
     val activity = toolGroupByMember[activityKey] ?: toolGroups.firstOrNull { it.expansionKey == activityKey }
     LaunchedEffect(activityKey, activity == null) { if (activity == null) activityKey = null }
+    val activityRow: @Composable (TimelineItem.Row, RunEdge) -> Unit = { row, edge ->
+        TranscriptItemCard(
+            item = layout.displayItem(row), sessionStore = sessionStore, state = state, sessionId = sessionId,
+            toolActive = row.key in layout.liveKeys,
+            contextMode = contextMode, onOpenSession = onOpenSession, onOpenQuestions = onOpenQuestions,
+            onForkFromRow = onForkFromRow, edge = edge,
+        )
+    }
     if (activity != null) {
-        TurnActivitySheet(activity, onDismiss = { activityKey = null }) { row, edge ->
-            TranscriptItemCard(
-                item = layout.displayItem(row), sessionStore = sessionStore, state = state, sessionId = sessionId,
-                toolActive = row.key in layout.liveKeys,
-                contextMode = contextMode, onOpenSession = onOpenSession, onOpenQuestions = onOpenQuestions,
-                onForkFromRow = onForkFromRow, edge = edge,
-            )
-        }
+        TurnActivitySheet(activity, onDismiss = { activityKey = null }, content = activityRow)
     }
     // A tap on the text is invisible to a screen reader, so every message keeps its actions while one is exploring.
     val context = LocalContext.current
@@ -329,7 +339,11 @@ fun TranscriptTimeline(
                         if (entry.key in hiddenKeys) return@items
                         val group = toolGroupByMember[entry.key]
                         if (group != null) {
-                            ActivitySummary(group) { activityKey = group.expansionKey }
+                            ActivitySummary(
+                                group = group, expanded = group.isExpanded(expansions),
+                                setExpanded = { group.setExpanded(expansions, it) },
+                                open = { activityKey = group.expansionKey }, content = activityRow,
+                            )
                             return@items
                         }
                         Box(modifier = Modifier.padding(top = 14.dp)) { when (entry) {
@@ -859,7 +873,6 @@ private fun firstLine(text: String): String =
 @Composable
 private fun ReasoningRow(item: TranscriptItem, edge: RunEdge) {
     var expandedByHand by remember(item.id) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(item.streaming) { if (!item.streaming) expandedByHand = null }
     val expanded = item.isExpanded(expandedByHand)
     ProcessRow(
         edge = edge,
@@ -871,7 +884,7 @@ private fun ReasoningRow(item: TranscriptItem, edge: RunEdge) {
         toggleDescription = if (expanded) stringResource(R.string.session_hide_reasoning) else stringResource(R.string.session_show_reasoning),
         trailing = { if (item.streaming) RowSpinner() },
         content = if (expanded && item.text.isNotEmpty()) {
-            { ThoughtBody(text = item.text, live = item.isLiveThought) }
+            { ThoughtBody(text = item.text, live = item.isLiveThought && LocalKeepActivityOpen.current == null) }
         } else null,
     )
 }
@@ -895,12 +908,12 @@ private fun ThoughtBody(text: String, live: Boolean) {
         Modifier.fillMaxWidth()
             .drawBehind { drawRoundRect(rail, Offset(8.5.dp.toPx(), 0f), Size(2.dp.toPx(), size.height), CornerRadius(1.dp.toPx())) }
             .padding(start = 28.dp)
-            .then(if (live) Modifier.heightIn(max = 220.dp).fadedTop(WhaleTheme.colors.card) { scroll.value > 0 }.verticalScroll(scroll) else Modifier),
+            .then(if (live) Modifier.heightIn(max = ActivityWindowHeight).fadedTop(WhaleTheme.colors.card) { scroll.value > 0 }.verticalScroll(scroll) else Modifier),
     ) { MarkdownText(text, quiet = true) }
 }
 
 /** Lines leaving the top of a window dissolve instead of being cut in half. */
-private fun Modifier.fadedTop(ground: Color, active: () -> Boolean): Modifier = drawWithContent {
+internal fun Modifier.fadedTop(ground: Color, active: () -> Boolean): Modifier = drawWithContent {
     drawContent()
     if (active()) drawRect(Brush.verticalGradient(listOf(ground, ground.copy(alpha = 0f)), endY = 28.dp.toPx()), size = Size(size.width, 28.dp.toPx()))
 }

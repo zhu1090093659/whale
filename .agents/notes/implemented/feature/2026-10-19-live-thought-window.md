@@ -11,6 +11,7 @@ Status: implemented
 - **折叠规则**（`RemoteKit/Transcript.swift`）：`isExpanded(byOperator:)` → `choice ?? streaming`；新增 `isLiveThought`（只有进行中的 reasoning 行）。落定后行回到一行，点开是全文，不再是窗口。
 - **定高窗口**（`SessionDetailView.liveThoughtWindow`）：`DS.Metric.liveThoughtHeight` = 160 pt，内嵌 `ScrollView` 跟最新一行。跟随闸门复用 `ScrollFollow`（到底重新武装、只有操作者上滑才关掉），delta 到达时直接 `scrollTo` 而不做动画——每秒四次追加再叠动画只会让窗口永远落后。
 - **落定即折叠**：恢复 `onChange(of: item.streaming)`，落定时清掉手工展开；手工展开在思考中有效，思考一落定就收。
+  - 后续[运行过程窗口](../bug-fix/2026-12-31-live-activity-window.md)将定高改为限高，且只自动折叠没有手动选择的内容。
 - **DEBUG 驱动 + UI 用例**：`-WhaleReasoning <n>` / `-WhaleReasoningSettled <n>` 经 `SessionStore` 的 DEBUG 种子方法写出"还在增长"的思考（内部仍走 `appendStreaming` 与 `settleStreamingRows` 这两条真实规则），新增 `Remote/UITests/ReasoningRowUITests.swift`。
 
 ## Alternatives considered

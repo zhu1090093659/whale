@@ -589,6 +589,14 @@ data class ToolRunGroup(val key: String, val members: List<TimelineItem.Row>, va
     val expansionKey: String = members.firstOrNull { it.item.callId.isNotEmpty() }
         ?.let { "call/${it.item.callId}" } ?: key
     val toolCount: Int get() = members.count { it.item.card != null }
+
+    // A thought can acquire its first call ID later; a snapshot can then replace every row ID.
+    fun isExpanded(choices: Map<String, Boolean>): Boolean = choices[expansionKey] ?: choices[key] ?: running
+
+    fun setExpanded(choices: MutableMap<String, Boolean>, expanded: Boolean) {
+        choices[key] = expanded
+        choices[expansionKey] = expanded
+    }
 }
 
 data class ActivityLayout(val groups: List<ToolRunGroup>, val liveKeys: Set<String>) {

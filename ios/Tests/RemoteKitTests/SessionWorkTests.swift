@@ -84,6 +84,37 @@ import Testing
     #expect(next.streaming)
   }
 
+  @Test func activityOnlyAutoFoldsWhenTheReaderHasNotChosen() throws {
+    let thought = TranscriptItem(kind: .reasoning, text: "checking", streaming: true, turn: 1)
+    func tool(_ call: String) -> TranscriptItem {
+      TranscriptItem(kind: .toolCall, text: "{}", callID: call,
+                     card: ToolCard(name: "bash", summary: "ls", status: .running), turn: 1)
+    }
+    func run(_ items: [TranscriptItem], active: Bool = true) throws -> TranscriptActivityRun {
+      let layout = ActivityLayout(rows: items, boundaries: [], context: .folded, turnActive: active)
+      return try #require(layout.runs[items[0].id])
+    }
+    var choices: [String: Bool] = [:]
+    let live = try run([thought])
+    let growing = try run([thought, tool("first")])
+    let ended = try run([tool("first")], active: false)
+    #expect(live.isExpanded(in: choices))
+    #expect(growing.isExpanded(in: choices))
+    #expect(!ended.isExpanded(in: choices))
+    live.setExpanded(false, in: &choices)
+    #expect(!growing.isExpanded(in: choices))
+    growing.setExpanded(true, in: &choices)
+    #expect(ended.isExpanded(in: choices))
+    let reply = TranscriptItem(kind: .assistant, text: "answer", turn: 1)
+    let next = tool("next")
+    let layout = ActivityLayout(rows: [tool("first"), reply, next], boundaries: [], context: .folded, turnActive: true)
+    let first = try #require(layout.activity(matching: growing.id))
+    #expect(!first.isRunning && first.isExpanded(in: choices))
+    #expect(!first.isExpanded(in: [:]))
+    #expect(layout.runs[next.id]?.isExpanded(in: choices) == true)
+    #expect(layout.runs[reply.id] == nil)
+  }
+
   @Test func openQuestionStaysOutsideActivityUntilSettled() {
     let ask = TranscriptItem(kind: .toolCall, text: "{}", callID: "q", card: ToolCard(name: "ask_user_question", summary: "choose"))
     let open = ActivityLayout(rows: [ask], boundaries: [], context: .folded, questionCalls: ["q"])

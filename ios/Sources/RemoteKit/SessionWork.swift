@@ -92,6 +92,16 @@ public struct TranscriptActivityRun: Sendable, Identifiable {
   public let members: [TranscriptItem]
   public let liveIDs: Set<UUID>
   public var isRunning: Bool { members.contains { liveIDs.contains($0.id) } }
+
+  // A thought can gain a call ID, and a later snapshot can replace its local row ID.
+  public func isExpanded(in choices: [String: Bool]) -> Bool {
+    choices[id] ?? members.first.flatMap { choices[$0.id.uuidString] } ?? isRunning
+  }
+
+  public func setExpanded(_ expanded: Bool, in choices: inout [String: Bool]) {
+    if let head = members.first { choices[head.id.uuidString] = expanded }
+    choices[id] = expanded
+  }
 }
 
 /// Keep row identities for turn jumps, history restoration and tail following, even when the target is folded.

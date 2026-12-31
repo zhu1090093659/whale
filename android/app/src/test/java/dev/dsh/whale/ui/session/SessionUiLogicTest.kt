@@ -748,6 +748,21 @@ class SessionUiLogicTest {
         assertEquals("2 approvals are waiting", approvalHeadline(twoApprovals))
     }
 
+    @Test fun activityExpansionFollowsRunningUntilOverriddenEvenAsAThoughtGainsACall() {
+        val thought = TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.REASONING, "thinking", id = "thought", streaming = true))
+        val call = TimelineItem.Row(TranscriptItem(TranscriptItem.Kind.TOOL_CALL, "{}", id = "t", callId = "c"))
+        val choices = mutableMapOf<String, Boolean>()
+        val live = ToolRunGroup(thought.key, listOf(thought), running = true)
+        assertTrue(live.isExpanded(choices))
+        assertFalse(live.copy(running = false).isExpanded(choices))
+        live.setExpanded(choices, false)
+        val extended = live.copy(members = listOf(thought, call))
+        assertFalse(extended.isExpanded(choices))
+        extended.setExpanded(choices, true)
+        assertTrue(extended.copy(key = "snapshot", running = false).isExpanded(choices))
+        assertFalse(ToolRunGroup("other", listOf(thought), running = false).isExpanded(choices))
+    }
+
     @Test
     fun activityFoldsOnlyProcessRowsButOnlyTheCurrentUnfinishedPhaseAnimates() {
         fun tool(id: String, running: Boolean = false) = TimelineItem.Row(

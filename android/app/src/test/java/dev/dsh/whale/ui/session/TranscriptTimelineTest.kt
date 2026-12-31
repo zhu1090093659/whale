@@ -11,6 +11,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -18,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.core.LinkState
@@ -102,7 +105,7 @@ class TranscriptTimelineTest {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun activityOpensOnlyOnTapAndSurvivesUpdatesUntilDismissed() {
+    @Test fun activityFollowsWorkUntilTheReaderOverridesIt() {
         fun tool(id: String, running: Boolean = false) = TranscriptItem(
             TranscriptItem.Kind.TOOL_CALL, "", id = id, callId = id,
             card = ToolCard("bash", id, status = if (running) ToolCard.Status.RUNNING else ToolCard.Status.OK),
@@ -113,18 +116,24 @@ class TranscriptTimelineTest {
         var state by mutableStateOf(reply(1, "").copy(selectedSessionId = "s", turnRunning = true, transcript = start + tool("two", running = true)))
         rule.setContent { TranscriptTimeline(store, state, "s", ContextBlockMode.FOLDED, {}, {}, {}) }
         fun thought() = rule.onNodeWithText("text of thought")
+        thought().assertIsDisplayed()
+        rule.runOnIdle { state = state.copy(transcript = start + tool("two")) }
+        thought().assertDoesNotExist()
+        rule.runOnIdle { state = state.copy(transcript = start + tool("two", running = true)) }
+        thought().assertIsDisplayed()
+        header(2).performClick()
         thought().assertDoesNotExist()
         header(2).performClick()
         thought().assertIsDisplayed()
         rule.runOnIdle { state = state.copy(transcript = start + tool("two")) }
         thought().assertIsDisplayed()
-        // An open sheet follows the same call when the host replaces all local row IDs.
+        // A manually opened group follows the same call when the host replaces all local row IDs.
         val firstTwo = (start + tool("two")).map { it.copy(id = "snapshot-${it.id}") }
         rule.runOnIdle { state = state.copy(turnRunning = true, transcript = firstTwo + tool("three", running = true)) }
         rule.onNodeWithText("three").assertIsDisplayed()
         rule.runOnIdle { state = state.copy(transcript = firstTwo + tool("three") + row("next", TranscriptItem.Kind.ASSISTANT).item) }
         thought().assertIsDisplayed()
-        rule.onNodeWithText(context.getString(R.string.session_activity_done)).performClick()
+        header(3).performClick()
         thought().assertDoesNotExist()
         header(3).assertIsDisplayed()
         rule.onNodeWithText("text of next").assertIsDisplayed()
@@ -137,13 +146,65 @@ class TranscriptTimelineTest {
         header(3).performClick()
         thought().assertIsDisplayed()
         rule.onNodeWithText("text of next").assertIsDisplayed()
-        rule.onNodeWithText(context.getString(R.string.session_activity_done)).performClick()
+        header(3).performClick()
         val prompt = row("new", TranscriptItem.Kind.USER, source = "user").item
         rule.runOnIdle { state = state.copy(transcript = state.transcript + prompt + tool("six") + tool("seven")) }
         header(3).assertIsDisplayed()
         rule.onAllNodesWithText(context.getString(R.string.session_activity_more, context.getString(R.string.session_tool_kind_command), 2))
             .assertCountEquals(2)
         rule.onNodeWithText("text of new").assertIsDisplayed()
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun scrollingUpPausesTheActivityWindowUntilTheReaderReturnsToItsTail() {
+        fun steps(count: Int) = reply(1, "").copy(
+            selectedSessionId = "s", turnRunning = true,
+            transcript = (1..count).map { number ->
+                TranscriptItem(TranscriptItem.Kind.TOOL_CALL, "", id = "t$number", callId = "c$number",
+                    card = ToolCard("bash", "step $number", status = if (number == count) ToolCard.Status.RUNNING else ToolCard.Status.OK))
+            },
+        )
+        var state by mutableStateOf(steps(8))
+        rule.setContent { TranscriptTimeline(store, state, "s", ContextBlockMode.FOLDED, {}, {}, {}) }
+        val window = rule.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasScrollToIndexAction()))
+        rule.onNodeWithText("step 8").assertIsDisplayed()
+        window.performTouchInput { swipeDown() }
+        rule.onNodeWithText("step 1").assertIsDisplayed()
+        rule.runOnIdle { state = steps(9) }
+        rule.onNodeWithText("step 1").assertIsDisplayed()
+        rule.onNodeWithText("step 9").assertIsNotDisplayed()
+        window.performTouchInput { swipeUp() }
+        rule.onNodeWithText("step 9").assertIsDisplayed()
+        rule.runOnIdle { state = steps(10) }
+        rule.onNodeWithText("step 10").assertIsDisplayed()
+    }
+
+    @Test fun openingALiveThoughtByHandOutlivesCompletionButNotChangingSession() {
+        val thought = TranscriptItem(TranscriptItem.Kind.REASONING, "live thought", id = "r", streaming = true)
+        var state by mutableStateOf(reply(1, "").copy(selectedSessionId = "s", turnRunning = true, transcript = listOf(thought)))
+        rule.setContent { TranscriptTimeline(store, state, state.selectedSessionId!!, ContextBlockMode.FOLDED, {}, {}, {}) }
+        val label = RuntimeEnvironment.getApplication().getString(R.string.session_reasoning_label)
+        rule.onNodeWithText("live thought").assertIsDisplayed()
+        rule.onNodeWithText(label).performClick()
+        rule.onNodeWithText("live thought").assertDoesNotExist()
+        rule.onNodeWithText(label).performClick()
+        rule.runOnIdle { state = state.copy(turnRunning = false, transcript = listOf(thought.copy(streaming = false))) }
+        rule.onNodeWithText("live thought").assertIsDisplayed()
+        // The first call arrives after the choice; the host can replace the thought and call IDs on settlement.
+        val tool = TranscriptItem(TranscriptItem.Kind.TOOL_CALL, "", id = "c", callId = "first",
+            card = ToolCard("bash", "list source", status = ToolCard.Status.RUNNING))
+        rule.runOnIdle { state = state.copy(turnRunning = true, transcript = state.transcript + tool) }
+        rule.onNodeWithText("list source").assertIsDisplayed()
+        rule.runOnIdle {
+            state = state.copy(turnRunning = false, transcript = listOf(
+                thought.copy(id = "host-r", streaming = false),
+                tool.copy(id = "host-c", card = ToolCard("bash", "list source")),
+            ))
+        }
+        rule.onNodeWithText("list source").assertIsDisplayed()
+        rule.runOnIdle { state = state.copy(selectedSessionId = "other") }
+        rule.onNodeWithText("live thought").assertDoesNotExist()
+        rule.onNodeWithText("list source").assertDoesNotExist()
     }
 
     @Test fun neighbouringWorkSharesOneBlockAndSpeechBreaksIt() {

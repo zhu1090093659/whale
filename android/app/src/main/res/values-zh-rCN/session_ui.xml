@@ -313,6 +313,7 @@
     <string name="session_queued_after_turn">发送中，等待宿主接收。</string>
     <string name="session_tools_started">已启动 %1$d 个工具</string>
     <string name="session_turn_activity">本轮过程</string>
+    <string name="session_open_activity">查看完整过程：%1$s</string>
     <string name="session_activity_steps">过程 · %1$d 步</string>
     <string name="session_activity_more">%1$s 等 %2$d 项</string>
     <string name="session_activity_unconfirmed">未收到结果</string>

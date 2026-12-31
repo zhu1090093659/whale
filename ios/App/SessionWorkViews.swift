@@ -72,12 +72,57 @@ struct SessionChecklist: View {
   }
 }
 
+/// Keep short runs at their natural height. Only the reader, not growing content, stops tail following.
+struct ActivityWindow<Content: View>: View {
+  let running: Bool
+  @Binding var follows: ScrollFollow
+  @ViewBuilder var content: () -> Content
+  @Environment(\.widthClass) private var widthClass
+  @Namespace private var tail
+  @State private var contentHeight: CGFloat?
+  @State private var atTail = true
+  @State private var operatorMoving = false
+
+  var body: some View {
+    let limit = DS.Metric.liveThoughtHeight(for: widthClass)
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          content()
+          Color.clear.frame(height: DS.Space.xxs).id(tail)
+        }
+      }
+      .frame(height: min(limit, contentHeight ?? limit))
+      .scrollBounceBehavior(.basedOnSize)
+      .defaultScrollAnchor(running ? .bottom : .top, for: .initialOffset)
+      .onScrollGeometryChange(for: Bool.self) { geometry in
+        geometry.contentOffset.y >= geometry.contentSize.height - geometry.containerSize.height - 16
+      } action: { _, value in
+        atTail = value
+        follows.reconcile(atTail: value, operatorMoving: operatorMoving)
+      }
+      .onScrollPhaseChange { _, phase in
+        operatorMoving = phase == .interacting || phase == .decelerating
+        follows.reconcile(atTail: atTail, operatorMoving: operatorMoving)
+      }
+      .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+        guard height > 0 else { return }
+        contentHeight = height
+        if running && follows.followsTail && !operatorMoving { proxy.scrollTo(tail, anchor: .bottom) }
+      }
+    }
+  }
+}
+
 struct ActivitySummary: View {
   let activity: TranscriptActivityRun
+  let sessionID: String
+  @Binding var choices: [String: Bool]
   let open: () -> Void
+  @State private var follows = ScrollFollow()
   private var label: String {
     let cards = activity.members.compactMap(\.card)
-    if activity.members.count == 1, activity.members.first?.kind == .reasoning { return String(localized: "Reasoning") }
+    if singleThought != nil { return String(localized: "Reasoning") }
     if activity.members.count == 1, cards.isEmpty { return String(localized: "Turn activity") }
     if cards.isEmpty { return String(localized: "Activity · \(activity.members.count) steps") }
     var names: [String] = []
@@ -95,19 +140,63 @@ struct ActivitySummary: View {
     if activity.members.contains(where: { $0.card?.status == .running }) { return String(localized: "No result received") }
     return String(localized: "finished")
   }
+  private var singleThought: TranscriptItem? {
+    guard activity.members.count == 1, activity.members.first?.kind == .reasoning else { return nil }
+    return activity.members.first
+  }
+  private var expanded: Bool { activity.isExpanded(in: choices) }
   var body: some View {
-    Button(action: open) {
+    VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: DS.Space.s) {
-        if activity.isRunning { ProgressView().controlSize(.mini) } else { DSGlyph(.bookStack) }
-        Text(label).font(DS.Typography.l2).lineLimit(1)
-        if activity.members.contains(where: { $0.isError || $0.card?.status == .failed }) {
-          DSGlyph(.warningTriangle, size: 14).foregroundStyle(DSColor.danger).accessibilityLabel(Text("failed"))
+        Button {
+          if !expanded { follows.follow() }
+          activity.setExpanded(!expanded, in: &choices)
+        } label: {
+          HStack(spacing: DS.Space.s) {
+            if activity.isRunning && (!expanded || singleThought != nil) {
+              ProgressView().controlSize(.mini)
+            } else { DSGlyph(.bookStack) }
+            Text(label).font(DS.Typography.l2).lineLimit(1)
+            if activity.members.contains(where: { $0.isError || $0.card?.status == .failed }) {
+              DSGlyph(.warningTriangle, size: 14).foregroundStyle(DSColor.danger).accessibilityLabel(Text("failed"))
+            }
+            DSFoldChevron(isOpen: expanded, tone: .tertiaryLabel).accessibilityHidden(true)
+          }
+          .foregroundStyle(DSColor.secondaryLabel)
+          .frame(maxWidth: .infinity, minHeight: DS.Metric.tapTarget, alignment: .leading).contentShape(Rectangle())
         }
-        DSGlyph(.navArrowRight, size: 13)
+        .buttonStyle(.plain).accessibilityValue(Text(status))
+        .accessibilityHint(expanded ? String(localized: "Collapse") : String(localized: "Expand"))
+        DSIconButton(
+          icon: .openNewWindow, accessibilityLabel: String(localized: "Open full activity: \(label)"),
+          tint: DSColor.secondaryLabel, action: open
+        )
       }
-      .foregroundStyle(DSColor.secondaryLabel).frame(minHeight: DS.Metric.tapTarget).contentShape(Rectangle())
+      if expanded {
+        ActivityWindow(running: activity.isRunning, follows: $follows) {
+          if let thought = singleThought {
+            DSMarkdown(thought.text, level: .l2).dsLeading()
+          } else {
+            ForEach(activity.members) { item in
+              ActivityStep(
+                item: item, sessionID: sessionID, last: item.id == activity.members.last?.id,
+                active: activity.liveIDs.contains(item.id), singleInlineStep: activity.members.count == 1,
+                keepOpen: {
+                  follows.leave()
+                  activity.setExpanded(true, in: &choices)
+                }
+              )
+            }
+          }
+        }
+        .accessibilityIdentifier(singleThought == nil ? "activity-window" : "live-thought-window")
+      }
     }
-    .buttonStyle(.plain).accessibilityValue(Text(status)).accessibilityHint(Text("Turn activity"))
+    .onChange(of: activity.id, initial: true) {
+      if choices[activity.id] == nil, let head = activity.members.first, let choice = choices[head.id.uuidString] {
+        choices[activity.id] = choice
+      }
+    }
   }
 }
 
@@ -145,7 +234,10 @@ private struct ActivityStep: View {
   let sessionID: String
   let last: Bool
   let active: Bool
-  @State private var expanded = false
+  var singleInlineStep = false
+  var keepOpen: (() -> Void)? = nil
+  @State private var expandedByHand: Bool?
+  private var expanded: Bool { expandedByHand ?? (keepOpen != nil && active && item.isLiveThought) }
   @Environment(AppModel.self) private var model
   private var label: String {
     if let card = item.card { return NSLocalizedString(card.title, comment: "") }
@@ -163,18 +255,26 @@ private struct ActivityStep: View {
       ContextBlockRow(context: block)
     } else {
       VStack(alignment: .leading, spacing: DS.Space.s) {
-        Button { expanded.toggle() } label: {
+        Button {
+          if !expanded { keepOpen?() }
+          expandedByHand = !expanded
+        } label: {
           HStack(alignment: .top, spacing: DS.Space.s) {
             DSGlyph(item.card?.kind.glyph ?? (item.kind == .reasoning ? .chatLines : .infoCircle))
               .frame(width: DS.Metric.statusSlot).padding(.top, DS.Space.xs)
             VStack(alignment: .leading, spacing: DS.Space.xs) {
-              Text(label).font(DS.Typography.l3)
-              Text(summary).font(DS.Typography.l2).foregroundStyle(item.card == nil ? DSColor.secondaryLabel : DSColor.onSurface)
-                .lineLimit(item.card?.kind == .command ? 8 : 2).dsLeading()
+              if !singleInlineStep || item.card == nil || item.card?.kind == .other || summary.isEmpty {
+                Text(label).font(DS.Typography.l3)
+              }
+              if !expanded || item.card != nil {
+                Text(summary).font(DS.Typography.l2).foregroundStyle(item.card == nil ? DSColor.secondaryLabel : DSColor.onSurface)
+                  .lineLimit(item.card?.kind == .command ? 8 : 2)
+              }
               if !active && item.card?.status == .running {
                 Text("No result received").font(DS.Typography.l4).foregroundStyle(DSColor.secondaryLabel)
               }
             }
+            .dsLeading()
             if item.isError { DSGlyph(.warningTriangle).foregroundStyle(DSColor.danger) }
             if active { ProgressView().controlSize(.mini) }
             if let timing = item.timing {
