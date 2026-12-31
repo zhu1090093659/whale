@@ -1602,7 +1602,7 @@ struct DirectUpgradeTests {
     let initialWriter = await client.currentWriterGeneration()
     try? await Task.sleep(for: .milliseconds(500))
     let answer = try await client.request(ProtocolV1.Method.sessionList)
-    #expect(answer["sessions"]?.arrayValue.isEmpty == true)
+    #expect(answer["sessions"]?.arrayValue?.isEmpty == true)
     #expect(await client.currentWriterGeneration() == initialWriter)
     #expect(hub.bondRequests == 1)
     #expect(await waitForCondition { hub.sawEarlyPong })
