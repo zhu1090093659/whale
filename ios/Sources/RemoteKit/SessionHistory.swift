@@ -71,7 +71,7 @@ public enum SnapshotCursor {
 
 public enum HistoryPagerStart {
   public enum Basis: String, Equatable, Sendable {
-    case deepOptimistic, legacyHost, legacyBudget, legacyEnded
+    case hostMore, deepCheck, legacyUnknown, legacyBudget, legacyEnded
   }
   public struct Start: Equatable, Sendable {
     public let hasMore: Bool
@@ -79,11 +79,12 @@ public enum HistoryPagerStart {
   }
   public static func initial(
     hostServesDeep: Bool,
-    hostHasMore: Bool,
+    hostHasMore: Bool?,
     budgetLimited: Bool
   ) -> Start {
-    if hostServesDeep { return Start(hasMore: true, basis: .deepOptimistic) }
-    if hostHasMore { return Start(hasMore: true, basis: .legacyHost) }
+    if hostHasMore == true { return Start(hasMore: true, basis: .hostMore) }
+    if hostServesDeep { return Start(hasMore: false, basis: .deepCheck) }
+    if hostHasMore == nil { return Start(hasMore: true, basis: .legacyUnknown) }
     if budgetLimited { return Start(hasMore: true, basis: .legacyBudget) }
     return Start(hasMore: false, basis: .legacyEnded)
   }
@@ -92,6 +93,7 @@ public enum HistoryPagerStart {
 public enum SessionHistory {
   public static let baselinePageBytes = 1536 * 1024
   public static let historyPageBytes = 2 * 1024 * 1024
+  static let checkBytes = 64 * 1024
   public static func request(
     sessionID: String,
     before: JSONValue?,
@@ -225,8 +227,11 @@ public struct HistoryPager: Sendable, Equatable {
   public private(set) var unsupported: Bool
   public private(set) var inFlight: Bool
   private var asked: Set<JSONValue>
-  public init(oldestCursor: JSONValue?, hasMore: Bool, method: HistoryMethod = .legacy) {
-    self.oldestCursor = oldestCursor; self.hasMore = hasMore && oldestCursor != nil
+  let needsCheck: Bool
+  public init(oldestCursor: JSONValue?, hasMore: Bool, method: HistoryMethod = .legacy, checkDeep: Bool = false) {
+    let canPage = oldestCursor != nil && oldestCursor != .int(0)
+    self.oldestCursor = oldestCursor; self.hasMore = hasMore && canPage
+    self.needsCheck = checkDeep && canPage
     self.method = method; self.unsupported = false; self.inFlight = false
     self.asked = []
   }

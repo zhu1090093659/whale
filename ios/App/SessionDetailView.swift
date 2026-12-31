@@ -1057,9 +1057,7 @@ struct SessionDetailView: View {
       .onChange(of: showingTurns) { _, showing in
         guard showing else { return }
         turnExcerpts = Self.excerpts(of: anchors, in: model.store.transcript)
-        if model.store.canLoadOlderHistory {
-          Task { await model.store.loadEntireHistory() }
-        }
+        Task { await model.store.loadEntireHistory() }
       }
   }
   private func applyTranscriptTurnSheet<Content: View>(_ content: Content, proxy: TranscriptProxy) -> some View {

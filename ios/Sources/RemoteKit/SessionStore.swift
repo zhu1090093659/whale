@@ -395,6 +395,7 @@ public final class SessionStore {
   private var titlesAsked: Set<String> = []
   private var titleReaskedAtTurnEnd: String?
   private var pager = HistoryPager(oldestCursor: nil, hasMore: false)
+  @ObservationIgnored private var historyCheck: Task<Void, Never>?
   private var openInFlightSessionID: String?
   private var paintedPrefix: [TranscriptItem] = []
   private var lastCachedRowCount = -1
@@ -620,6 +621,7 @@ public final class SessionStore {
     }
   }
   public func stop() {
+    cancelHistoryCheck()
     signalTask?.cancel()
     signalTask = nil
     Task { await client.stop() }
@@ -652,6 +654,7 @@ public final class SessionStore {
       dropTurnStall("the link is down")
       disarmTurnWatch()
       followGeneration &+= 1
+      cancelHistoryCheck()
       attachmentFetches.removeAll(); attachmentFailures.removeAll()
       toolImages.onLinkDown()
       if let held = resident {
@@ -1508,8 +1511,10 @@ public final class SessionStore {
     defer { if openInFlightSessionID == sessionID { openInFlightSessionID = nil } }
     if let resumed = resumableResident(for: sessionID) {
       let outgoing = selectedSessionID == sessionID ? nil : captureResident()
+      cancelHistoryCheck()
       install(resumed.state)
       resident = outgoing; selectedSessionID = sessionID
+      checkHistoryIfNeeded()
       restoreRosterThreads()
       turnActivity.closeTurn()
       dropTurnStall("the page was switched")
@@ -1635,6 +1640,7 @@ public final class SessionStore {
     userMessages.reset()
   }
   private func resetHistory(sessionID: String?) {
+    cancelHistoryCheck()
     historyStatus = .loading; historyExplanation = nil; emptyByDesign = false; olderHistoryNote = nil; historyAnchor = nil
     pager = HistoryPager(oldestCursor: nil, hasMore: false)
     historySessionID = sessionID
@@ -3539,6 +3545,7 @@ public final class SessionStore {
       }
       inFlightLoadCount = max(0, inFlightLoadCount - 1)
       aligning = inFlightLoadCount > 0
+      if landed, sessionID == selectedSessionID, startFollowGeneration == followGeneration { checkHistoryIfNeeded() }
     }
     do {
       let fetchStartedAt = MonotonicClock.now()
@@ -3685,15 +3692,15 @@ public final class SessionStore {
       let answeredPayload = payload
       let answerBytes = await Self.offMainActor { (try? answeredPayload.encodeUTF8())?.count ?? 0 }
       // CE-16: re-check selectedSessionID after offMainActor suspension before mutating pager.
-      guard sessionID == selectedSessionID else {
+      guard sessionID == selectedSessionID, startFollowGeneration == followGeneration, link.isLive else {
         log.write("SYNC", String(format: "snapshot(%@) finished off-main for a session no longer open; pager left untouched", reason))
         return
       }
-      let hostHasMore = SessionHistory.hasMore(inSnapshot: payload) ?? true
+      let hostHasMore = SessionHistory.hasMore(inSnapshot: payload)
       let budgetLimited = SessionHistory.pageWasBudgetLimited(
         responseBytes: answerBytes,
         maxBytes: SessionHistory.baselinePageBytes,
-        hostHasMore: hostHasMore)
+        hostHasMore: hostHasMore != false)
       let servesDeep = hostCapabilities.contains(ProtocolV1.deepHistoryCapability)
         && !legacyHistorySessions.contains(sessionID)
       let start = HistoryPagerStart.initial(
@@ -3702,18 +3709,21 @@ public final class SessionStore {
         budgetLimited: budgetLimited)
       // RK-08: do not clobber an in-flight loadOlderHistory pager for this same session.
       if !(loadingOlderHistory && historySessionID == sessionID) {
+        cancelHistoryCheck()
         pager = HistoryPager(
           oldestCursor: landing.prefix.first?.seq.map { .int($0) }
             ?? SessionHistory.oldestCursor(inSnapshot: payload),
           hasMore: start.hasMore,
-          method: legacyHistorySessions.contains(sessionID) ? .legacy : .deep
+          method: legacyHistorySessions.contains(sessionID) ? .legacy : .deep,
+          checkDeep: start.basis == .deepCheck
         )
         historySessionID = sessionID
       }
       let percent = SessionHistory.baselinePageBytes > 0
         ? Int(Double(answerBytes) / Double(SessionHistory.baselinePageBytes) * 100)
         : 0
-      log.write("SYNC", "pager(\(reason)): basis=\(start.basis.rawValue) " + "hostHasMore=\(hostHasMore ? "yes" : "no") "
+      let more = hostHasMore.map { $0 ? "yes" : "no" } ?? "unknown"
+      log.write("SYNC", "pager(\(reason)): basis=\(start.basis.rawValue) hostHasMore=\(more) "
         + "answer=\(answerBytes)/\(SessionHistory.baselinePageBytes)B (\(percent)%) "
         + "budgetLimited=\(budgetLimited ? "yes" : "no") " + "canLoadOlder=\(canLoadOlderHistory ? "yes" : "no") "
         + "method=\(pager.method == .deep ? "deep" : "legacy") " + "unsupported=\(pager.unsupported ? "yes" : "no")")
@@ -3747,16 +3757,59 @@ public final class SessionStore {
   }
 
   // MARK: - Older pages
+  private func cancelHistoryCheck() {
+    historyCheck?.cancel()
+    historyCheck = nil
+  }
+  private nonisolated static func hasEarlierMessages(
+    wire: any SessionReadTransport, sessionID: String, before: JSONValue
+  ) async throws -> Bool {
+    var cursor = before
+    var seen: Set<JSONValue> = [before]
+    for _ in 0..<EarlierHistory.maximumAutomaticPages {
+      try Task.checkCancellation()
+      let payload = try await wire.request(ProtocolV1.Method.sessionHistoryDeep,
+        payload: SessionHistory.request(sessionID: sessionID, before: cursor, maxBytes: SessionHistory.checkBytes))
+      let page = SessionHistory.page(from: payload)
+      if !page.items.isEmpty { return true }
+      guard let next = page.nextBefore, next != .null, next != .int(0), seen.insert(next).inserted else { return false }
+      cursor = next
+    }
+    return true
+  }
+  // A complete follow window may still have older durable messages. Check it without moving the pager.
+  private func checkHistoryIfNeeded() {
+    guard historyCheck == nil, link.isLive, let sessionID = selectedSessionID,
+          sessionID == historySessionID, pager.needsCheck, let cursor = pager.oldestCursor else { return }
+    let generation = followGeneration
+    let wire = readWire
+    historyCheck = Task { [weak self] in
+      let available: Bool?
+      do {
+        available = try await SessionStore.hasEarlierMessages(wire: wire, sessionID: sessionID, before: cursor)
+      } catch {
+        available = SessionHistory.isUnsupported(error) ? false : nil
+      }
+      guard !Task.isCancelled, let self, self.followGeneration == generation, self.link.isLive,
+            self.selectedSessionID == sessionID, self.historySessionID == sessionID,
+            self.pager.needsCheck, self.pager.oldestCursor == cursor else { return }
+      self.historyCheck = nil
+      self.pager = HistoryPager(oldestCursor: cursor, hasMore: available != false, method: .deep)
+      if available == nil { self.olderHistoryNote = SessionStore.olderHistoryFailedNote }
+    }
+  }
   public var canLoadOlderHistory: Bool { pager.hasMore && !pager.unsupported }
   public private(set) var loadingOlderHistory = false
   public private(set) var loadingEntireHistory = false
   public func loadEntireHistory(maxPages: Int = 400) async {
-    guard link.isLive, selectedSessionID != nil, !loadingEntireHistory else { return }
+    guard let sessionID = selectedSessionID else { return }
+    await historyCheck?.value
+    guard link.isLive, sessionID == selectedSessionID, canLoadOlderHistory, !loadingEntireHistory else { return }
     loadingEntireHistory = true
     defer { loadingEntireHistory = false }
     var pages = 0
     // CE-16: do not exit early when an intermediate page had 0 rendered rows but advanced oldestCursor.
-    while pages < maxPages, canLoadOlderHistory {
+    while pages < maxPages, canLoadOlderHistory, selectedSessionID == sessionID {
       let beforeCount = transcript.count
       let beforeCursor = pager.oldestCursor
       await loadOlderHistory()

@@ -151,6 +151,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -412,6 +413,33 @@ class ScreenRenderTest(private val dark: Boolean) {
     }
 
     @Test fun conversationPage() { showConversation(conversation); shoot("conversation") }
+
+    @Test fun firstExchangeDoesNotOfferOlderMessagesOnADeepHistoryHost() {
+        val bridge = FakeSessionBridge()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val store = SessionStore(bridge, scope)
+        try {
+            bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, json("""
+                {"lastSeq":12,"hasMore":false,"turns":[{"entries":[
+                  {"seq":8,"type":"user/message","data":{"text":"这是这场会话的第一条消息。","source":{"kind":"user"}}},
+                  {"seq":12,"type":"assistant/message","data":{"turn":1,"message":{"content":[{"type":"text","text":"已收到。"}]}}}
+                ]}]}
+            """))
+            bridge.goLive(capabilities = setOf(ProtocolV1.Capability.DEEP_HISTORY))
+            runBlocking { store.open("s1") }
+            assertEquals(1, bridge.callsTo(ProtocolV1.Method.SESSION_HISTORY_DEEP).size)
+            showConversation(store.state.value.copy(sessions = roster.sessions))
+            awaitText("这是这场会话的第一条消息。")
+            awaitText("已收到。")
+            rule.onNode(hasText("加载更早消息")).assertDoesNotExist()
+            rule.onNode(hasText("加载全部")).assertDoesNotExist()
+            rule.onNode(hasText("正在加载更早的消息")).assertDoesNotExist()
+            shoot("conversation-at-start")
+        } finally {
+            store.stop()
+            scope.cancel()
+        }
+    }
 
     @Test fun conversationWithUsage() {
         val usage = UsageTotals(
