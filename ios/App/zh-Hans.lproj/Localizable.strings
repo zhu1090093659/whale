@@ -196,6 +196,8 @@
 "1 waiting on you" = "1 项待你处理";
 "A Secure Enclave key never leaves the chip." = "Secure Enclave 密钥从不离开芯片。";
 "A card this host holds shows here once the link is up." = "链路连通后，此宿主持有的卡片会显示在这里。";
+"Use a full pairing link or QR code that includes the host address." = "请使用包含宿主地址的完整配对链接或二维码。";
+"The gateway could not connect (HTTP %lld). Check that the host is online and its relay is connected, then try again." = "网关未能建立连接（HTTP %lld）。请检查宿主是否在线、中继是否已连接，再重试。";
 "A code minted with this host's public address switches this phone to it automatically; a bare code needs %@ to be reachable first." = "用该宿主公共地址生成的配对码会自动把本机切到那个地址；只有裸配对码时，需要 %@ 先能连上。";
 "A job appears here while the host is running it for this scope." = "宿主在这个范围内运行某个后台任务时，它会出现在这里。";
 "A late answer arrives as a new turn." = "迟到的回答会作为新回合送达。";

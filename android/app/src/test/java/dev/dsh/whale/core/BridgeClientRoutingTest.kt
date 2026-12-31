@@ -277,6 +277,27 @@ class BridgeClientRoutingTest {
         assertEquals("relay", client.request("session.list").string("via"))
     }
 
+    @Test fun newlyDiscoveredDirectRouteCanRecoverAnExhaustedGateway() = routingTest {
+        val relay = server("relay")
+        val lan = server("lan")
+        relay.enqueueHttpStatus(530)
+        lan.helloTransportHostId = "host-a"
+        lan.enqueueHello()
+        val client = client(
+            origin = { relay.origin() }, candidates = { listOf(relayCandidate(relay)) }, maxAttempts = 0,
+        )
+        client.start()
+        val failed = withTimeout(5_000) { client.link.first { it is LinkState.Failed } }
+        assertEquals(530, failed.gatewayStatus)
+        val discovered = lanCandidate(lan).copy(source = "bonjour", hostIdentity = "host-a")
+        client.updateDiscoveredCandidates(listOf(discovered.copy(expiresAt = 1)))
+        client.updateDiscoveredCandidates(listOf(discovered))
+        withTimeout(5_000) { client.link.first { it == LinkState.Live(true) } }
+        assertEquals("lan", client.request("session.list").string("via"))
+        assertEquals(1, relay.server.requestCount)
+        assertEquals(1, lan.server.requestCount)
+    }
+
     @Test fun relayStaysLiveDuringProbeThenUpgradesAfterVerifiedDirectHandshake() = routingTest {
         val lan = server("lan")
         val relay = server("relay")
@@ -385,6 +406,11 @@ class BridgeClientRoutingTest {
         httpClient.start()
         val failed = withTimeout(5_000) { httpClient.link.first { it is LinkState.Failed } } as LinkState.Failed
         assertTrue(failed.reason.contains("credential"))
+        assertEquals(null, failed.gatewayStatus)
+        httpClient.notifyNetworkGeneration(2)
+        httpClient.appBackgrounded()
+        httpClient.appForegrounded()
+        assertEquals(failed, httpClient.link.value)
         assertEquals(0, relay.server.requestCount)
 
         val refusedLan = server("lan-token-invalid")

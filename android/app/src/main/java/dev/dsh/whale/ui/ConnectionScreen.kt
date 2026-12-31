@@ -43,13 +43,16 @@ import androidx.compose.ui.unit.dp
 import dev.dsh.whale.AddHostIssue
 import dev.dsh.whale.AndroidServices
 import dev.dsh.whale.CoreContainer
+import dev.dsh.whale.PairingAddressRequired
 import dev.dsh.whale.PairingAttemptHooks
 import dev.dsh.whale.PairingHostSnapshot
+import dev.dsh.whale.PairingLinkUnavailable
 import dev.dsh.whale.R
 import dev.dsh.whale.account.HostQuota
 import dev.dsh.whale.account.HostQuotaException
 import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.additionalHostIssue
+import dev.dsh.whale.awaitPairingLink
 import dev.dsh.whale.core.ActiveRoute
 import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.LinkState
@@ -84,9 +87,7 @@ import dev.dsh.whale.ui.session.FoldChevron
 import dev.dsh.whale.ui.theme.WhaleTheme
 import dev.dsh.whale.withPrivateRelay
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 
 private val RouteMode.labelRes: Int
     get() = when (this) {
@@ -157,8 +158,10 @@ fun ConnectionScreen(
     val mode by core.bridge.routeMode.collectAsState()
     val routeError = stringResource(R.string.connection_route_unavailable)
     val records by core.log.records.collectAsState()
-    var origin by remember { mutableStateOf(core.origin) }
     var credential by remember { mutableStateOf(core.credentials.load()) }
+    var origin by remember {
+        mutableStateOf(if (credential == null && core.snapshotRoutes().isPlaceholder) "" else core.origin)
+    }
     var error by remember { mutableStateOf<String?>(null) }
     var diagnostics by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
@@ -179,15 +182,20 @@ fun ConnectionScreen(
                                 StatusDot(link.color, live = link == LinkState.Connecting || link is LinkState.Retrying)
                                 Text(link.label, style = MaterialTheme.typography.titleMedium)
                             }
-                            Text(route?.origin ?: core.origin, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            val address = route?.origin ?: core.origin.takeUnless { credential == null && core.snapshotRoutes().isPlaceholder }
+                            if (address != null) Text(address, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         if (credential != null) {
                             IconAction(WhaleIcons.Refresh, stringResource(R.string.session_reconnect), { core.bridge.reconnectNow("connection screen") })
                         }
                     }
-                    (link as? LinkState.Retrying)?.let { retry ->
+                    val message = link.gatewayStatus?.let { stringResource(R.string.connection_gateway_unavailable, it) }
+                        ?: (link as? LinkState.Retrying)?.let {
+                            stringResource(R.string.connection_reconnect_attempt, it.attempt, it.reason)
+                        }
+                    if (message != null) {
                         Text(
-                            stringResource(R.string.connection_reconnect_attempt, retry.attempt, retry.reason), style = MaterialTheme.typography.bodySmall,
+                            message, style = MaterialTheme.typography.bodySmall,
                             color = colors.warning, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
                         )
                     }
@@ -316,6 +324,8 @@ internal fun PairingCard(
     val invalidTokenMsg = stringResource(R.string.connection_error_invalid_token)
     val alreadyPairedMsg = stringResource(R.string.connection_error_already_paired)
     val pairingFailedMsg = stringResource(R.string.connection_error_pairing_failed)
+    val gatewayMessage = stringResource(R.string.connection_gateway_unavailable)
+    val unavailable = stringResource(R.string.session_link_failed)
     val cameraPermissionMsg = stringResource(R.string.connection_error_camera_permission)
 
     fun pair(rawInput: String? = null) {
@@ -344,7 +354,12 @@ internal fun PairingCard(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Throwable) {
-                error = if (failure is HostQuotaException) quotaMessage else failure.message ?: pairingFailedMsg
+                error = when (failure) {
+                    is HostQuotaException -> quotaMessage
+                    is PairingAddressRequired -> addressRequired
+                    is PairingLinkUnavailable -> failure.gatewayStatus?.let { gatewayMessage.format(it) } ?: unavailable
+                    else -> failure.message ?: pairingFailedMsg
+                }
                 onFailure(failure)
             } finally {
                 busy = false
@@ -421,7 +436,7 @@ private fun fallbackPairingHooks(
         parsed.origin?.let { onSwitchOrigin(it) } ?: core.bridge.restart()
     }
     override suspend fun awaitLive(timeoutMillis: Long): LinkState.Live =
-        withTimeout(timeoutMillis) { core.bridge.link.first { it is LinkState.Live } as LinkState.Live }
+        core.bridge.link.awaitPairingLink(timeoutMillis)
     override suspend fun preparePairing(parsed: BootstrapToken) = onPreparePairing(parsed.relayOrigin)
     override suspend fun pair(rawToken: String): PairingOutcome =
         PairingService.pair(core.bridge, rawToken, core.identity, core.log)
@@ -436,7 +451,7 @@ private fun fallbackPairingHooks(
         core.restoreRoutes(snapshot.routes)
         val previous = snapshot.credential
         if (previous != null) core.credentials.save(previous) else core.credentials.clear()
-        core.bridge.restart()
+        if (previous != null) core.bridge.restart() else core.bridge.stop()
     }
 }
 

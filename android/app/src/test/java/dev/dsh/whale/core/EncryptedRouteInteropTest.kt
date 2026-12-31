@@ -71,7 +71,15 @@ class EncryptedRouteInteropTest {
         exercise(bond = true, auto = AutoCase.ROAM)
     }
 
-    private enum class AutoCase { CUT, DROP_ACK, OFF, LAN_ONLY, RESTRICTED, ROAM }
+    @Test fun udpRepairsOneLossEachWayAndOutlivesTheRelayWithoutProbeReplies() = runBlocking {
+        exercise(bond = true, auto = AutoCase.LOSS)
+    }
+
+    @Test fun expiredMappingIsReplacedOnTheSameNetworkAndWriter() = runBlocking {
+        exercise(bond = true, auto = AutoCase.RENEW)
+    }
+
+    private enum class AutoCase { CUT, DROP_ACK, OFF, LAN_ONLY, RESTRICTED, ROAM, LOSS, RENEW }
 
     private suspend fun exercise(
         bond: Boolean, standby: Boolean = false, tcp: Boolean = false, quic: String? = null,
@@ -219,6 +227,41 @@ class EncryptedRouteInteropTest {
                     val drop = auto == AutoCase.DROP_ACK
                     withTimeout(9000) {
                         do { kotlinx.coroutines.delay(100); call() } while (bridge.route.value?.carrier != "udp")
+                    }
+                    if (auto == AutoCase.LOSS) {
+                        val observations = stats()[5]
+                        bridge.appBackgrounded()
+                        kotlinx.coroutines.delay(900) // Several socket receive deadlines, without new discovery.
+                        call()
+                        assertEquals("udp", bridge.route.value?.carrier)
+                        bridge.appForegrounded()
+                        assertEquals(observations, stats()[5])
+                        assertEquals("ok", command("drop-pair"))
+                        write()
+                        assertEquals("2 2", command("repairs")) // Both directions repeated the exact sealed frame over UDP.
+                        assertEquals("udp", bridge.route.value?.carrier)
+                        assertEquals("ok", command("silence-pongs"))
+                        assertEquals("ok", command("cut"))
+                        // Cross both the phone (24s) and host (30s) idle limits with only business receipts.
+                        repeat(32) { kotlinx.coroutines.delay(1000); call() }
+                        assertEquals("udp", bridge.route.value?.carrier)
+                        assertEquals(observations, stats()[5])
+                        assertEquals("1", command("writes"))
+                        return
+                    }
+                    if (auto == AutoCase.RENEW) {
+                        val observations = stats()[5]
+                        assertEquals("ok", command("expire-mappings"))
+                        withTimeout(20_000) {
+                            do { kotlinx.coroutines.delay(200); call() } while (bridge.route.value?.carrier != "websocket")
+                            do { kotlinx.coroutines.delay(200); call() } while (bridge.route.value?.carrier != "udp")
+                        }
+                        assertTrue(stats()[5] >= observations + 2)
+                        assertEquals("ok", command("cut"))
+                        write()
+                        assertEquals("udp", bridge.route.value?.carrier)
+                        assertEquals("1", command("writes"))
+                        return
                     }
                     if (auto == AutoCase.CUT) {
                         // A packet above the direct budget stays on the same reliable encrypted connection.

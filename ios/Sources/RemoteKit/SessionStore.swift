@@ -2950,7 +2950,8 @@ public final class SessionStore {
   public func foregrounded() {
     let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
     backgroundedAt = nil
-    Task { await client.setDirectForeground(true) }
+    let suspended = away >= Self.suspensionThreshold
+    Task { await client.resumeForeground(afterSuspension: suspended) }
     turnActivity.restartClock(at: now())
     dropTurnStall("the app came back")
     syncTurnWatch()
@@ -2960,18 +2961,12 @@ public final class SessionStore {
         if self.queueAvailable, let sessionID = self.selectedSessionID { _ = await self.refreshSessionQueue(sessionID: sessionID) }
       }
     }
-    if away < Self.suspensionThreshold {
-      log.write("LIFE", String(format: "scene active after %.1fs away; keeping the socket", away))
-      Task { await client.probeOnForeground() }
-      return
-    }
-    log.write("LIFE", String(format: "scene active after %.1fs away; forcing a fresh socket", away))
-    Task { await client.reconnectNow(reason: "foreground") }
+    log.write("LIFE", String(format: "scene active after %.1fs away; checking the link", away))
   }
   public func backgrounded() {
     if backgroundedAt == nil { backgroundedAt = Date() }
     Task { await client.setDirectForeground(false) }
-    log.write("LIFE", "scene went to the background; the socket will be reclaimed")
+    log.write("LIFE", "scene went to the background; pausing new discovery")
     disarmTurnWatch()
     log.writeTrafficSummary()
   }

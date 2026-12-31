@@ -71,11 +71,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -368,7 +366,7 @@ class AndroidServices(
         override fun setPairingBootstrapToken(token: String?) = core.bridge.setPairingBootstrapToken(token)
         override fun applyPairingRoute(parsed: BootstrapToken) = beginPairingRoute(parsed)
         override suspend fun awaitLive(timeoutMillis: Long): LinkState.Live =
-            withTimeout(timeoutMillis) { core.bridge.link.first { it is LinkState.Live } as LinkState.Live }
+            core.bridge.link.awaitPairingLink(timeoutMillis)
         override suspend fun preparePairing(parsed: BootstrapToken) = this@AndroidServices.preparePairing(parsed)
         override suspend fun pair(rawToken: String): PairingOutcome =
             PairingService.pair(core.bridge, rawToken, core.identity, core.log)

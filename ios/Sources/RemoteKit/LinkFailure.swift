@@ -40,7 +40,21 @@ public struct LinkFailure: Sendable, Equatable {
     return "\(kind.rawValue)\(qualifier) \(where_)\(status): \(detail)"
   }
   public var isRetryableInterruption: Bool { relayFailure?.disposition == .reconnectNow }
+  /// Only an actual HTTP response can identify the gateway. Do not infer it from peer text.
+  public var gatewayStatus: Int? {
+    guard kind == .upgradeRejected || kind == .unreachable || kind == .unknown,
+          relayFailure?.disposition != .fatal, let httpStatus else { return nil }
+    switch httpStatus {
+    case 502, 503, 504, 520...524, 530: return httpStatus
+    default: return nil
+    }
+  }
   public var sentence: String {
+    if let gatewayStatus {
+      return String(format: NSLocalizedString(
+        "The gateway could not connect (HTTP %lld). Check that the host is online and its relay is connected, then try again.",
+        comment: ""), Int64(gatewayStatus))
+    }
     switch kind {
     case .dns: return "The host address didn't resolve. Check the address, then try again."
     case .unreachable: return "The host didn't answer. If this is the Mac's LAN address, join the Mac's network."

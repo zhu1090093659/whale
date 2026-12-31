@@ -188,6 +188,7 @@ public actor BridgeClient {
   private var currentState: LinkState = .idle
   private var walk: FailoverWalk
   private var dialHTTPStatus: Int?
+  private var waitingForGateway = false
   private var dialRelayFailure: RelayFailure?
   private var socketFailure: (any Error)?
   private var connectionFailure: BridgeRequestFailure?
@@ -454,6 +455,7 @@ public actor BridgeClient {
   public func start() {
     guard runLoop == nil else { return }
     stopped = false; skipBackoffArmed = false; gaveUp = false; consecutiveFailures = 0
+    waitingForGateway = false
     walk.beginEpoch(); startedAtNanos = MonotonicClock.now()
     log.write("LINK", "start \(configuration.socketURL.absoluteString)" + (configuration.lanOrigin.map { " lan=\($0.absoluteString)" } ?? ""))
     runLoop = Task { await self.connectionLoop() }
@@ -832,6 +834,7 @@ public actor BridgeClient {
         log.write("LINK", "address \(role.rawValue) failed (\(failure.summary)); keeping it, \(failure.kind.rawValue) is not about the address")
       }
     }
+    waitingForGateway = !forced && failure.gatewayStatus != nil
     consecutiveFailures += 1
     guard policy.shouldRetry(afterAttempts: consecutiveFailures) else {
       log.write("LINK", "gave up after \(consecutiveFailures) attempts: \(failure.summary)")
@@ -847,6 +850,7 @@ public actor BridgeClient {
       let sleep = Task { _ = try? await Task.sleep(for: delay) }
       retrySleep = sleep; await sleep.value; retrySleep = nil
     }
+    waitingForGateway = false
     return true
   }
   private func dialAndHandshake(origin: URL, role: BridgeAddressRole) async throws -> SupervisedSocket {
@@ -1133,22 +1137,36 @@ public actor BridgeClient {
   func setDirectForeground(_ visible: Bool) {
     guard visible != directForeground else { return }
     directForeground = visible
+    if bond?.hasRecentAutomatic == true { return }
     if visible { refreshAutomaticDirect() } else { bond?.pauseAutomatic() }
   }
 
+  func resumeForeground(afterSuspension suspended: Bool) async {
+    setDirectForeground(true)
+    if suspended, bond?.hasRecentAutomatic != true { reconnectNow(reason: "foreground") }
+    else { await probeOnForeground() }
+  }
+
   private func refreshAutomaticDirect() {
-    guard let bond, directForeground, routeMode == .automatic else { return }
+    guard let bond, routeMode == .automatic else { return }
+    guard directForeground else { bond.pauseAutomatic(); return }
     let network = networkGeneration, generation = connectionGeneration
     let subnets = networkSnapshot.flatMap { $0.hasLANInterface && $0.fingerprint.statusSatisfied ? $0.subnets : nil } ?? []
-    bond.refreshAutomatic(subnets: subnets) { [weak self] query in
+    bond.refreshAutomatic(subnets: subnets, allowed: { [weak self] in
+      await self?.mayDiscoverDirect(network: network, generation: generation) == true
+    }) { [weak self] query in
       guard let self else { throw BridgeClientError.disconnected }
       return try await self.exchangeDirect(query, network: network, generation: generation)
     }
   }
 
+  private func mayDiscoverDirect(network: UInt64, generation: UInt64) -> Bool {
+    !Task.isCancelled && !stopped && activeSocketPairedAuth && network == networkGeneration &&
+      generation == connectionGeneration && routeMode == .automatic && directForeground && bond?.detached == false
+  }
+
   private func exchangeDirect(_ query: JSONValue, network: UInt64, generation: UInt64) async throws -> JSONValue {
-    guard !Task.isCancelled, !stopped, activeSocketPairedAuth, network == networkGeneration, generation == connectionGeneration,
-          routeMode == .automatic, directForeground, bond?.detached == false else { throw BridgeClientError.disconnected }
+    guard mayDiscoverDirect(network: network, generation: generation) else { throw BridgeClientError.disconnected }
     return try await request(ProtocolV1.Method.transportBond, payload: .object(["exchange": query]))
   }
 
@@ -1536,10 +1554,10 @@ public actor BridgeClient {
   private func applyNetworkSnapshot(_ snapshot: NetworkPathSnapshot) async {
     guard !stopped else { return }
     let previousContext = networkContextKey
-    let hadSnapshot = networkSnapshot != nil
+    let previous = networkSnapshot?.fingerprint
     networkSnapshot = snapshot
     networkContextKey = snapshot.networkContextKey
-    if !hadSnapshot || previousContext != networkContextKey {
+    if previous == nil || previousContext != networkContextKey {
       networkGeneration &+= 1
       routeBook.onNetworkGenerationChanged(newNetworkGeneration: networkGeneration, activeCandidateId: activeRouteCandidate?.candidateId)
       bonjourDiscovery?.updateNetworkContext(networkGeneration: networkGeneration, networkContextKey: networkContextKey)
@@ -1551,18 +1569,37 @@ public actor BridgeClient {
       coldRaceRestartRequested = true
       signalRouteRace()
       refreshAutomaticDirect()
-      if hadSnapshot, activeSocketPairedAuth { await probeOnForeground() }
+      if previous != nil, activeSocketPairedAuth { await probeOnForeground() }
     }
+    if canResumeGateway, snapshot.fingerprint.offersNewPath(after: previous) {
+      reconnectNow(reason: "new network after gateway failure")
+    }
+  }
+
+  private var canResumeGateway: Bool {
+    !stopped && directForeground && waitingForGateway && token?.isEmpty == false && pairingBootstrapToken == nil
+  }
+
+  private func wakeForNewDirectRoute(previous: [RouteCandidate], current: [RouteCandidate]) {
+    guard canResumeGateway, !configuration.pinnedOrigin else { return }
+    let added = Set(current.map(\.canonicalOriginString)).subtracting(previous.map(\.canonicalOriginString))
+    guard !added.isEmpty, makeRouteCandidatePool().contains(where: { candidate in
+      candidate.tier != .relay && added.contains(candidate.canonicalOriginString) &&
+        !routeBook.isBackoffActive(candidateId: candidate.candidateId, nowMs: currentTimeMs())
+    }) else { return }
+    reconnectNow(reason: "new direct route after gateway failure")
   }
 
   private func applyBonjourCandidates(_ items: [BonjourDiscoveredCandidate]) {
     guard !stopped else { return }
     let identity = pinnedHostIdentityForRouting()
+    let previous = bonjourCandidates
     bonjourCandidates = items.compactMap { item in
       guard let identity, item.txtHint.hostIdentityHint == identity,
             item.networkGeneration == networkGeneration, item.networkContextKey == networkContextKey else { return nil }
       return item.candidate.withRoutingMetadata(source: "bonjour", expectedHostIdentity: identity)
     }
+    wakeForNewDirectRoute(previous: previous, current: bonjourCandidates)
     signalRouteRace()
   }
 
@@ -2174,6 +2211,7 @@ public actor BridgeClient {
 
   private func publishRendezvousCandidates(from bundle: VerifiedRendezvousBundle, nowMs: Int64) {
     guard bundle.expiresAt > nowMs else { rendezvousCandidates = []; return }
+    let previous = rendezvousCandidates
     rendezvousCandidates = bundle.candidates.compactMap { wire in
       guard wire.isDirectExecutable, wire.candidateType != "relay",
             wire.tier == 0 || wire.tier == 1,
@@ -2183,6 +2221,7 @@ public actor BridgeClient {
         source: "rendezvous", expectedHostIdentity: bundle.hostIdentity,
         bootId: bundle.bootId, bundleGeneration: bundle.generation, expiresAt: expiry)
     }
+    wakeForNewDirectRoute(previous: previous, current: rendezvousCandidates)
   }
 
   private static func rendezvousBackoffMs(failures: Int) -> Int64 {

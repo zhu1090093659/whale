@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Bundle
 import dev.dsh.whale.core.BridgeClient
 import dev.dsh.whale.core.EventLog
+import dev.dsh.whale.core.NetworkEnvironmentKind
 import dev.dsh.whale.core.NetworkGenerationMonitor
 import dev.dsh.whale.core.NsdDiscovery
 import dev.dsh.whale.core.RelaySuffixes
@@ -116,7 +117,7 @@ class CoreContainer(context: Context) {
         context = appContext,
         scope = scope,
         onGenerationChanged = { generation, snapshot ->
-            bridge.notifyNetworkGeneration(generation)
+            bridge.notifyNetworkGeneration(generation, available = snapshot.kind != NetworkEnvironmentKind.NONE)
             nsdDiscovery.updateNetworkContext(generation, snapshot.networkContextKey)
         },
     )

@@ -157,11 +157,14 @@ internal fun LinkStatusBanner(
 
 /** Why the host cannot be reached, or null while the link is fine or still being dialled. */
 @Composable
-internal fun linkDetail(state: SessionState): String? = when (val link = state.link) {
-    is LinkState.Retrying -> stringResource(R.string.session_link_reconnecting, link.attempt)
-    is LinkState.Failed -> stringResource(R.string.session_link_failed)
-    LinkState.Closed -> stringResource(R.string.session_link_closed)
-    else -> null
+internal fun linkDetail(state: SessionState): String? {
+    state.link.gatewayStatus?.let { return stringResource(R.string.connection_gateway_unavailable, it) }
+    return when (val link = state.link) {
+        is LinkState.Retrying -> stringResource(R.string.session_link_reconnecting, link.attempt)
+        is LinkState.Failed -> stringResource(R.string.session_link_failed)
+        LinkState.Closed -> stringResource(R.string.session_link_closed)
+        else -> null
+    }
 }
 
 @Composable

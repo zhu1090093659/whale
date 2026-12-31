@@ -16,13 +16,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
-internal class BondLane(val kind: String, val datagramLimit: Int = 1200, val send: (String) -> Boolean) {
+internal class BondLane(
+    val kind: String, val datagramLimit: Int = 1200, val retire: (() -> Unit)? = null, val send: (String) -> Boolean,
+) {
     val born = System.nanoTime() / 1_000_000
     var seenProbe = false
-    var ping = 0L
-    var sent = 0L
-    @Volatile var last = 0L
-    var rtt = 0L
+    val timing = BondTiming(kind == "udp")
+    val last get() = timing.last
+    val rtt get() = timing.rtt
     var avoid = 0L
 }
 
@@ -50,7 +51,7 @@ internal class RouteBond(
     private val autoMode = offer.string("auto")?.takeIf { !standby && (it == "lan" || it == "all") }
     private val queue = Channel<() -> Unit>(512)
     private val lanes = mutableSetOf(primary)
-    private class Pending(val raw: String, val start: Long, var lane: BondLane, var at: Long = start)
+    private class Pending(val raw: String, val start: Long, var lane: BondLane, var at: Long = start, var repaired: Boolean = false)
     private val waiting = mutableMapOf<Long, Pending>()
     private val buffered = mutableMapOf<Long, String>()
     private var used = 0
@@ -106,12 +107,12 @@ internal class RouteBond(
                 lane.send(packet("r", n))
                 if (lane !== primary && lane.last == 0L && !lane.seenProbe) { lane.seenProbe = true; probe(lane) }
             }
-            "r" -> if (lane.ping == n) {
-                lane.ping = 0; lane.last = now(); lane.rtt = (lane.last - lane.sent).coerceAtLeast(1)
+            "r" -> if (lane.timing.pong(n, now())) {
                 if (lane !== primary) warm = true
             }
             "a" -> waiting.remove(n)?.let {
                 used -= it.raw.length
+                if (!it.repaired && it.lane === lane) lane.timing.receipt(it.at, now())
                 report(lane.kind, lane.rtt)
             }
             "d" -> {
@@ -130,8 +131,9 @@ internal class RouteBond(
         }
     }
     private fun probe(lane: BondLane) {
-        lane.sent = now(); lane.ping = ++ping
-        lane.send(packet("p", lane.ping))
+        val id = ++ping
+        lane.timing.sentProbe(id, now())
+        lane.send(packet("p", id))
     }
     private fun best(raw: String, except: BondLane? = null): BondLane? {
         val now = now()
@@ -139,7 +141,7 @@ internal class RouteBond(
         return lanes.filter { it !== except && (it === primary || it.last != 0L && now - it.last < 25000) &&
             (it.kind != "udp" || raw.length <= it.datagramLimit) && (it.kind != "tcp" || raw.length <= 65536)
         }.minByOrNull { lane ->
-            (lane.rtt.takeIf { it > 0 } ?: 500L) + (if (lane.avoid > now) 10000 else 0) +
+            (lane.rtt.takeIf { it > 0 } ?: 500L) + (if (lane.avoid > now || lane.timing.suspect(now)) 10000 else 0) +
                 when (lane.kind) { "primary" -> 5; "region" -> 10; "quic" -> -2; else -> 0 }
         }
     }
@@ -157,17 +159,33 @@ internal class RouteBond(
     }.isSuccess
     private fun tick() {
         val now = now()
-        lanes.removeAll { (it.kind == "udp" || it.kind == "tcp") && now - maxOf(it.last, it.born) > 30000 }
-        for (lane in lanes) if (now - lane.sent > (if (lane.last == 0L) 1000L else 10000L)) probe(lane)
+        val canExchange = !detached && primary in lanes && primary.last != 0L && now - primary.last <= 15_000
+        lanes.removeAll { lane ->
+            if (canExchange && lane.retire != null && lane.timing.suspect(now) && now - lane.last >= 12_000) {
+                lane.retire.invoke()
+                true
+            } else (lane.kind == "udp" || lane.kind == "tcp") && now - maxOf(lane.last, lane.born) > 30_000
+        }
+        for (lane in lanes) if (lane.timing.probeDue(now)) probe(lane)
         warm = best("", primary) != null
         if (primary !in lanes && !warm) return fail()
+        var localRepairs = 4
         for (entry in waiting.values) {
             if (now - entry.start > 12000) return fail()
-            if (entry.lane in lanes && now - entry.at < maxOf(250L, entry.lane.rtt * 3)) continue
+            val current = entry.lane
+            if (current in lanes) {
+                if (now - entry.at < current.timing.repairAfter) continue
+                // Repair an isolated loss on UDP once, without amplifying a burst of fragments.
+                if (!entry.repaired && current.kind == "udp" && entry.raw.length <= 1024 && localRepairs > 0 &&
+                    current.avoid <= now && !current.timing.suspect(now) && current.send(entry.raw)
+                ) {
+                    entry.at = now; entry.repaired = true; localRepairs--; continue
+                }
+            }
             val other = best(entry.raw, entry.lane) ?: if (now - entry.at >= 1200) best(entry.raw) else null
             if (other == null) continue
-            entry.lane.avoid = now + 10000
-            if (other.send(entry.raw)) { entry.lane = other; entry.at = now }
+            if (other !== current) current.avoid = now + 10000
+            if (other.send(entry.raw)) { entry.lane = other; entry.at = now; entry.repaired = true }
         }
     }
     override fun close() { warm = false; queue.cancel(); scope.cancel() }

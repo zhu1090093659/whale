@@ -6,6 +6,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -102,6 +103,8 @@ data class WriterLease(
 
 private open class CandidateAttemptException(message: String, cause: Throwable? = null) : IOException(message, cause)
 private class PathCandidateException(message: String, cause: Throwable? = null) : CandidateAttemptException(message, cause)
+private class GatewayCandidateException(val status: Int, cause: Throwable) :
+    CandidateAttemptException("WebSocket upgrade failed: HTTP $status", cause)
 private class CredentialCandidateException(message: String, cause: Throwable? = null) : CandidateAttemptException(message, cause)
 private class AeadCandidateException(message: String, cause: Throwable? = null) : CandidateAttemptException(message, cause)
 
@@ -227,7 +230,7 @@ class BridgeClient(
 
     private sealed interface DialResult {
         data class Connected(val outcome: HandshakeOutcome) : DialResult
-        data class Unavailable(val reason: String) : DialResult
+        data class Unavailable(val reason: String, val gatewayStatus: Int? = null) : DialResult
         data class CredentialFailed(val reason: String) : DialResult
         data object NetworkChanged : DialResult
     }
@@ -250,7 +253,8 @@ class BridgeClient(
     private val unknownWritesCounter = AtomicLong()
     private val pending = ConcurrentHashMap<Long, PendingRequest>()
     private val writerLock = Any()
-    private val reconnectRequests = Channel<Unit>(Channel.CONFLATED)
+    private enum class RetryWake { NOW, NEW_ROUTE }
+    private val reconnectRequests = Channel<RetryWake>(Channel.CONFLATED)
     private val probeWakeups = Channel<Unit>(Channel.CONFLATED)
     private val rendezvousWakeups = Channel<Unit>(Channel.CONFLATED)
     private val localNetworkGeneration = MutableStateFlow(networkGenerationProvider?.invoke() ?: 1L)
@@ -337,7 +341,7 @@ class BridgeClient(
 
     fun currentNetworkGeneration(): Long = networkGenerationProvider?.invoke() ?: localNetworkGeneration.value
 
-    fun notifyNetworkGeneration(generation: Long) = applyNetworkGeneration(generation)
+    fun notifyNetworkGeneration(generation: Long, available: Boolean = true) = applyNetworkGeneration(generation, available)
 
     fun updateDiscoveredCandidates(candidates: List<RouteCandidate>) {
         val nowMs = System.currentTimeMillis()
@@ -345,8 +349,20 @@ class BridgeClient(
             candidate.candidateType == CandidateType.HOST && candidate.tier in 0..1 &&
                 (candidate.expiresAt == null || candidate.expiresAt > nowMs)
         }.distinctBy { it.candidateId }
+        val previous = _discoveredCandidates.value
         _discoveredCandidates.value = sanitized
+        wakeForNewDirectRoute(previous, sanitized)
         probeWakeups.trySend(Unit)
+    }
+
+    private fun wakeForNewDirectRoute(previous: List<RouteCandidate>, current: List<RouteCandidate>) {
+        if (!running.get() || !appForeground || pairingBootstrapToken != null || _link.value.gatewayStatus == null) return
+        val added = current.asSequence().filter { it.tier < 3 && it.hostIdentity != null }.map { it.origin }.toSet() -
+            previous.map { it.origin }.toSet()
+        // A refreshed lease is not a new path. Keep cooldown, mode, identity and quota checks.
+        if (added.isNotEmpty() && selectCandidates().orderedEligible.any { it.tier < 3 && it.origin in added }) {
+            reconnectRequests.trySend(RetryWake.NEW_ROUTE)
+        }
     }
 
     fun notifyRouteConfigurationChanged() {
@@ -383,6 +399,9 @@ class BridgeClient(
         }
         if (!live) {
             log.write("LINK", "app became visible after ${awayMillis}ms away; connection is not live")
+            if (awayMillis >= foregroundReconnectAwayMillis && _link.value.gatewayStatus != null &&
+                running.get() && pairingBootstrapToken == null
+            ) reconnectRequests.trySend(RetryWake.NOW)
             return
         }
         probeWakeups.trySend(Unit)
@@ -485,7 +504,7 @@ class BridgeClient(
         forceRendezvousRefresh.set(true)
         signalCandidatePoolChanged()
         skipBackoff.set(true)
-        if (_link.value is LinkState.Retrying) reconnectRequests.trySend(Unit)
+        if (_link.value is LinkState.Retrying || _link.value is LinkState.Failed) reconnectRequests.trySend(RetryWake.NOW)
         else reconnectRequests.tryReceive().getOrNull()
         active?.let {
             terminate(it, BridgeRequestFailure.Transport("reconnect requested: $reason"))
@@ -646,10 +665,18 @@ class BridgeClient(
 
     private suspend fun connectionLoop() {
         var failures = 0
+        var retryNow = false
+        suspend fun waitForRetry(state: LinkState.Retrying) {
+            _link.value = state
+            retryNow = withTimeoutOrNull(state.delayMillis.coerceAtLeast(1)) { reconnectRequests.receive() } == RetryWake.NOW
+            skipBackoff.set(false)
+        }
         try {
             while (running.get()) {
                 currentCoroutineContext().ensureActive()
-                val routes = selectCandidates()
+                // A wake-up buys one fresh selection, not a second wait on the same address.
+                val routes = selectCandidates(ignoreAddressBackoff = retryNow)
+                retryNow = false
                 if (routes.orderedEligible.isEmpty()) {
                     // The per-address cooldown can outlast the connection retry timer. Waiting for
                     // a route is not another failed dial, and must not consume the retry budget.
@@ -658,15 +685,15 @@ class BridgeClient(
                     if (nextDial != null) {
                         val wait = nextDial - System.currentTimeMillis()
                         if (wait > 0) {
-                            val reason = (_link.value as? LinkState.Retrying)?.reason ?: "waiting for route cooldown"
-                            _link.value = LinkState.Retrying(failures.coerceAtLeast(1), wait, reason)
-                            withTimeoutOrNull(wait) { reconnectRequests.receive() }
-                            skipBackoff.set(false)
+                            val prior = _link.value as? LinkState.Retrying
+                            waitForRetry(prior?.copy(delayMillis = wait)
+                                ?: LinkState.Retrying(failures.coerceAtLeast(1), wait, "waiting for route cooldown"))
                         }
                         continue
                     }
                 }
                 _link.value = LinkState.Connecting
+                reconnectRequests.tryReceive()
                 _hostCapabilities.value = emptySet()
                 _hello.value = null
                 val dial = dialBestCandidate(routes.orderedEligible)
@@ -695,15 +722,21 @@ class BridgeClient(
                         continue
                     }
                     failures += 1
+                    val gateway = (dial as? DialResult.Unavailable)?.gatewayStatus
                     if (!policy.shouldRetry(failures)) {
-                        running.set(false)
-                        _link.value = LinkState.Failed(reason)
-                        break
+                        // No more timer-driven dials. Only a paired host may wait for an explicit
+                        // wake (new route, network, foreground or user) without losing its route lock.
+                        val resume = gateway != null && pairingBootstrapToken == null && !tokenProvider().isNullOrBlank()
+                        if (!resume) running.set(false)
+                        _link.value = LinkState.Failed(reason, gateway)
+                        if (!resume) break
+                        retryNow = reconnectRequests.receive() == RetryWake.NOW
+                        failures = 0
+                        skipBackoff.set(false)
+                        continue
                     }
                     val wait = policy.jittered(policy.delay(failures))
-                    _link.value = LinkState.Retrying(failures, wait, reason)
-                    withTimeoutOrNull(wait.coerceAtLeast(1)) { reconnectRequests.receive() }
-                    skipBackoff.set(false)
+                    waitForRetry(LinkState.Retrying(failures, wait, reason, gateway))
                     continue
                 }
                 skipBackoff.set(false)
@@ -728,9 +761,7 @@ class BridgeClient(
                             break
                         }
                         val wait = policy.jittered(policy.delay(failures))
-                        _link.value = LinkState.Retrying(failures, wait, reason)
-                        withTimeoutOrNull(wait.coerceAtLeast(1)) { reconnectRequests.receive() }
-                        skipBackoff.set(false)
+                        waitForRetry(LinkState.Retrying(failures, wait, reason))
                     }
                     is SessionEnd.NetworkChanged -> {
                         failures = 0
@@ -1017,12 +1048,14 @@ class BridgeClient(
             })
             synchronized(writerLock) {
                 if (active !== c || !c.writerActive || c.closed.isCompleted || _routeMode.value != RouteMode.AUTO) return
-                fun mayDiscover() = active === c && c.writerActive && !c.closed.isCompleted && appForeground &&
+                fun mayKeepDirect() = active === c && c.writerActive && !c.closed.isCompleted &&
                     _routeMode.value == RouteMode.AUTO && pinnedOriginProvider?.invoke() == null
+                fun mayDiscover() = appForeground && mayKeepDirect()
                 val bond = RouteBond(scope, offer, edgeContext, allowLoopbackCandidates, standby, direct,
                     automatic = if (!discover) null else AutomaticDirect(
                         fixture = loopbackStunPort.takeIf { allowLoopbackCandidates },
                         allowed = ::mayDiscover,
+                        keepVerified = ::mayKeepDirect,
                         wifi = { lanContextAvailableProvider?.invoke() ?: true },
                         generation = ::currentNetworkGeneration,
                         exchange = { query ->
@@ -1126,6 +1159,7 @@ class BridgeClient(
     private suspend fun dialBestCandidate(ordered: List<RouteCandidate>): DialResult {
         if (ordered.isEmpty()) return DialResult.Unavailable("no eligible route candidates")
         var lastReason = "no route candidates"
+        val gatewayFailure = AtomicReference<GatewayCandidateException?>()
         var aeadPolicyFailure = false
         val netGen = currentNetworkGeneration()
         val raceResult = routeRacer.race(
@@ -1149,6 +1183,7 @@ class BridgeClient(
                     lastReason = reason
                     log.write("LINK", "candidate tier=${candidate.tier} origin=${candidate.origin} failed: $reason")
                 },
+                onGatewayFailure = gatewayFailure::set,
                 onAeadFailure = { aeadPolicyFailure = true },
             )
         }
@@ -1177,7 +1212,11 @@ class BridgeClient(
                     }
                 }
                 RouteRaceEndReason.NETWORK_GENERATION_CHANGED -> DialResult.NetworkChanged
-                RouteRaceEndReason.ALL_FAILED -> DialResult.Unavailable(lastReason)
+                // A slow LAN timeout should not hide a concrete gateway response. A winner or
+                // credential refusal above always takes precedence over a failed candidate.
+                RouteRaceEndReason.ALL_FAILED -> gatewayFailure.get()?.let {
+                    DialResult.Unavailable(it.message ?: lastReason, it.status)
+                } ?: DialResult.Unavailable(lastReason)
             }
         }
     }
@@ -1188,6 +1227,7 @@ class BridgeClient(
         networkGeneration: Long,
         allowUnpairedBootstrap: Boolean,
         onFailureReason: (String) -> Unit = {},
+        onGatewayFailure: (GatewayCandidateException) -> Unit = {},
         onAeadFailure: () -> Unit = {},
     ): RouteProbeResult {
         currentCoroutineContext().ensureActive()
@@ -1239,6 +1279,7 @@ class BridgeClient(
             onFailureReason(credential.message ?: "credential refused")
             RouteProbeResult.Failed(RouteProbeFailureKind.CREDENTIAL)
         } catch (error: Throwable) {
+            if (error is GatewayCandidateException) onGatewayFailure(error)
             val reason = error.message ?: error.javaClass.simpleName
             onFailureReason(reason)
             routeBook.recordAddressFailure(candidate.candidateId, networkGeneration, System.currentTimeMillis())
@@ -1246,7 +1287,7 @@ class BridgeClient(
         }
     }
 
-    private fun selectCandidates(ignoreMode: Boolean = false): SelectionResult {
+    private fun selectCandidates(ignoreMode: Boolean = false, ignoreAddressBackoff: Boolean = false): SelectionResult {
         val nowMs = System.currentTimeMillis()
         val netGen = currentNetworkGeneration()
         val contextKey = currentNetworkContextKey()
@@ -1307,7 +1348,7 @@ class BridgeClient(
             lanContextAvailable = lanContextAvailableProvider?.invoke() ?: true,
             allowLoopback = allowLoopbackCandidates,
             credentialFailedIds = credentialFailedIds.toSet(),
-            backoffUntilMs = routeBook.backoffUntilMap(nowMs),
+            backoffUntilMs = if (ignoreAddressBackoff) emptyMap() else routeBook.backoffUntilMap(nowMs),
         )
         return if (ignoreMode || _routeMode.value == RouteMode.AUTO) result
         else result.copy(orderedEligible = result.orderedEligible.filter(::permittedByMode))
@@ -1877,10 +1918,10 @@ class BridgeClient(
                 if (response == null && keepBondAfterPrimaryClosed(connection, null)) return
                 val status = response?.code
                 val suffix = status?.let { " HTTP $it" }.orEmpty()
-                val error = if (status == 401 || status == 403) {
-                    CredentialCandidateException((t.message ?: "socket failed") + suffix, t)
-                } else {
-                    PathCandidateException((t.message ?: "socket failed") + suffix, t)
+                val error = when (val code = status ?: 0) {
+                    401, 403 -> CredentialCandidateException((t.message ?: "socket failed") + suffix, t)
+                    502, 503, 504, in 520..524, 530 -> GatewayCandidateException(code, t)
+                    else -> PathCandidateException((t.message ?: "socket failed") + suffix, t)
                 }
                 terminate(connection, error)
             }
@@ -2256,13 +2297,15 @@ class BridgeClient(
         }
     }
 
-    private fun applyNetworkGeneration(newGeneration: Long) {
+    private fun applyNetworkGeneration(newGeneration: Long, available: Boolean = true) {
         val previous = localNetworkGeneration.value
         if (previous == newGeneration) return
         localNetworkGeneration.value = newGeneration
         routeBook.onNetworkGenerationChanged(newGeneration, active?.candidate?.candidateId)
         log.write("LINK", "network generation advanced $previous -> $newGeneration")
-        if (_link.value is LinkState.Retrying) reconnectRequests.trySend(Unit)
+        val state = _link.value
+        val parked = state is LinkState.Failed && state.gatewayStatus != null && running.get() && appForeground
+        if (available && (state is LinkState.Retrying || parked)) reconnectRequests.trySend(RetryWake.NOW)
         active?.takeIf { appForeground && it.paired }?.let { connection ->
             scope.launch { probeForeground(connection, newGeneration) }
         }
@@ -2403,8 +2446,10 @@ class BridgeClient(
     private fun publishRendezvousCandidates(client: RendezvousClient) {
         client.tracker.currentBundle()?.immutableHash?.let { advanceCatalogEpochIfNewDirectory(it) }
         val nowMs = System.currentTimeMillis()
+        val previous = rendezvousCandidates
         rendezvousCandidates = client.tracker.dialableCandidates(nowMs)
             .filter { it.hostIdentity == client.hostIdentity }
+        wakeForNewDirectRoute(previous, rendezvousCandidates)
         probeWakeups.trySend(Unit)
     }
 

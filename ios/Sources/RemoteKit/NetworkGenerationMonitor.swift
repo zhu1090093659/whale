@@ -66,6 +66,12 @@ public struct NetworkEnvironmentFingerprint: Sendable, Equatable, Hashable {
     self.wifiContextTag = wifiContextTag
   }
 
+  /// Availability can recover on the same subnet without changing the route cache key.
+  func offersNewPath(after previous: Self?) -> Bool {
+    guard statusSatisfied, let previous else { return false }
+    return !previous.statusSatisfied || networkContextKey != previous.networkContextKey
+  }
+
   public var networkContextKey: String {
     let material = [
       defaultInterfaceType,

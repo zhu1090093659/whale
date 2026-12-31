@@ -156,6 +156,8 @@ export async function automaticFixture(invalidObserver = false) {
   let observations = 0, mobilePort
   const stun = await udp(), mappings = new Map(), openings = new Set()
   let dropped = 0, payloads = 0, blocked = false, loseAck = false, fragments = 0
+  const lost = new Map(), repaired = new Set(), expired = new Set()
+  let dropPair = false, silencePongs = false
   const map = async inner => {
     const external = await udp()
     external.on('message', async (packet, src) => {
@@ -163,8 +165,16 @@ export async function automaticFixture(invalidObserver = false) {
       if (!srcSocket || src.address !== host || src.port === inner || packet.length > 1200) return
       if (!/^D1[.][A-Za-z0-9_-]{22}[.]/.test(packet.toString())) throw new Error('unexpected peer frame')
       openings.add(src.port)
-      if (blocked || !openings.has(inner)) { dropped++; return }
+      if (blocked || expired.has(external) || !openings.has(inner)) { dropped++; return }
       if (packet.includes('session.interrupt') || packet.includes('bond-fixture')) throw new Error('unencrypted business')
+      const [, , , , count, wire] = packet.toString().split('.', 6)
+      if (silencePongs && packet.includes('W1.r.')) { dropped++; return }
+      if (dropPair && count === '1' && wire === 'W1' && packet.includes('W1.d.')) {
+        const fromMobile = src.port === mobilePort
+        const sealed = packet.subarray(packet.indexOf('W1.d.'))
+        if (!lost.has(fromMobile)) { lost.set(fromMobile, sealed); dropped++; return }
+        if (lost.get(fromMobile).equals(sealed)) repaired.add(fromMobile)
+      }
       // Count only client fragments: even a reliable request may get a small, fragmented response over UDP.
       if (src.port === mobilePort && Number(packet.toString().split('.')[4]) > 1) fragments++
       srcSocket.send(packet, inner, host)
@@ -194,6 +204,10 @@ export async function automaticFixture(invalidObserver = false) {
   })
   return { port: stun.address().port, edges: [], command(name) {
     if (name === 'stats') return [mappings.size, openings.size, payloads, fragments, dropped, observations].join(' ')
+    if (name === 'drop-pair') dropPair = true
+    if (name === 'repairs') return `${lost.size} ${repaired.size}`
+    if (name === 'silence-pongs') silencePongs = true
+    if (name === 'expire-mappings') for (const mapping of mappings.values()) void mapping.then(socket => expired.add(socket))
     if (name === 'recover') invalidObserver = false
     if (name === 'drop-ack') loseAck = true
     return 'ok'

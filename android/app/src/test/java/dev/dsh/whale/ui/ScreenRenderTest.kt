@@ -300,6 +300,22 @@ class ScreenRenderTest(private val dark: Boolean) {
 
     @Test fun sessionList() { showRoster(roster); shoot("sessions") }
 
+    @Test fun gatewayFailureShowsHostActionNotPairingOrSocketText() {
+        showRoster(roster.copy(link = LinkState.Failed("Expected HTTP 101", 530)))
+        rule.onNode(hasText("网关未能建立连接（HTTP 530）", substring = true)).assertIsDisplayed()
+        rule.onNode(hasText("重新连接")).assertIsDisplayed()
+        rule.onNode(hasText("Expected HTTP 101", substring = true)).assertDoesNotExist()
+        shoot("gateway-failure")
+    }
+
+    @Config(qualifiers = "en-rUS-w320dp-h568dp-xhdpi")
+    @Test fun gatewayRetryOnNarrowScreen() {
+        showRoster(roster.copy(link = LinkState.Retrying(3, 5_000, "Expected HTTP 101", 530)))
+        rule.onNode(hasText("The gateway could not connect (HTTP 530)", substring = true)).assertIsDisplayed()
+        rule.onNode(hasText("Expected HTTP 101", substring = true)).assertDoesNotExist()
+        shoot("gateway-retry-en")
+    }
+
     @Config(qualifiers = "en-rUS-w320dp-h568dp-xhdpi")
     @Test fun firstLaunchInEnglish() {
         showRoster(SessionState(authBroken = true, credentialState = dev.dsh.whale.session.model.CredentialState.ABSENT))
