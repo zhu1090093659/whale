@@ -63,6 +63,22 @@ import Testing
     #expect(store.workspaces?.pinnedSessionIDs == ["session-pinned"])
     #expect(store.workspaceFailure == nil)
   }
+  @Test func refreshingTheWorkspaceListKeepsItOnFailureButAcceptsAnEmptyRegistry() async {
+    let registry = WorkspaceWire([
+      .object(["workspaces": .array([.object(["id": .string("a"), "path": .string("/work/a")])])]),
+      .object([:]),
+      .object(["workspaces": .array([])]),
+    ])
+    let store = makeStore(workspaces: registry)
+    await store.armLinkForAutomation(.live(paired: true), capabilities: [ProtocolV1.workspaceCapability])
+    await store.loadWorkspaces()
+    await store.refreshWorkspaces()
+    #expect(store.workspaces?.workspaces.map(\.id) == ["a"])
+    #expect(store.workspaceFailure != nil)
+    await store.refreshWorkspaces()
+    #expect(store.workspaces?.isEmpty == true)
+    #expect(await registry.frames == 3)
+  }
   @Test("a picked workspace travels as workspaceId and never beside a cwd") func workspaceShape() {
     let payload = SessionStore.createRequest(workspaceID: "ws-1", cwd: "/Users/zcl/remote/local1", presetID: "liangshen")
     #expect(payload == .object(["workspaceId": .string("ws-1"), "agentPreset": .string("liangshen")]))

@@ -37,6 +37,7 @@ import dev.dsh.whale.session.model.UsageBalance
 import dev.dsh.whale.session.model.UsageBalanceRefusal
 import dev.dsh.whale.session.model.UsageBalanceRefusalCode
 import dev.dsh.whale.session.model.Workspace
+import dev.dsh.whale.session.model.WorkspaceList
 import dev.dsh.whale.session.store.SessionState
 import kotlinx.serialization.json.jsonArray
 import org.junit.Assert.assertEquals
@@ -111,6 +112,53 @@ class SessionUiLogicTest {
         assertFalse(ContextBlockMode.HIDDEN.drawsSurface)
         assertNull(ContextBlockMode.HIDDEN.secondaryLine(ctx))
         assertEquals(ContextBlockMode.FOLDED, ContextBlockMode.fromLabel(null))
+    }
+
+    @Test
+    fun registrySuppressesDeletedWorkspacePlaceholdersButNotHistoryOrActiveSessions() {
+        val old = "/work/gone"
+        val pending = question(sessionId = "waiting", items = listOf(RemoteQuestion("1", "Proceed?")))
+        val state = SessionState(
+            sessions = listOf(
+                session("placeholder", old, blank = true),
+                session("current", "C:\\Work\\Current\\", blank = true),
+                session("named", old, blank = true),
+                session("running", old, running = true, blank = true),
+                session("pinned", old, blank = true),
+                session("waiting", old, blank = true),
+                session("history", old),
+                session("legacy", old).copy(blank = null),
+                session("parent", old, blank = true),
+                session("fork", old, parentId = "parent", blank = true),
+            ),
+            workspaces = WorkspaceList(listOf(Workspace("live", "c:/work/current", "Current")), pinnedSessionIDs = listOf("pinned")),
+            titles = mapOf("named" to "Keep me"),
+            questions = listOf(pending),
+        )
+        for (grouping in RosterGrouping.entries) {
+            val snapshot = buildRosterSnapshot(state, SessionRosterFilter(grouping = grouping))
+            assertEquals(state.sessions.map { it.id }.toSet() - "placeholder", snapshot.displayedIds.toSet())
+            assertFalse(snapshot.groups.any { it.header.title == "gone" })
+            val rows = snapshot.groups.flatMap { it.rows }.associateBy { it.id }
+            assertEquals("Keep me", rows.getValue("named").label)
+            assertEquals("Current", rows.getValue("current").workspaceShort)
+            assertNull(rows.getValue("history").workspaceShort)
+            assertTrue(rows.getValue("waiting").waitingOnYou)
+        }
+        assertEquals(old, state.sessions.first { it.id == "history" }.cwd)
+    }
+
+    @Test
+    fun missingRegistryAllowsLegacyCwdButAnEmptyRegistryRemovesTheLastPhantomGroup() {
+        val state = SessionState(
+            link = LinkState.Live(paired = true), paired = true, rosterAsked = true,
+            sessions = listOf(session("empty", "/deleted", blank = true)),
+        )
+        val filter = SessionRosterFilter()
+        assertEquals("deleted", buildRosterSnapshot(state, filter).groups.single().header.title)
+        val cleared = buildRosterSnapshot(state.copy(workspaces = WorkspaceList()), filter)
+        assertEquals(RosterEmpty.NoSessions, cleared.empty)
+        assertTrue(cleared.groups.isEmpty())
     }
 
     @Test
@@ -635,10 +683,7 @@ class SessionUiLogicTest {
         val ws1 = Workspace("w1", "/work/one", "One")
         val ws2 = Workspace("w2", "/work/two", "Two")
         val opts = createChoices(listOf(ws1, ws2), listOf(session("s", cwd = "/work/fallback")))
-        assertEquals(3, opts.size)
-        assertEquals("w1", opts[0].workspaceId)
-        assertEquals("/work/fallback", opts[2].path)
-        assertNull(opts[2].workspaceId)
+        assertEquals(listOf("w1", "w2"), opts.map { it.workspaceId })
 
         // A workspace whose sessions are all archived stays in the registry and in persisted known paths.
         val archivedOnly = Workspace("w-arch", "/work/archived-only", "Archived")
@@ -647,10 +692,8 @@ class SessionUiLogicTest {
             dev.dsh.whale.session.model.KnownWorkspace(archivedOnly.path, archivedOnly.id, archivedOnly.title),
         )
         val merged = createChoices(listOf(archivedOnly), emptyList(), known, registryLoaded = true)
-        assertEquals(2, merged.size)
-        assertEquals("w-arch", merged[0].workspaceId)
-        assertEquals("/work/known-cwd", merged[1].path)
-        assertNull("host already listed its workspaces, so a non-member falls back to cwd", merged[1].workspaceId)
+        assertEquals("w-arch", merged.single().workspaceId)
+        assertTrue(createChoices(emptyList(), listOf(session("old")), known, registryLoaded = true).isEmpty())
         val offlineMerge = createChoices(emptyList(), emptyList(), known, registryLoaded = false)
         assertEquals("w-known", offlineMerge.first { it.path == "/work/known-cwd" }.workspaceId)
 

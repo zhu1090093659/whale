@@ -89,6 +89,29 @@ class SessionWorkspaceArchiveTest {
         }
     }
 
+    @Test fun hostDeletionReplacesRememberedPathsEvenWhenTheSessionLogSurvives() = runTest {
+        val h = StoreHarness(this)
+        try {
+            var registry = wsBody(wsRow("old", "/work/gone"))
+            h.bridge.defaultResponder = { method, _ -> when (method) {
+                ProtocolV1.Method.WORKSPACE_LIST -> registry
+                ProtocolV1.Method.SESSION_LIST -> rosterBody(sessionRow("history", "/work/gone"))
+                else -> null
+            } }
+            h.goLive(true, caps)
+            h.store.loadWorkspaces()
+            assertEquals("old", h.store.state.value.knownWorkspaces.single().id)
+            registry = wsBody()
+            h.store.refreshWorkspaces()
+            h.store.refreshSessions(); h.settle()
+            assertTrue(h.store.state.value.knownWorkspaces.isEmpty())
+            assertEquals("/work/gone", h.store.state.value.sessions.single().cwd)
+            val fresh = SessionStore(bridge = FakeSessionBridge(), scope = h.scope, kv = h.kv)
+            assertTrue(fresh.state.value.knownWorkspaces.isEmpty())
+            fresh.stop()
+        } finally { h.close() }
+    }
+
     @Test fun refreshWorkspacesRefetchesEvenWhenCachedAndPreservesCacheOnFailure() = runTest {
         val h = StoreHarness(this)
         try {

@@ -2590,8 +2590,8 @@ public final class SessionStore {
       }
     }
   }
-  public func loadWorkspaces() async {
-    await singleFlightLoad(inFlight: \.workspaceRead, alreadyLoaded: workspaces != nil, capability: ProtocolV1.workspaceCapability, method: "workspace.list", failure: \.workspaceFailure) {
+  public func loadWorkspaces(force: Bool = false) async {
+    await singleFlightLoad(inFlight: \.workspaceRead, alreadyLoaded: !force && workspaces != nil, capability: ProtocolV1.workspaceCapability, method: "workspace.list", failure: \.workspaceFailure) {
       do {
         let body = try await self.workspaceWire.listWorkspaces()
         guard let registry = WorkspaceList.parse(body) else {
@@ -2702,10 +2702,9 @@ public final class SessionStore {
       await refreshSessions(); await refreshWorkspaces()
     }
   }
-  func refreshWorkspaces() async {
+  public func refreshWorkspaces() async {
     guard hostCapabilities.contains(ProtocolV1.workspaceCapability) else { return }
-    workspaces = nil; workspaceFailure = nil
-    await loadWorkspaces()
+    await loadWorkspaces(force: true)
   }
   // MARK: - Topic threads (§21)
   public var forkUnavailableReason: String? { forkCapabilityReason }

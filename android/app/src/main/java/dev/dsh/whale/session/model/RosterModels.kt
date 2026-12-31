@@ -14,7 +14,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-private val WINDOWS_PATH = Regex("^(?:[A-Za-z]:|\\\\\\\\).*")
+internal val WINDOWS_PATH = Regex("^(?:[A-Za-z]:|\\\\\\\\).*")
 
 /** Host paths arrive as the host spells them. A backslash separates only on a Windows path; on POSIX it is a legal name character. */
 internal fun pathSegments(path: String): List<String> {

@@ -5,6 +5,37 @@ private func listPayload(_ rows: [[String: JSONValue]]) -> JSONValue { .object([
 private func sectionRows(_ sessions: [RemoteSession], query: RosterQuery) -> [RosterRow] { Roster.sections(sessions, query: query).first?.rows ?? [] }
 @Suite("Roster, session.list, session.titles & inherited running") struct RosterTests {
   private let alpha = "/Users/zcl/code/alpha", beta = "/Users/zcl/code/beta"
+  @Test func deletedWorkspaceIsNotRebuiltFromTheSessionLog() {
+    let sessions = [
+      makeSession("empty", cwd: beta, blank: true),
+      makeSession("current", cwd: alpha + "/", blank: true),
+      makeSession("windows", cwd: "C:\\Work\\Active", blank: true),
+      makeSession("named", cwd: beta, blank: true),
+      makeSession("running", running: true, cwd: beta, blank: true),
+      makeSession("pinned", cwd: beta, blank: true),
+      makeSession("pending", cwd: beta, blank: true),
+      makeSession("history", cwd: beta, blank: false),
+      makeSession("legacy", cwd: beta),
+      makeSession("parent", cwd: beta, blank: true),
+      makeSession("fork", cwd: beta, parent: "parent", blank: true),
+    ]
+    let registry = WorkspaceList(
+      workspaces: [Workspace(id: "a", path: alpha), Workspace(id: "b", path: "c:/work/active/")],
+      pinnedSessionIDs: ["pinned"])
+    let names = ["named": "Keep me"]
+    let visible = Roster.displaySessions(sessions, workspaces: registry, names: names, waiting: ["pending"])
+    #expect(visible.map(\.id) == sessions.dropFirst().map(\.id))
+    #expect(visible.compactMap(\.cwd) == [alpha + "/", "C:\\Work\\Active"])
+    let sections = Roster.sections(visible, query: RosterQuery(grouping: .workspaceTree, names: names))
+    #expect(!sections.contains { $0.header == .workspace("beta") })
+    #expect(sections.flatMap(\.rows).first { $0.id == "named" }?.label == "Keep me")
+    #expect(sessions.first { $0.id == "history" }?.cwd == beta)
+  }
+  @Test func unavailableAndEmptyWorkspaceListsAreDifferent() {
+    let sessions = [makeSession("empty", cwd: beta, blank: true)]
+    #expect(Roster.displaySessions(sessions, workspaces: nil, names: [:]) == sessions)
+    #expect(Roster.displaySessions(sessions, workspaces: WorkspaceList(), names: [:]).isEmpty)
+  }
   @Test func onlySubagentEdgesCascadeAndRunningCountsDoNotDoubleCount() {
     let all = [
       makeSession("root"), makeSession("child", parent: "root", origin: "subagent"),

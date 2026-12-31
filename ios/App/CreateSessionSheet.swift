@@ -40,7 +40,7 @@ struct CreateSessionSheet: View {
     .task { await load() }
   }
   private var choices: [CreateSessionWorkspaceChoice] {
-    if let registry = model.store.workspaces, !registry.isEmpty {
+    if let registry = model.store.workspaces {
       let names = Roster.workspaceNames(registry.workspaces.map(\.path))
       return registry.workspaces.enumerated().map { index, row in
         CreateSessionWorkspaceChoice(id: row.id, path: row.path, workspaceID: row.id, title: names[index], detail: row.path)
@@ -76,7 +76,7 @@ struct CreateSessionSheet: View {
         .buttonStyle(.plain).disabled(creating).accessibilityIdentifier("create-session-workspace-\(row.id)")
       }
       if choices.isEmpty {
-        Text("This host has run no session in any directory yet, so there is nowhere to put one.").font(DS.Typography.l4)
+        Text("No workspace is available. Add one on the host or create a session with its default settings.").font(DS.Typography.l4)
           .foregroundStyle(DSColor.tertiaryLabel).dsMultiline().accessibilityIdentifier("create-session-workspace-empty")
       }
     }
@@ -129,7 +129,7 @@ struct CreateSessionSheet: View {
     .padding(.top, DS.Space.s).padding(.bottom, DS.Space.l).background(DSColor.canvas)
   }
   private func load() async {
-    await model.store.loadWorkspaces()
+    await model.store.loadWorkspaces(force: true)
     await model.store.loadAgentPresets()
     guard !didSeed else { return }
     didSeed = true

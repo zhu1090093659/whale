@@ -142,9 +142,9 @@ internal fun NewSessionSheet(
     val defaultsPrefs = remember { context.applicationContext.getSharedPreferences(CREATE_DEFAULTS_PREFS, Context.MODE_PRIVATE) }
     var pageName by rememberSaveable { mutableStateOf(CreateSheetPage.MAIN.name) }
     val page = runCatching { CreateSheetPage.valueOf(pageName) }.getOrDefault(CreateSheetPage.MAIN)
-    var selectedWorkspace by remember { mutableStateOf<CreateWorkspaceOption?>(null) }
+    var pickedWorkspace by remember { mutableStateOf<CreateWorkspaceOption?>(null) }
+    var customWorkspace by remember { mutableStateOf<CreateWorkspaceOption?>(null) }
     var presetId by remember { mutableStateOf<String?>(null) }
-    var workspaceSeeded by remember { mutableStateOf(false) }
     var presetSeeded by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<String?>(null) }
@@ -170,18 +170,9 @@ internal fun NewSessionSheet(
         if (seedOption != null && baseChoices.none { it.path == seedOption.path }) listOf(seedOption) + baseChoices else baseChoices
     }
 
-    LaunchedEffect(options, seedOption) {
-        if (!workspaceSeeded && seedOption != null) {
-            selectedWorkspace = seedOption
-            workspaceSeeded = true
-        } else {
-            val current = selectedWorkspace
-            when {
-                current != null -> selectedWorkspace = options.firstOrNull { it.path == current.path } ?: current
-                options.isNotEmpty() -> selectedWorkspace = options.first()
-            }
-        }
-    }
+    val selectedWorkspace = customWorkspace ?: pickedWorkspace?.let { picked ->
+        options.firstOrNull { it.id == picked.id && it.path == picked.path }
+    } ?: seedOption
     LaunchedEffect(state.agentPresets, presetSeeded, seed?.preset) {
         val roster = state.agentPresets ?: return@LaunchedEffect
         if (!presetSeeded) {
@@ -396,7 +387,8 @@ internal fun NewSessionSheet(
                                     selected = selectedWorkspace?.path == option.path,
                                     enabled = !creating,
                                     onClick = {
-                                        selectedWorkspace = option
+                                        pickedWorkspace = option
+                                        customWorkspace = null
                                         customInput = ""
                                         pageName = CreateSheetPage.MAIN.name
                                     },
@@ -420,7 +412,8 @@ internal fun NewSessionSheet(
                                         onClick = {
                                             val path = customInput.trim()
                                             if (path.isNotEmpty()) {
-                                                selectedWorkspace = options.firstOrNull { it.path == path } ?: CreateWorkspaceOption(
+                                                pickedWorkspace = options.firstOrNull { it.path == path }
+                                                customWorkspace = if (pickedWorkspace != null) null else CreateWorkspaceOption(
                                                     id = "cwd:$path", path = path, workspaceId = null,
                                                     title = Roster.workspaceShortName(path) ?: path, detail = path,
                                                 )

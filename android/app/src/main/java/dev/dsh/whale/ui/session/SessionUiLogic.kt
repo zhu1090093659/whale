@@ -149,7 +149,8 @@ fun buildRosterSnapshot(state: SessionState, filter: SessionRosterFilter): Roste
             raw.copy(runningCount = state.sessions.count { !it.isSubagent && it.archived != true && run.isRunning(it.id) })
         }
     }
-    val rawSections = state.rosterSections(filter.toQuery, run, inbox)
+    val rows = state.rosterSessions(run, inbox)
+    val rawSections = state.rosterSections(filter.toQuery, run, inbox, rows)
     val groups = rawSections.mapNotNull { section ->
         val matching = if (filter.waitingOnly) waitingTreeRows(section.rows) else section.rows
         if (matching.isEmpty()) return@mapNotNull null
@@ -169,7 +170,7 @@ fun buildRosterSnapshot(state: SessionState, filter: SessionRosterFilter): Roste
         )
     }
     val flat = groups.flatMap { it.rows }
-    val sessionsEmpty = state.sessions.none { !filter.hideSubagent || !it.isSubagent }
+    val sessionsEmpty = rows.none { !filter.hideSubagent || !it.isSubagent }
     val empty = if (groups.isEmpty()) {
         RosterRender.empty(sessionsEmpty = sessionsEmpty, isLive = state.isLive, rosterAsked = state.rosterAsked || state.rosterLoading)
     } else {
@@ -844,7 +845,7 @@ fun createChoices(
     workspaces: List<Workspace>,
     sessions: List<dev.dsh.whale.session.model.RemoteSession>,
     knownWorkspaces: List<KnownWorkspace> = emptyList(),
-    registryLoaded: Boolean = false,
+    registryLoaded: Boolean = workspaces.isNotEmpty(),
 ): List<CreateWorkspaceOption> {
     val byPath = LinkedHashMap<String, CreateWorkspaceOption>()
     fun putIfAbsent(option: CreateWorkspaceOption) {
@@ -865,13 +866,12 @@ fun createChoices(
             ),
         )
     }
-    val wsByPath = workspaces.associateBy { normalizeWorkspacePath(it.path) }
-    // Persisted paths survive session.list omitting archived sessions and survive transient workspace.list failures.
+    // A successful response, even an empty one, supersedes remembered directories and session cwd.
+    if (registryLoaded) return byPath.values.toList()
     for (known in knownWorkspaces) {
         val path = known.path.trim()
         if (path.isEmpty()) continue
-        val liveWs = wsByPath[normalizeWorkspacePath(path)]
-        val wsId = liveWs?.id ?: if (!registryLoaded) known.id?.takeIf { it.isNotBlank() } else null
+        val wsId = known.id?.takeIf { it.isNotBlank() }
         putIfAbsent(
             CreateWorkspaceOption(
                 id = wsId ?: "cwd:$path",
