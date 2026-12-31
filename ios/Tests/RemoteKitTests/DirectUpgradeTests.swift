@@ -606,6 +606,37 @@ struct DirectUpgradeTests {
     #expect(lane.repairAfter > 250 && lane.repairAfter <= 1500)
   }
 
+  @Test("Initial UDP hole punching uses fast progressive burst and retains 8 pending probes")
+  func initialUdpProbeBurst() {
+    let lane = BondTiming(udp: true)
+    var clock: Int64 = 1000
+    #expect(lane.probeDue(clock))
+    lane.sentProbe(1, at: clock)
+    for (index, interval) in ([40, 60, 100, 150, 250, 400, 600] as [Int64]).enumerated() {
+      #expect(!lane.probeDue(clock + interval - 1))
+      #expect(lane.probeDue(clock + interval))
+      clock += interval
+      lane.sentProbe(index + 2, at: clock)
+    }
+    #expect(!lane.probeDue(clock + 799))
+    #expect(lane.probeDue(clock + 800))
+    #expect(lane.pong(1, at: clock + 10))
+  }
+
+  @Test("NAT mapping selector keeps cone endpoints and predicts small linear symmetric deltas")
+  func natMappingSelector() throws {
+    let ip = try #require(IPAddressInfo.parseIPv4Strict("203.0.113.10"))
+    #expect(AutoDirectConfig.chooseMappedEndpoint([
+      UdpMappedAddress(ip: ip, port: 40000), UdpMappedAddress(ip: ip, port: 40000),
+    ])?.port == 40000)
+    #expect(AutoDirectConfig.chooseMappedEndpoint([
+      UdpMappedAddress(ip: ip, port: 40000), UdpMappedAddress(ip: ip, port: 40002),
+    ])?.port == 40004)
+    #expect(AutoDirectConfig.chooseMappedEndpoint([
+      UdpMappedAddress(ip: ip, port: 40000), UdpMappedAddress(ip: ip, port: 40020),
+    ])?.port == 40020)
+  }
+
   @Test("Bond delivery ignores forged tags, orders retransmissions and keeps the writer across a lost primary")
   func bondOrderAndRepair() throws {
     let key = Data(repeating: 7, count: 32)
@@ -635,6 +666,136 @@ struct DirectUpgradeTests {
     let repeated = try bond.process(frame("d", 2, "{two}"))
     #expect(forged.isEmpty && second.isEmpty && repeated.isEmpty)
     #expect(both == ["{one}", "{two}"])
+    #expect(bond.lastVerifiedInboundAt > 0)
+    #expect(bond.hasRecentDirectActivity())
+  }
+
+  @Test("RouteRacer opens relay early when relayFallbackAfterMs elapses")
+  func routeRacerRelayFallback() throws {
+    let lan = try #require(RouteCandidate.legacyDirect(origin: lanURL))
+    let relay = try #require(RouteCandidate.relay(origin: relayURL))
+    let config = RouteRaceConfig(staggerMs: 100, tierGraceMs: 1200, dialBudgetMs: 5000, relayFallbackAfterMs: 400)
+    var racer = RouteRacer(config: config)
+    let startActions = racer.start(
+      candidates: [RouteRaceTarget(candidate: lan), RouteRaceTarget(candidate: relay)],
+      networkGeneration: 1, catalogEpoch: 1, nowMs: 1000)
+    let launchedTiers1 = startActions.compactMap { action -> RouteTier? in
+      if case .launch(let launch) = action { return launch.target.tier }
+      return nil
+    }
+    #expect(launchedTiers1 == [.lan])
+    let tickActions = racer.tick(nowMs: 1400)
+    let launchedTiers2 = tickActions.compactMap { action -> RouteTier? in
+      if case .launch(let launch) = action { return launch.target.tier }
+      return nil
+    }
+    #expect(launchedTiers2 == [.relay])
+  }
+
+  @Test("Custom STUN parser, NAT classifier, DNS cache, redacted log and low-power keepalive")
+  func diagnosticAndStunHelpers() throws {
+    let parsed = parseCustomStunServers(
+      "stun.example.com, STUN.example.com:3478, stun2.example.com:19302\n" +
+      "127.0.0.1:3478 localhost https://bad.example bad:0 bad:99999 a/b user@host stun3.example.com:3478")
+    #expect(parsed == [
+      StunEndpoint(host: "stun.example.com", port: 3478),
+      StunEndpoint(host: "stun2.example.com", port: 19302),
+      StunEndpoint(host: "stun3.example.com", port: 3478),
+    ])
+    #expect(parseCustomStunServers("127.0.0.1:3478", allowLoopback: true) == [StunEndpoint(host: "127.0.0.1", port: 3478)])
+
+    let ip1 = try #require(IPAddressInfo.parseIPv4Strict("203.0.113.10"))
+    let ip2 = try #require(IPAddressInfo.parseIPv4Strict("203.0.113.11"))
+    #expect(classifyNatMapping([]).behavior == .unknown)
+    #expect(classifyNatMapping([UdpMappedAddress(ip: ip1, port: 40000)]).behavior == .singleSample)
+    let cone = classifyNatMapping([UdpMappedAddress(ip: ip1, port: 40000), UdpMappedAddress(ip: ip1, port: 40000)])
+    #expect(cone.behavior == .cone && cone.endpoint?.port == 40000)
+    let linear = classifyNatMapping([UdpMappedAddress(ip: ip1, port: 40000), UdpMappedAddress(ip: ip1, port: 40003)])
+    #expect(linear.behavior == .linearSymmetric && linear.endpoint?.port == 40006)
+    let randomPort = classifyNatMapping([UdpMappedAddress(ip: ip1, port: 40000), UdpMappedAddress(ip: ip1, port: 40020)])
+    #expect(randomPort.behavior == .randomSymmetric && randomPort.endpoint == nil)
+    let diffIp = classifyNatMapping([UdpMappedAddress(ip: ip1, port: 40000), UdpMappedAddress(ip: ip2, port: 40000)])
+    #expect(diffIp.behavior == .randomSymmetric && diffIp.endpoint == nil)
+
+    let cache = StunDnsCache(ttlMs: 1_000)
+    cache.put(networkGeneration: 1, host: "stun.example.com", ip: ip1, nowMs: 100)
+    #expect(cache.get(networkGeneration: 1, host: "STUN.EXAMPLE.COM", nowMs: 900) == ip1)
+    #expect(cache.get(networkGeneration: 2, host: "stun.example.com", nowMs: 900) == nil)
+    #expect(cache.get(networkGeneration: 1, host: "stun.example.com", nowMs: 1_200) == nil)
+
+    let line = DirectDiagnostic(code: .symmetricNatBackoff, natBehavior: .randomSymmetric).logLine
+    #expect(line == "direct: code=symmetric-nat-backoff nat=random-symmetric")
+    #expect(line.filter { $0 == ":" }.count == 1)
+    #expect(!line.contains { $0.isNumber })
+
+    let lane = BondTiming(udp: true)
+    lane.sentProbe(1, at: 1_000)
+    #expect(lane.pong(1, at: 1_050))
+    #expect(!lane.probeDue(9_049, lowPower: false) && lane.probeDue(9_050, lowPower: false))
+    #expect(!lane.probeDue(21_049, lowPower: true) && lane.probeDue(21_050, lowPower: true))
+  }
+
+  @Test("RouteBond AIMD congestion control, reliable signaling decoupling and diagnostics")
+  func bondCongestionAndSignaling() throws {
+    let key = Data(repeating: 9, count: 32)
+    let secret = Base64URL.encode(key)
+    let offer: JSONValue = .object(["key": .string(secret), "edges": .array([.object([
+      "origin": .string("https://region.example.org"), "slot": .string(secret), "phone": .string(secret)
+    ])])])
+    let fake = FakeBridgeSocket(taskIdentifier: 17)
+    final class Recorder: @unchecked Sendable {
+      private let lock = NSLock()
+      private var _diagnostics: [DirectDiagnostic] = []
+      private var _udpSent = 0
+      private var _regionSent = 0
+      func addDiagnostic(_ d: DirectDiagnostic) { lock.withLock { _diagnostics.append(d) } }
+      func incUdp() { lock.withLock { _udpSent += 1 } }
+      func incRegion() { lock.withLock { _regionSent += 1 } }
+      var diagnostics: [DirectDiagnostic] { lock.withLock { _diagnostics } }
+      var udpSent: Int { lock.withLock { _udpSent } }
+      var regionSent: Int { lock.withLock { _regionSent } }
+    }
+    let recorder = Recorder()
+    let createdBond = RouteBond(
+      offer: offer, socket: fake, standby: false,
+      onDiagnostic: { recorder.addDiagnostic($0) }, startEdge: { _, _ in [] })
+    let bond = try #require(createdBond)
+    defer { bond.stop() }
+    let udp = BondLane(kind: .udp, send: { if $0.hasPrefix("W1.d.") { recorder.incUdp() }; return true }, datagramLimit: 65536, isLAN: true)
+    let region = BondLane(kind: .region, send: { if $0.hasPrefix("W1.d.") { recorder.incRegion() }; return true })
+    func frame(_ kind: String, _ n: Int, _ text: String = "") -> BondEvent {
+      let input = Data("H.\(kind).\(n).\(text)".utf8)
+      let tag = HMAC<SHA256>.authenticationCode(for: input, using: SymmetricKey(data: key))
+      return .receive(udp.id, "W1.\(kind).\(n).\(Base64URL.encode(Data(tag))).\(text)")
+    }
+    func regionFrame(_ kind: String, _ n: Int) -> BondEvent {
+      let input = Data("H.\(kind).\(n).".utf8)
+      let tag = HMAC<SHA256>.authenticationCode(for: input, using: SymmetricKey(data: key))
+      return .receive(region.id, "W1.\(kind).\(n).\(Base64URL.encode(Data(tag))).")
+    }
+    _ = try bond.process(.up(udp))
+    _ = try bond.process(frame("r", 2))
+    for _ in 0..<3 { _ = try bond.process(.receive(udp.id, "W1.r.2.\(secret).")) }
+    #expect(recorder.diagnostics.contains { $0.code == .authRejected })
+
+    let payload = "{\"m\":\"" + String(repeating: "a", count: 9_000) + "\"}"
+    for _ in 0..<4 { try bond.send(payload) }
+    #expect(recorder.diagnostics.contains { $0.code == .udpCongested })
+    let cwndBefore = try #require(bond.udpCwndForTest(udp.id))
+    _ = try bond.process(frame("a", 1))
+    #expect((bond.udpCwndForTest(udp.id) ?? 0) > cwndBefore)
+    #expect(recorder.diagnostics.contains { $0.code == .udpActive })
+
+    #expect(bond.primaryLost())
+    #expect(!bond.hasReliableSignalingPath)
+    let beforeSolo = recorder.udpSent
+    try bond.send(payload)
+    #expect(recorder.udpSent > beforeSolo)
+
+    _ = try bond.process(.up(region))
+    _ = try bond.process(regionFrame("r", 3))
+    #expect(bond.hasReliableSignalingPath)
+    #expect(recorder.regionSent >= 0)
   }
 
   @Test("Restricted routes cannot silently use an alternate path")

@@ -9,13 +9,16 @@ public struct BridgeConfiguration: Sendable, Equatable {
   public var deviceID: String?
   public var hostPublicKey: String?
   public var hostIdentity: String?
+  public var customStunServers: [StunEndpoint]
   public init(
     origin: URL, token: String? = nil, lanOrigin: URL? = nil, dialTimeout: Duration = .seconds(8), pinnedOrigin: Bool = false,
-    deviceID: String? = nil, hostPublicKey: String? = nil, hostIdentity: String? = nil
+    deviceID: String? = nil, hostPublicKey: String? = nil, hostIdentity: String? = nil,
+    customStunServers: [StunEndpoint] = []
   ) {
     self.origin = origin; self.token = token; self.lanOrigin = lanOrigin; self.dialTimeout = dialTimeout
     self.pinnedOrigin = pinnedOrigin
     self.deviceID = deviceID; self.hostPublicKey = hostPublicKey; self.hostIdentity = hostIdentity
+    self.customStunServers = customStunServers
   }
   public var socketURL: URL { origin.appending(path: ProtocolV1.wsPath) }
 }
@@ -113,8 +116,9 @@ public actor BridgeClient {
   // MARK: - Liveness thresholds
   static let livenessTickInterval: Duration = .seconds(2)
   static let livenessProbeInterval: Duration = .seconds(8)
-  static let livenessDropInterval: Duration = .seconds(20)
-  static let foregroundProbeDeadline: Duration = .seconds(3)
+  static let livenessDropInterval: Duration = .seconds(30)
+  static let foregroundProbeDeadline: Duration = .seconds(5)
+  static let bondFailureCooldownMs: Int64 = 15_000
   enum LivenessAction: Equatable { case wait, probe, drop }
   enum ForcedReconnectPlan: Equatable { case cancelLiveSocket, keepInFlightAttempt, skipBackoff }
   enum ForegroundProbeVerdict: Equatable { case tooEarly, healthy, dead }
@@ -155,6 +159,9 @@ public actor BridgeClient {
   private var bondFailureNanos: UInt64?
   private var bondPump: Task<Void, Never>?
   private var directForeground = true
+  private var directDiagnostic: DirectDiagnostic?
+  private var customStunServers: [StunEndpoint]
+  private let lowPowerMode: @Sendable () -> Bool
   private var activeOrigin: URL?
   private var routeMode = RouteMode.automatic
   private var lockedOrigin: URL?
@@ -182,6 +189,7 @@ public actor BridgeClient {
   private var imageWaiters: [(ticket: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
   private var sequence = SeqTracker()
   private var lastReceivedAtNanos = MonotonicClock.now()
+  private var lastProbeSentAtNanos: UInt64 = 0
   private var startedAtNanos: UInt64 = 0
   private var sentFrames: [Int: SentFrame] = [:]
   private var settledWriteNanos: UInt64?
@@ -310,14 +318,15 @@ public actor BridgeClient {
     requestTimeout: Duration = .seconds(15), relayTier: RelayTierPolicy = .inert,
     secureOptions: SecureBridgeOptions? = nil, readTokenStore: (any RendezvousReadTokenStoring)? = nil,
     hostLedger: HostLedger? = nil,
-    routeBook: RouteBook = RouteBook(), routeRaceConfig: RouteRaceConfig = RouteRaceConfig()
+    routeBook: RouteBook = RouteBook(), routeRaceConfig: RouteRaceConfig = RouteRaceConfig(),
+    lowPowerMode: @escaping @Sendable () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled }
   ) {
     let transport = TransportMetricsDelegate(log: log)
     self.init(
       configuration: configuration, log: log, policy: policy, requestTimeout: requestTimeout, relayTier: relayTier,
       sessionFactory: { BridgeClient.makeSession(transport: transport) }, transport: transport,
       secureOptions: secureOptions, readTokenStore: readTokenStore, hostLedger: hostLedger,
-      routeBook: routeBook, routeRaceConfig: routeRaceConfig)
+      routeBook: routeBook, routeRaceConfig: routeRaceConfig, lowPowerMode: lowPowerMode)
   }
   init(
     configuration: BridgeConfiguration, log: EventLog, policy: ReconnectPolicy = ReconnectPolicy(),
@@ -329,9 +338,12 @@ public actor BridgeClient {
     secureOptions: SecureBridgeOptions? = nil,
     readTokenStore: (any RendezvousReadTokenStoring)? = nil,
     hostLedger: HostLedger? = nil,
-    routeBook: RouteBook = RouteBook(), routeRaceConfig: RouteRaceConfig = RouteRaceConfig()
+    routeBook: RouteBook = RouteBook(), routeRaceConfig: RouteRaceConfig = RouteRaceConfig(),
+    lowPowerMode: @escaping @Sendable () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled }
   ) {
     self.configuration = configuration; self.log = log; self.policy = policy; self.requestTimeout = requestTimeout
+    self.customStunServers = configuration.customStunServers
+    self.lowPowerMode = lowPowerMode
     self.relayTier = relayTier; self.token = configuration.token
     self.socketFactory = socketFactory; self.upgradeCheckInterval = upgradeCheckInterval
     self.secureOptions = secureOptions ?? SecureBridgeOptions()
@@ -373,6 +385,18 @@ public actor BridgeClient {
   func currentWriterGeneration() -> UInt64 { activeWriterGeneration }
   func pendingBusinessWriteCount() -> Int { pendingBusinessWriteIDs.count }
   func queuedImageCount() -> Int { imageWaiters.count }
+  private func recordDirectDiagnostic(_ diagnostic: DirectDiagnostic) {
+    guard directDiagnostic != diagnostic else { return }
+    directDiagnostic = diagnostic
+    log.write("LINK", diagnostic.logLine)
+  }
+
+  public func updateCustomStunServers(_ servers: [StunEndpoint]) {
+    customStunServers = servers
+    bond?.updateCustomStunServers(servers)
+    refreshAutomaticDirect()
+  }
+
   public func routeDiagnostics() -> RouteDiagnostics {
     let live = activeSocketPairedAuth && currentState.isLive && socket != nil
     return RouteDiagnostics(
@@ -380,7 +404,8 @@ public actor BridgeClient {
       encrypted: live && (aeadSession?.ready == true || isSecureActive(generation: connectionGeneration)),
       handshakeMs: routeHandshakeMs, roundTripMs: routeRoundTripMs,
       carrier: bond?.lastKind.rawValue ?? "websocket",
-      directCandidates: learnedCandidates.filter { ($0.expiresAt ?? .max) > currentTimeMs() }.count)
+      directCandidates: learnedCandidates.filter { ($0.expiresAt ?? .max) > currentTimeMs() }.count,
+      directDiagnostic: live ? directDiagnostic : nil)
   }
 
   public func selectRouteMode(_ next: RouteMode) -> Bool {
@@ -394,6 +419,7 @@ public actor BridgeClient {
     }
     routeMode = next
     lockedOrigin = locked
+    if next != .automatic { recordDirectDiagnostic(DirectDiagnostic(code: .routeModeRestricted)) }
     if !canStay || !currentState.isLive || (bond != nil && next != .automatic) { reconnectNow(reason: "route policy") }
     signalRouteRace()
     return true
@@ -896,7 +922,7 @@ public actor BridgeClient {
         try await waitForAeadReady(session: aead, socket: socket)
         log.write("LINK", "aead ready role=\(role.rawValue) task=\(socket.taskIdentifier)")
       }
-      let offer = useAead ? sealedHelloOffer(relay: role == .relay) : makeSecureHelloOffer()
+      let offer = useAead ? sealedHelloOffer(relay: role == .relay || !isVerifiedDirectOrigin(origin)) : makeSecureHelloOffer()
       clientHelloCapabilities = offer.capabilities
       helloSecureMaterial = offer.material
       let reply = try await request(ProtocolV1.Method.hello, payload: offer.payload)
@@ -946,6 +972,9 @@ public actor BridgeClient {
       }
       await adoptRelayAnnouncement(from: reply, paired: paired)
       offerRelayGrant(paired: paired, hostServes: declaredCapabilities)
+      if paired, useAead, declaredCapabilities.contains(ProtocolV1.Method.transportBond) {
+        Task { [weak self] in await self?.activateBondIfNeeded() }
+      }
       return SupervisedSocket(reader: reader, generation: generation, role: role, origin: origin)
     } catch {
       reader.cancel()
@@ -1101,28 +1130,67 @@ public actor BridgeClient {
       data: RendezvousJCS.data(for: directory), expectedHostIdentity: identity, nowMs: currentTimeMs())
   }
 
+  private func isVerifiedDirectOrigin(_ origin: URL) -> Bool {
+    guard let candidate = RouteCandidate.legacyDirect(origin: origin) else { return false }
+    return candidate.tier == .lan
+  }
+
+  private func isVerifiedDirectCandidate(_ candidate: RouteCandidate) -> Bool {
+    candidate.tier == .lan || (candidate.tier == .wanTcp && !candidate.isLegacyHint)
+  }
+
   private func activateBondIfNeeded() async {
-    // Let the next encrypted socket restore follow before negotiating optional paths again.
-    if let last = bondFailureNanos, MonotonicClock.milliseconds(since: last) < 60_000 { return }
-    guard !stopped, directForeground, !configuration.pinnedOrigin, !basePair.pinned, routeMode == .automatic,
-          bond == nil, pending.isEmpty, currentState.isLive, activeSocketPairedAuth,
-          aeadSession?.ready == true, let current = socket,
-          declaredCapabilities.contains(ProtocolV1.Method.transportBond),
-          declaredCapabilities.contains(ProtocolV1.transportRoutesCapability) else { return }
+    // After a bond failure, keep the replacement AEAD socket stable during recovery cooldown and bulk reads.
+    if let last = bondFailureNanos, MonotonicClock.milliseconds(since: last) < Self.bondFailureCooldownMs { return }
+    if bondFailureNanos != nil && !pending.isEmpty { return }
+    guard !stopped, bond == nil, currentState.isLive, activeSocketPairedAuth,
+          aeadSession?.ready == true, let current = socket else { return }
+    if !directForeground {
+      recordDirectDiagnostic(DirectDiagnostic(code: .backgroundPaused))
+      return
+    }
+    if configuration.pinnedOrigin || basePair.pinned || routeMode != .automatic {
+      recordDirectDiagnostic(DirectDiagnostic(code: .routeModeRestricted))
+      return
+    }
+    guard declaredCapabilities.contains(ProtocolV1.Method.transportBond),
+          declaredCapabilities.contains(ProtocolV1.transportRoutesCapability) else {
+      recordDirectDiagnostic(DirectDiagnostic(code: .capabilityMissing))
+      return
+    }
     let generation = connectionGeneration, network = networkGeneration
-    let standby = activeRole != .relay
+    let standby = activeRouteCandidate.map(isVerifiedDirectCandidate) ?? (activeRole != .relay)
     guard !standby || makeRouteCandidatePool().contains(where: { $0.tier == .relay }) else { return }
     let direct = declaredCapabilities.contains(ProtocolV1.directQUICCapability)
     let discover = !standby && clientHelloCapabilities.contains(ProtocolV1.autoDirectCapability)
       && declaredCapabilities.contains(ProtocolV1.autoDirectCapability)
+    if !standby && !discover {
+      recordDirectDiagnostic(DirectDiagnostic(code: .capabilityMissing))
+    }
+    let relayHost = activeOrigin?.host(percentEncoded: false)
+    let stunServers = customStunServers
+    let lowPower = lowPowerMode
     do {
       var options: [String: JSONValue] = ["standby": .bool(standby), "direct": .bool(direct)]
       if discover { options["auto"] = .bool(true) }
       let offer = try await request(ProtocolV1.Method.transportBond, payload: .object(options))
+      if !standby {
+        switch offer.string("auto") {
+        case nil, "off": recordDirectDiagnostic(DirectDiagnostic(code: .hostPolicyOff))
+        case "lan": recordDirectDiagnostic(DirectDiagnostic(code: .hostPolicyLanOnly))
+        default:
+          if lowPower() { recordDirectDiagnostic(DirectDiagnostic(code: .lowPowerPaused)) }
+        }
+      }
       // The offer belongs to the AEAD session. Automatic endpoints are exchanged separately on the current network.
       guard !Task.isCancelled, !stopped, socket === current, connectionGeneration == generation,
             (discover || networkGeneration == network), routeMode == .automatic, activeSocketPairedAuth,
-            let route = RouteBond(offer: offer, socket: current, standby: standby, allowDirect: direct, allowAuto: discover) else { return }
+            let route = RouteBond(
+              offer: offer, socket: current, standby: standby, allowDirect: direct,
+              allowAuto: discover, relayStunHost: relayHost,
+              customStunServers: stunServers, lowPowerMode: lowPower,
+              onDiagnostic: { [weak self] diag in Task { await self?.recordDirectDiagnostic(diag) } }
+            ) else { return }
       bond = route
       refreshAutomaticDirect()
       let events = route.stream
@@ -1131,28 +1199,40 @@ public actor BridgeClient {
           guard !Task.isCancelled, let self, await self.consumeBond(event, generation: generation) else { return }
         }
       }
-    } catch { log.write("LINK", "alternate paths unavailable; keeping relay") }
+    } catch {
+      recordDirectDiagnostic(DirectDiagnostic(code: .exchangeFailed))
+      log.write("LINK", "alternate paths unavailable; keeping relay")
+    }
   }
 
   func setDirectForeground(_ visible: Bool) {
     guard visible != directForeground else { return }
     directForeground = visible
     if bond?.hasRecentAutomatic == true { return }
-    if visible { refreshAutomaticDirect() } else { bond?.pauseAutomatic() }
+    if visible {
+      refreshAutomaticDirect()
+    } else {
+      recordDirectDiagnostic(DirectDiagnostic(code: .backgroundPaused))
+      bond?.pauseAutomatic()
+    }
   }
 
   func resumeForeground(afterSuspension suspended: Bool) async {
     setDirectForeground(true)
-    if suspended, bond?.hasRecentAutomatic != true { reconnectNow(reason: "foreground") }
+    if suspended, bond?.hasRecentAutomatic != true, bond?.hasRecentDirectActivity() != true { reconnectNow(reason: "foreground") }
     else { await probeOnForeground() }
   }
 
   private func refreshAutomaticDirect() {
     guard let bond, routeMode == .automatic else { return }
-    guard directForeground else { bond.pauseAutomatic(); return }
+    guard directForeground else {
+      recordDirectDiagnostic(DirectDiagnostic(code: .backgroundPaused))
+      bond.pauseAutomatic()
+      return
+    }
     let network = networkGeneration, generation = connectionGeneration
     let subnets = networkSnapshot.flatMap { $0.hasLANInterface && $0.fingerprint.statusSatisfied ? $0.subnets : nil } ?? []
-    bond.refreshAutomatic(subnets: subnets, allowed: { [weak self] in
+    bond.refreshAutomatic(subnets: subnets, networkGeneration: network, allowed: { [weak self] in
       await self?.mayDiscoverDirect(network: network, generation: generation) == true
     }) { [weak self] query in
       guard let self else { throw BridgeClientError.disconnected }
@@ -1161,8 +1241,18 @@ public actor BridgeClient {
   }
 
   private func mayDiscoverDirect(network: UInt64, generation: UInt64) -> Bool {
-    !Task.isCancelled && !stopped && activeSocketPairedAuth && network == networkGeneration &&
-      generation == connectionGeneration && routeMode == .automatic && directForeground && bond?.detached == false
+    guard !Task.isCancelled, !stopped, activeSocketPairedAuth, network == networkGeneration,
+          generation == connectionGeneration, routeMode == .automatic else { return false }
+    if !directForeground {
+      recordDirectDiagnostic(DirectDiagnostic(code: .backgroundPaused))
+      return false
+    }
+    guard let bond else { return false }
+    if bond.detached && !bond.hasReliableSignalingPath {
+      recordDirectDiagnostic(DirectDiagnostic(code: .noSignalingPath))
+      return false
+    }
+    return true
   }
 
   private func exchangeDirect(_ query: JSONValue, network: UInt64, generation: UInt64) async throws -> JSONValue {
@@ -1173,6 +1263,7 @@ public actor BridgeClient {
   private func consumeBond(_ event: BondEvent, generation: UInt64) -> Bool {
     guard !stopped, generation == connectionGeneration, let socket, let bond, let session = aeadSession else { return false }
     do {
+      let previousActivity = bond.lastVerifiedInboundAt
       for wire in try bond.process(event) {
         let opened = try session.handleWireText(wire)
         for inner in opened.innerTexts {
@@ -1180,6 +1271,9 @@ public actor BridgeClient {
           let frame = try Envelope.decode(inner)
           dispatchFrame(frame, byteCount: inner.utf8.count, socket: socket) { detail in log.write("RECV", detail) }
         }
+      }
+      if bond.lastVerifiedInboundAt != previousActivity {
+        lastReceivedAtNanos = MonotonicClock.now()
       }
       if bond.lastRTT > 0 { routeRoundTripMs = bond.lastRTT }
       return true
@@ -1559,6 +1653,7 @@ public actor BridgeClient {
     networkContextKey = snapshot.networkContextKey
     if previous == nil || previousContext != networkContextKey {
       networkGeneration &+= 1
+      bondFailureNanos = nil
       routeBook.onNetworkGenerationChanged(newNetworkGeneration: networkGeneration, activeCandidateId: activeRouteCandidate?.candidateId)
       bonjourDiscovery?.updateNetworkContext(networkGeneration: networkGeneration, networkContextKey: networkContextKey)
       _ = executeRaceActions(routeRacer.handleNetworkGenerationChanged(
@@ -1571,13 +1666,17 @@ public actor BridgeClient {
       refreshAutomaticDirect()
       if previous != nil, activeSocketPairedAuth { await probeOnForeground() }
     }
-    if canResumeGateway, snapshot.fingerprint.offersNewPath(after: previous) {
-      reconnectNow(reason: "new network after gateway failure")
+    if canResumeAfterFailure, snapshot.fingerprint.offersNewPath(after: previous) {
+      reconnectNow(reason: "new network after failure")
     }
   }
 
   private var canResumeGateway: Bool {
     !stopped && directForeground && waitingForGateway && token?.isEmpty == false && pairingBootstrapToken == nil
+  }
+
+  private var canResumeAfterFailure: Bool {
+    !stopped && directForeground && (waitingForGateway || gaveUp) && token?.isEmpty == false && pairingBootstrapToken == nil
   }
 
   private func wakeForNewDirectRoute(previous: [RouteCandidate], current: [RouteCandidate]) {
@@ -1931,9 +2030,17 @@ public actor BridgeClient {
     signalRouteRace()
   }
 
+  private func coldRaceCandidates() -> [RouteCandidate] {
+    let pool = makeRouteCandidatePool()
+    if routeRaceConfig.relayFallbackAfterMs != nil {
+      return pool.filter { $0.tier == .lan || $0.tier == .wanTcp || $0.tier == .relay }
+    }
+    return pool.filter { $0.tier == .lan || $0.tier == .wanTcp }
+  }
+
   private func runColdRouteRaceIfUseful() async -> ColdRaceOutcome {
     guard !stopped, !configuration.pinnedOrigin, let token, !token.isEmpty else { return .fallbackToWalk }
-    var directPool = makeRouteCandidatePool().filter { $0.tier == .lan || $0.tier == .wanTcp }
+    var directPool = coldRaceCandidates()
     guard !directPool.isEmpty else { return .fallbackToWalk }
     cleanupUncommittedProbes()
     raceCommittedSocket = nil
@@ -1971,7 +2078,7 @@ public actor BridgeClient {
         _ = executeRaceActions(routeRacer.cancelRound())
         cleanupUncommittedProbes()
         racedNetworkGeneration = networkGeneration
-        directPool = makeRouteCandidatePool().filter { $0.tier == .lan || $0.tier == .wanTcp }
+        directPool = coldRaceCandidates()
         guard !directPool.isEmpty else { return .fallbackToWalk }
         routeRacer = RouteRacer(config: routeRaceConfig, networkGeneration: racedNetworkGeneration, catalogEpoch: racedCatalogEpoch)
         summary = executeRaceActions(routeRacer.start(
@@ -2513,7 +2620,7 @@ public actor BridgeClient {
       }
     }
     task.resume()
-    let offer = useAead ? sealedHelloOffer(relay: candidate.tier == .relay) : makeSecureHelloOffer()
+    let offer = useAead ? sealedHelloOffer(relay: candidate.tier == .relay || !isVerifiedDirectCandidate(candidate)) : makeSecureHelloOffer()
     let reply: JSONValue
     do {
       reply = try await probeHello(socket: task, aead: probeAead, offer: offer, timeout: configuration.dialTimeout)
@@ -2758,6 +2865,9 @@ public actor BridgeClient {
       Task { await adoptRelayAnnouncement(from: probed.helloReply, paired: true) }
     }
     offerRelayGrant(paired: true, hostServes: probed.capabilities)
+    if probed.aead?.ready == true, probed.capabilities.contains(ProtocolV1.Method.transportBond) {
+      Task { [weak self] in await self?.activateBondIfNeeded() }
+    }
     log.write("LINK", "\(isCold ? "route race cold" : "direct upgrade") committed \(target.origin.absoluteString) writer=\(oldWriter)->\(newWriter) secure=\(probed.secureCodec != nil) task=\(probed.socket.taskIdentifier)")
     return SupervisedSocket(reader: reader, generation: generation, role: target.role, origin: target.origin)
   }
@@ -3027,6 +3137,10 @@ public actor BridgeClient {
       clearSecureSessionState()
       socket.cancel(with: .goingAway, reason: nil)
     case .probe:
+      let nowNanos = MonotonicClock.now()
+      let lastPing = max(lastReceivedAtNanos, lastProbeSentAtNanos)
+      if MonotonicClock.seconds(since: lastPing) < Self.livenessProbeInterval.seconds { return }
+      lastProbeSentAtNanos = nowNanos
       guard let text = try? Envelope.ping(ts: Date().timeIntervalSince1970 * 1000) else { return }
       let generation = connectionGeneration
       Task { [weak self] in

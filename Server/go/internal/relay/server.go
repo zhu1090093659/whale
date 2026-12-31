@@ -65,8 +65,8 @@ func New(cfg *Config, leases *LeaseStore, log *obs.Logger) *Server {
 		now:          now,
 		grants:       newGrantGate(cfg),
 		upgrader: websocket.Upgrader{
-			ReadBufferSize:  16 << 10,
-			WriteBufferSize: 16 << 10,
+			ReadBufferSize:  64 << 10,
+			WriteBufferSize: 64 << 10,
 			CheckOrigin:     func(*http.Request) bool { return true },
 		},
 	}

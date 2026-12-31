@@ -10,17 +10,42 @@ import java.net.InterfaceAddress
 import java.net.NetworkInterface
 import java.net.SocketTimeoutException
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal const val AUTO_PACKET_LIMIT = 64 * 1024
+internal const val AUTO_SOCKET_BUFFER_BYTES = 262_144
+internal val DEFAULT_STUN_SERVERS: List<Pair<String, Int>> = listOf(
+    "stun.cloudflare.com" to 3478,
+    "stun.l.google.com" to 19302,
+    "stun.miwifi.com" to 3478,
+    "stun.chat.bilibili.com" to 3478,
+)
+private val AUTO_BACKOFF_SECONDS = intArrayOf(3, 6, 12, 24, 45, 60)
+private val WAN_SYMMETRIC_BACKOFF_SECONDS = intArrayOf(60, 180, 300)
+
+internal fun chooseNatMappedEndpoint(samples: List<InetSocketAddress>): InetSocketAddress? {
+    val classified = classifyNatMapping(samples)
+    if (classified.endpoint != null) return classified.endpoint
+    return samples.lastOrNull()
+}
 
 internal fun publicAutoIP(ip: InetAddress): Boolean {
     val b = ip.address.map { it.toInt() and 255 }
@@ -81,6 +106,18 @@ internal class AutoPieces {
     }
 }
 
+private data class StunObservationResult(
+    val mapped: InetSocketAddress?,
+    val behavior: NatMappingBehavior,
+    val failureCode: DirectStatusCode? = null,
+)
+
+private data class AttemptResult(
+    val established: Boolean,
+    val failureCode: DirectStatusCode? = null,
+    val natBehavior: NatMappingBehavior = NatMappingBehavior.UNKNOWN,
+)
+
 internal class AutomaticDirect(
     private val fixture: Int?,
     private val allowed: () -> Boolean,
@@ -88,122 +125,396 @@ internal class AutomaticDirect(
     private val wifi: () -> Boolean,
     private val generation: () -> Long,
     private val exchange: suspend (JsonObject) -> JsonObject,
+    private val relayStunHost: String? = null,
+    private val customStunServers: () -> List<StunEndpoint> = { emptyList() },
+    private val lowPowerMode: () -> Boolean = { false },
+    private val onDiagnostic: (DirectDiagnostic) -> Unit = {},
 ) {
+    private val dnsCache = StunDnsCache()
+    private var wanSuppressNetwork = Long.MIN_VALUE
+    private var wanSuppressUntilMs = 0L
+    private var wanSymmetricStrikes = 0
+    private var wanFailureStreak = 0
+    private var lastNatBehavior = NatMappingBehavior.UNKNOWN
+
     private fun clock() = System.nanoTime() / 1_000_000
     private fun interfaces() = NetworkInterface.getNetworkInterfaces().toList().filter {
         it.isUp && !it.isLoopback && !it.isPointToPoint && !it.isVirtual
     }.flatMap { it.interfaceAddresses }
 
+    private fun resetWanState(network: Long) {
+        if (wanSuppressNetwork != network) {
+            wanSuppressNetwork = network
+            wanSuppressUntilMs = 0L
+            wanSymmetricStrikes = 0
+            wanFailureStreak = 0
+            lastNatBehavior = NatMappingBehavior.UNKNOWN
+            dnsCache.clear()
+        }
+    }
+
+    private fun suppressWan(nowMs: Long) {
+        val backoffSec = WAN_SYMMETRIC_BACKOFF_SECONDS[wanSymmetricStrikes.coerceIn(0, WAN_SYMMETRIC_BACKOFF_SECONDS.lastIndex)]
+        wanSuppressUntilMs = nowMs + backoffSec * 1000L
+        wanSymmetricStrikes = minOf(WAN_SYMMETRIC_BACKOFF_SECONDS.lastIndex, wanSymmetricStrikes + 1)
+    }
+
     suspend fun run(mode: String, bond: RouteBond) {
-        var backoff = 5
-        while (currentCoroutineContext().isActive && !bond.detached) {
-            if (!allowed()) { backoff = 5; delay(1000); continue }
+        var attemptIndex = 0
+        while (currentCoroutineContext().isActive && (!bond.detached || bond.reliableSignalingReady)) {
+            if (!allowed()) { attemptIndex = 0; delay(500); continue }
+            if (fixture == null && lowPowerMode()) {
+                onDiagnostic(DirectDiagnostic(DirectStatusCode.LOW_POWER_PAUSED, lastNatBehavior))
+                delay(1000)
+                continue
+            }
             val network = generation()
+            resetWanState(network)
             val started = clock()
-            var established = false
-            for (kind in if (mode == "lan") listOf("lan") else listOf("lan", "v6", "wan")) {
-                if (!allowed() || generation() != network || bond.detached) break
-                try {
-                    if (attempt(kind, network, bond)) { established = true; break }
-                } catch (cancel: CancellationException) { currentCoroutineContext().ensureActive() }
-                catch (_: Exception) { /* No path on this interface. The paired socket remains live. */ }
+            onDiagnostic(DirectDiagnostic(DirectStatusCode.PROBING, lastNatBehavior))
+            val outcome = if (fixture != null || mode == "lan") {
+                val kind = if (fixture != null) "wan" else "lan"
+                try { attempt(kind, network, bond) }
+                catch (cancel: CancellationException) { currentCoroutineContext().ensureActive(); AttemptResult(false) }
+                catch (_: Exception) { AttemptResult(false, DirectStatusCode.PROBE_TIMEOUT) }
+            } else {
+                attemptParallel(network, bond)
+            }
+            val established = outcome.established
+            if (!established && outcome.failureCode != null) {
+                val behavior = if (outcome.natBehavior != NatMappingBehavior.UNKNOWN) outcome.natBehavior else lastNatBehavior
+                onDiagnostic(DirectDiagnostic(outcome.failureCode, behavior))
             }
             // An established mapping that went stale can be replaced without another cold backoff.
-            val until = if (established) started + 5000 else clock() + backoff * 1000L
-            while (allowed() && !bond.detached && generation() == network && clock() < until) delay(1000)
-            backoff = if (established || generation() != network) 5 else minOf(120, backoff * 2)
+            val waitSeconds = AUTO_BACKOFF_SECONDS[attemptIndex.coerceIn(0, AUTO_BACKOFF_SECONDS.lastIndex)]
+            val until = if (established) started + 5000 else clock() + waitSeconds * 1000L
+            while (allowed() && (!bond.detached || bond.reliableSignalingReady) && generation() == network && clock() < until) delay(200)
+            attemptIndex = if (established || generation() != network) 0 else minOf(AUTO_BACKOFF_SECONDS.lastIndex, attemptIndex + 1)
         }
     }
 
-    private suspend fun observe(socket: DatagramSocket, network: Long): InetSocketAddress? {
-        val target = if (fixture != null) InetSocketAddress("127.0.0.1", fixture) else {
-            val host = InetAddress.getAllByName("stun.cloudflare.com").firstOrNull { it is Inet4Address && publicAutoIP(it) } ?: return null
-            InetSocketAddress(host, 3478)
+    private suspend fun attemptParallel(network: Long, bond: RouteBond): AttemptResult = coroutineScope {
+        val local = interfaces()
+        val hasLan = wifi() && local.any { it.address is Inet4Address && it.address.isSiteLocalAddress }
+        val hasV6 = local.any { it.address is Inet6Address && publicAutoIP(it.address) }
+        val lanConfirmed = CompletableDeferred<Unit>()
+        val anyEstablished = AtomicBoolean(false)
+        val wanOutcome = AtomicReference<AttemptResult?>(null)
+        val lanOutcome = AtomicReference<AttemptResult?>(null)
+        val v6Outcome = AtomicReference<AttemptResult?>(null)
+        val jobs = mutableListOf<kotlinx.coroutines.Job>()
+        val v6Job: kotlinx.coroutines.Job?
+        val wanJob: kotlinx.coroutines.Job?
+        val lanJob = if (hasLan) {
+            launch {
+                val result = try {
+                    attempt("lan", network, bond, onConfirmed = { lanConfirmed.complete(Unit) })
+                } catch (cancel: CancellationException) {
+                    currentCoroutineContext().ensureActive(); AttemptResult(false)
+                } catch (_: Exception) { AttemptResult(false, DirectStatusCode.PROBE_TIMEOUT) }
+                lanOutcome.set(result)
+                if (result.established) anyEstablished.set(true)
+            }.also(jobs::add)
+        } else null
+        v6Job = if (hasV6) {
+            launch {
+                if (hasLan && withTimeoutOrNull(150L) { lanConfirmed.await() } != null) return@launch
+                delay(30L)
+                if (lanConfirmed.isCompleted) return@launch
+                val result = try { attempt("v6", network, bond) }
+                catch (cancel: CancellationException) {
+                    currentCoroutineContext().ensureActive(); AttemptResult(false)
+                } catch (_: Exception) { AttemptResult(false, DirectStatusCode.PROBE_TIMEOUT) }
+                v6Outcome.set(result)
+                if (result.established) anyEstablished.set(true)
+            }.also(jobs::add)
+        } else null
+        val wanSuppressed = clock() < wanSuppressUntilMs
+        wanJob = if (wanSuppressed) {
+            wanOutcome.set(AttemptResult(false, DirectStatusCode.SYMMETRIC_NAT_BACKOFF, lastNatBehavior))
+            null
+        } else {
+            launch {
+                val result = try {
+                    attempt("wan", network, bond, lanGate = if (hasLan) lanConfirmed else null)
+                } catch (cancel: CancellationException) {
+                    currentCoroutineContext().ensureActive(); AttemptResult(false)
+                } catch (_: Exception) { AttemptResult(false, DirectStatusCode.PROBE_TIMEOUT) }
+                if (result.natBehavior != NatMappingBehavior.UNKNOWN) lastNatBehavior = result.natBehavior
+                if (result.established) {
+                    wanFailureStreak = 0
+                    wanSymmetricStrikes = 0
+                    wanSuppressUntilMs = 0L
+                    anyEstablished.set(true)
+                } else if (result.natBehavior == NatMappingBehavior.RANDOM_SYMMETRIC) {
+                    suppressWan(clock())
+                } else if (result.failureCode == DirectStatusCode.PROBE_TIMEOUT || result.failureCode == DirectStatusCode.UDP_SEND_FAILED) {
+                    wanFailureStreak += 1
+                    if (wanFailureStreak >= 3) {
+                        wanFailureStreak = 0
+                        suppressWan(clock())
+                    }
+                }
+                wanOutcome.set(result)
+            }.also(jobs::add)
         }
-        val tx = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val query = buildStunBindingRequestPacket(tx)
+        if (lanJob != null) {
+            launch {
+                lanConfirmed.await()
+                v6Job?.cancel()
+                wanJob?.cancel()
+            }
+        }
+        jobs.forEach { it.join() }
+        if (anyEstablished.get()) return@coroutineScope AttemptResult(true, natBehavior = lastNatBehavior)
+        val wan = wanOutcome.get()
+        val lan = lanOutcome.get()
+        val v6 = v6Outcome.get()
+        val bestCode = wan?.failureCode
+            ?: lan?.failureCode
+            ?: v6?.failureCode
+            ?: when {
+                !hasLan -> DirectStatusCode.NO_LAN_CANDIDATE
+                !hasV6 -> DirectStatusCode.NO_PUBLIC_IPV6
+                else -> DirectStatusCode.PROBE_TIMEOUT
+            }
+        AttemptResult(false, bestCode, wan?.natBehavior ?: lastNatBehavior)
+    }
+
+    private suspend fun resolveStunTargets(network: Long): List<InetSocketAddress> {
+        if (fixture != null) return listOf(InetSocketAddress("127.0.0.1", fixture))
+        val candidates = buildList {
+            for (custom in customStunServers()) add(custom.host to custom.port)
+            relayStunHost?.takeIf { it.isNotBlank() && !isLoopbackHost(it) }?.let { add(it to 3478) }
+            addAll(DEFAULT_STUN_SERVERS)
+        }.distinctBy { "${it.first.lowercase()}:${it.second}" }
+        val nowMs = clock()
+        return coroutineScope {
+            candidates.map { (host, port) ->
+                async(Dispatchers.IO) {
+                    dnsCache.get(network, host, nowMs)?.let { return@async InetSocketAddress(it, port) }
+                    withTimeoutOrNull(1200L) {
+                        runCatching {
+                            InetAddress.getAllByName(host)
+                                .firstOrNull { it is Inet4Address && publicAutoIP(it) }
+                                ?.also { dnsCache.put(network, host, it, clock()) }
+                                ?.let { InetSocketAddress(it, port) }
+                        }.getOrNull()
+                    }
+                }
+            }.awaitAll().filterNotNull().distinctBy { it.address.hostAddress }.take(4)
+        }
+    }
+
+    private suspend fun observe(socket: DatagramSocket, network: Long): StunObservationResult {
+        val targets = resolveStunTargets(network)
+        if (targets.isEmpty()) {
+            return StunObservationResult(null, NatMappingBehavior.UNKNOWN, DirectStatusCode.STUN_DNS_FAILED)
+        }
+        val pendingByTx = HashMap<InetSocketAddress, ByteArray>(targets.size)
+        val packetsByTarget = HashMap<InetSocketAddress, DatagramPacket>(targets.size)
+        val random = SecureRandom()
+        for (target in targets) {
+            val tx = ByteArray(12).also(random::nextBytes)
+            val query = buildStunBindingRequestPacket(tx)
+            pendingByTx[target] = tx
+            packetsByTarget[target] = DatagramPacket(query, query.size, target)
+        }
+        val samples = ArrayList<InetSocketAddress>(2)
+        val seenTargets = HashSet<InetSocketAddress>()
         val input = ByteArray(1201)
-        socket.soTimeout = 300
+        socket.soTimeout = 150
         val started = clock()
-        for (attempt in 0..4) {
+        var firstSampleAt = 0L
+        var resent1 = false
+        var resent2 = false
+        var sentCount = 0
+        var sawUnroutable = false
+        for (packet in packetsByTarget.values) {
             currentCoroutineContext().ensureActive()
-            if (!allowed() || generation() != network || clock() - started > 1600) break
-            if (attempt == 0 || attempt == 2) socket.send(DatagramPacket(query, query.size, target))
+            if (!allowed() || generation() != network) {
+                return StunObservationResult(null, NatMappingBehavior.UNKNOWN, DirectStatusCode.STUN_TIMEOUT)
+            }
+            if (runCatching { socket.send(packet) }.isSuccess) sentCount++
+        }
+        if (sentCount == 0) {
+            return StunObservationResult(null, NatMappingBehavior.UNKNOWN, DirectStatusCode.UDP_SEND_FAILED)
+        }
+        val maxWaitMs = if (fixture != null) 1600L else 2400L
+        while (currentCoroutineContext().isActive && allowed() && generation() == network) {
+            val now = clock()
+            if (now - started > maxWaitMs) break
+            if (firstSampleAt != 0L && now - firstSampleAt >= 200L) break
+            if (!resent1 && now - started >= 300L) {
+                resent1 = true
+                for ((target, packet) in packetsByTarget) {
+                    if (target !in seenTargets) runCatching { socket.send(packet) }
+                }
+            }
+            if (!resent2 && now - started >= 900L) {
+                resent2 = true
+                for ((target, packet) in packetsByTarget) {
+                    if (target !in seenTargets) runCatching { socket.send(packet) }
+                }
+            }
             val reply = DatagramPacket(input, input.size)
             try { socket.receive(reply) } catch (_: SocketTimeoutException) { continue }
-            if (reply.socketAddress != target || reply.length > 1200) continue
+            val source = reply.socketAddress as? InetSocketAddress ?: continue
+            val expectedTx = pendingByTx[source] ?: continue
+            if (source in seenTargets || reply.length > 1200) continue
             val parsed = parseStunDatagram(input.copyOf(reply.length), discovery = true) ?: continue
-            if (parsed.type != STUN_TYPE_BINDING_SUCCESS || !parsed.transactionId.contentEquals(tx)) continue
+            if (parsed.type != STUN_TYPE_BINDING_SUCCESS || !parsed.transactionId.contentEquals(expectedTx)) continue
             val mapped = parsed.mappedAddress ?: continue
-            if (mapped.port >= 1024 && mapped.address is Inet4Address &&
-                autoPeer(mapped.address.hostAddress ?: continue, emptyList(), "wan", fixture != null) != null) return mapped
+            val validPublic = mapped.port >= 1024 && mapped.address is Inet4Address &&
+                autoPeer(mapped.address.hostAddress ?: "", emptyList(), "wan", fixture != null) != null
+            if (!validPublic) {
+                sawUnroutable = true
+                continue
+            }
+            seenTargets.add(source)
+            samples.add(mapped)
+            if (fixture != null || samples.size >= 2) break
+            firstSampleAt = clock()
         }
-        return null
+        if (samples.isEmpty()) {
+            val code = if (sawUnroutable) DirectStatusCode.STUN_UNROUTABLE else DirectStatusCode.STUN_TIMEOUT
+            return StunObservationResult(null, NatMappingBehavior.UNKNOWN, code)
+        }
+        val classified = classifyNatMapping(samples)
+        if (classified.behavior == NatMappingBehavior.RANDOM_SYMMETRIC) {
+            return StunObservationResult(null, NatMappingBehavior.RANDOM_SYMMETRIC, DirectStatusCode.SYMMETRIC_NAT_BACKOFF)
+        }
+        return StunObservationResult(classified.endpoint, classified.behavior, null)
     }
 
-    private suspend fun attempt(kind: String, network: Long, bond: RouteBond): Boolean {
-        if (fixture != null && kind != "wan") return false
+    private suspend fun attempt(
+        kind: String,
+        network: Long,
+        bond: RouteBond,
+        lanGate: CompletableDeferred<Unit>? = null,
+        onConfirmed: (() -> Unit)? = null,
+    ): AttemptResult {
+        if (fixture != null && kind != "wan") return AttemptResult(false)
         val local = if (kind == "wan") emptyList() else interfaces()
-        if (kind == "lan" && (!wifi() || local.none { it.address is Inet4Address && it.address.isSiteLocalAddress })) return false
+        if (kind == "lan" && (!wifi() || local.none { it.address is Inet4Address && it.address.isSiteLocalAddress })) {
+            return AttemptResult(false, DirectStatusCode.NO_LAN_CANDIDATE)
+        }
         val bind = when {
-            kind == "v6" -> local.map { it.address }.firstOrNull { it is Inet6Address && publicAutoIP(it) } ?: return false
+            kind == "v6" -> local.map { it.address }.firstOrNull { it is Inet6Address && publicAutoIP(it) }
+                ?: return AttemptResult(false, DirectStatusCode.NO_PUBLIC_IPV6)
             fixture != null -> InetAddress.getByName("127.0.0.1")
             else -> InetAddress.getByName("0.0.0.0")
         }
         DatagramSocket(InetSocketAddress(bind, 0)).use { socket ->
+            runCatching { socket.receiveBufferSize = AUTO_SOCKET_BUFFER_BYTES }
+            runCatching { socket.sendBufferSize = AUTO_SOCKET_BUFFER_BYTES }
+            var natBehavior = NatMappingBehavior.UNKNOWN
             val mapped = when (kind) {
-                "wan" -> observe(socket, network) ?: return false
+                "wan" -> {
+                    val obs = observe(socket, network)
+                    natBehavior = obs.behavior
+                    obs.mapped ?: return AttemptResult(false, obs.failureCode, obs.behavior)
+                }
                 "v6" -> InetSocketAddress(bind, socket.localPort)
                 else -> null
             }
-            if (network != generation() || !allowed()) return false
-            val answer = exchange(buildJsonObject {
-                put("kind", kind)
-                if (mapped != null) {
-                    put("ip", mapped.address.hostAddress?.substringBefore('%'))
-                    put("port", mapped.port)
+            if (lanGate != null) {
+                if (withTimeoutOrNull(150L) { lanGate.await() } != null) {
+                    return AttemptResult(false, null, natBehavior)
                 }
-            })
-            val port = answer.int("port")?.takeIf { it in 1024..65535 } ?: return false
-            val slot = answer.string("slot")?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{22}")) } ?: return false
+            }
+            if (network != generation() || !allowed()) return AttemptResult(false, null, natBehavior)
+            val answer = try {
+                exchange(buildJsonObject {
+                    put("kind", kind)
+                    if (mapped != null) {
+                        put("ip", mapped.address.hostAddress?.substringBefore('%'))
+                        put("port", mapped.port)
+                    }
+                })
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                return AttemptResult(false, DirectStatusCode.EXCHANGE_FAILED, natBehavior)
+            }
+            val port = answer.int("port")?.takeIf { it in 1024..65535 }
+                ?: return AttemptResult(false, DirectStatusCode.EXCHANGE_FAILED, natBehavior)
+            val slot = answer.string("slot")?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{22}")) }
+                ?: return AttemptResult(false, DirectStatusCode.EXCHANGE_FAILED, natBehavior)
             val ips = if (kind == "lan") answer.array("addresses").orEmpty().take(8).mapNotNull { (it as? JsonPrimitive)?.content }
                 else listOfNotNull(answer.string("ip"))
-            val target = ips.firstNotNullOfOrNull { autoPeer(it, local, kind, fixture != null) } ?: return false
-            if (network != generation() || !allowed()) return false
-            socket.connect(target, port)
-            socket.soTimeout = 300
+            val target = ips.firstNotNullOfOrNull { autoPeer(it, local, kind, fixture != null) }
+                ?: return AttemptResult(false, if (kind == "lan") DirectStatusCode.NO_LAN_CANDIDATE else DirectStatusCode.STUN_UNROUTABLE, natBehavior)
+            if (network != generation() || !allowed()) return AttemptResult(false, null, natBehavior)
+            socket.soTimeout = 150
+            val targetAddress = InetSocketAddress(target, port)
             val prefix = "D1.$slot."
             val parts = AutoPieces()
             var serial = 0L
-            val lane = BondLane("udp", AUTO_PACKET_LIMIT, retire = socket::close) { packet ->
-                packet.length <= AUTO_PACKET_LIMIT && runCatching {
-                    val count = (packet.length + 1023) / 1024
-                    val id = ++serial
-                    repeat(count) { i ->
-                        val body = packet.substring(1024 * i, minOf(packet.length, 1024 * (i + 1)))
-                        val bytes = "$prefix$id.$i.$count.$body".toByteArray(Charsets.US_ASCII)
-                        socket.send(DatagramPacket(bytes, bytes.size))
-                    }
-                }.isSuccess
+            val outbound = Channel<String>(256)
+            val sendAttempted = AtomicBoolean(false)
+            val sendSucceeded = AtomicBoolean(false)
+            val lane = BondLane(
+                kind = "udp",
+                datagramLimit = AUTO_PACKET_LIMIT,
+                lan = kind == "lan",
+                retire = { outbound.close(); runCatching { socket.close() } },
+            ) { packet ->
+                packet.length <= AUTO_PACKET_LIMIT && outbound.trySend(packet).isSuccess
             }
             val buf = ByteArray(1201)
-            bond.up(lane)
-            try {
-                while (currentCoroutineContext().isActive && generation() == network &&
-                    (allowed() || bond.detached || (lane.last != 0L && keepVerified()))
-                ) {
-                    val now = clock()
-                    val last = lane.last
-                    if ((last == 0L && now - lane.born > 2700) || (last > 0 && now - last > 24000)) break
-                    val reply = DatagramPacket(buf, buf.size)
-                    try { socket.receive(reply) } catch (_: SocketTimeoutException) { continue }
-                    catch (_: java.net.SocketException) { break }
-                    if (reply.length > 1200) continue
-                    val frame = String(buf, 0, reply.length, Charsets.US_ASCII)
-                    if (frame.startsWith(prefix)) parts.accept(frame.drop(prefix.length), now)?.let { bond.receive(lane, it) }
+            val notified = AtomicBoolean(false)
+            var expired = false
+            coroutineScope {
+                val sender = launch(Dispatchers.IO) {
+                    for (packet in outbound) {
+                        sendAttempted.set(true)
+                        val sent = runCatching {
+                            val count = (packet.length + 1023) / 1024
+                            val id = ++serial
+                            for (i in 0 until count) {
+                                val body = packet.substring(1024 * i, minOf(packet.length, 1024 * (i + 1)))
+                                val bytes = "$prefix$id.$i.$count.$body".toByteArray(Charsets.US_ASCII)
+                                socket.send(DatagramPacket(bytes, bytes.size, targetAddress))
+                                // Gentle pacing for multi-fragment packets avoids overflowing Wi-Fi/router UDP queues.
+                                if (count > 4 && (i and 3) == 3 && i + 1 < count) {
+                                    delay(1)
+                                }
+                            }
+                        }
+                        if (sent.isSuccess) sendSucceeded.set(true)
+                        if (sent.isFailure) break
+                    }
                 }
-            } finally { bond.down(lane) }
-            return lane.last != 0L
+                bond.up(lane)
+                try {
+                    while (currentCoroutineContext().isActive && generation() == network &&
+                        (allowed() || bond.detached || (lane.last != 0L && keepVerified()))
+                    ) {
+                        val now = clock()
+                        val last = lane.last
+                        if (last > 0L && notified.compareAndSet(false, true)) onConfirmed?.invoke()
+                        if (last == 0L && now - lane.born > 2700) break
+                        if (last > 0 && now - last > 24000) { expired = true; break }
+                        val reply = DatagramPacket(buf, buf.size)
+                        try { socket.receive(reply) } catch (_: SocketTimeoutException) { continue }
+                        catch (_: java.net.SocketException) { break }
+                        if (reply.address != target || reply.port != port || reply.length > 1200) continue
+                        val frame = String(buf, 0, reply.length, Charsets.US_ASCII)
+                        if (frame.startsWith(prefix)) parts.accept(frame.drop(prefix.length), now)?.let { bond.receive(lane, it) }
+                    }
+                } finally {
+                    outbound.close()
+                    sender.cancel()
+                    bond.down(lane)
+                }
+            }
+            if (lane.last != 0L) {
+                if (expired) onDiagnostic(DirectDiagnostic(DirectStatusCode.MAPPING_EXPIRED, natBehavior))
+                return AttemptResult(true, natBehavior = natBehavior)
+            }
+            val code = if (sendAttempted.get() && !sendSucceeded.get()) DirectStatusCode.UDP_SEND_FAILED else DirectStatusCode.PROBE_TIMEOUT
+            return AttemptResult(false, code, natBehavior)
         }
     }
 }

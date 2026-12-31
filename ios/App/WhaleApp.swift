@@ -32,9 +32,11 @@ struct WhaleApp: App {
         model.store.foregrounded()
         model.flushSharedSnapshot(reason: "scene active")
         push.resync()
-      case .background, .inactive:
+      case .background:
         model.store.backgrounded()
-        model.flushSharedSnapshot(reason: "scene \(phase == .background ? "background" : "inactive")")
+        model.flushSharedSnapshot(reason: "scene background")
+      case .inactive:
+        model.flushSharedSnapshot(reason: "scene inactive")
       @unknown default: break
       }
     }

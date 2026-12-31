@@ -54,6 +54,9 @@ import dev.dsh.whale.account.PairedHost
 import dev.dsh.whale.additionalHostIssue
 import dev.dsh.whale.awaitPairingLink
 import dev.dsh.whale.core.ActiveRoute
+import dev.dsh.whale.core.DirectDiagnostic
+import dev.dsh.whale.core.DirectStatusCode
+import dev.dsh.whale.core.NatMappingBehavior
 import dev.dsh.whale.core.BootstrapToken
 import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.RouteMode
@@ -99,6 +102,42 @@ private val RouteMode.labelRes: Int
     }
 
 @Composable
+private fun directDiagnosticLabel(diagnostic: DirectDiagnostic): String {
+    val statusText = stringResource(
+        when (diagnostic.code) {
+            DirectStatusCode.UDP_ACTIVE -> R.string.connection_direct_udp_active
+            DirectStatusCode.PROBING -> R.string.connection_direct_probing
+            DirectStatusCode.CAPABILITY_MISSING -> R.string.connection_direct_capability_missing
+            DirectStatusCode.HOST_POLICY_OFF -> R.string.connection_direct_host_off
+            DirectStatusCode.HOST_POLICY_LAN_ONLY -> R.string.connection_direct_host_lan
+            DirectStatusCode.BACKGROUND_PAUSED -> R.string.connection_direct_background
+            DirectStatusCode.LOW_POWER_PAUSED -> R.string.connection_direct_low_power
+            DirectStatusCode.ROUTE_MODE_RESTRICTED -> R.string.connection_direct_restricted
+            DirectStatusCode.NO_SIGNALING_PATH -> R.string.connection_direct_no_signaling
+            DirectStatusCode.NO_LAN_CANDIDATE -> R.string.connection_direct_no_lan
+            DirectStatusCode.NO_PUBLIC_IPV6 -> R.string.connection_direct_no_ipv6
+            DirectStatusCode.STUN_DNS_FAILED -> R.string.connection_direct_stun_dns
+            DirectStatusCode.STUN_TIMEOUT -> R.string.connection_direct_stun_timeout
+            DirectStatusCode.STUN_UNROUTABLE -> R.string.connection_direct_stun_unroutable
+            DirectStatusCode.SYMMETRIC_NAT_BACKOFF -> R.string.connection_direct_symmetric_backoff
+            DirectStatusCode.EXCHANGE_FAILED -> R.string.connection_direct_exchange_failed
+            DirectStatusCode.UDP_SEND_FAILED -> R.string.connection_direct_send_failed
+            DirectStatusCode.PROBE_TIMEOUT -> R.string.connection_direct_probe_timeout
+            DirectStatusCode.AUTH_REJECTED -> R.string.connection_direct_auth_rejected
+            DirectStatusCode.MAPPING_EXPIRED -> R.string.connection_direct_mapping_expired
+            DirectStatusCode.UDP_CONGESTED -> R.string.connection_direct_congested
+        },
+    )
+    val natRes = when (diagnostic.natBehavior) {
+        NatMappingBehavior.CONE -> R.string.connection_nat_cone
+        NatMappingBehavior.LINEAR_SYMMETRIC -> R.string.connection_nat_linear
+        NatMappingBehavior.RANDOM_SYMMETRIC -> R.string.connection_nat_random
+        NatMappingBehavior.UNKNOWN, NatMappingBehavior.SINGLE_SAMPLE -> null
+    }
+    return if (natRes != null) "$statusText · ${stringResource(natRes)}" else statusText
+}
+
+@Composable
 internal fun RouteDetails(route: ActiveRoute?, mode: RouteMode, onMode: (RouteMode) -> Unit) {
     var choosingRoute by remember { mutableStateOf(false) }
     Box {
@@ -135,6 +174,14 @@ internal fun RouteDetails(route: ActiveRoute?, mode: RouteMode, onMode: (RouteMo
         ListRow(stringResource(if (elapsed == null) R.string.connection_route_handshake else R.string.connection_route_delay),
             icon = WhaleIcons.Refresh, value = stringResource(R.string.connection_route_ms, elapsed ?: active.handshakeMs))
         RowDivider(49.dp)
+        active.directDiagnostic?.let { diag ->
+            ListRow(
+                stringResource(R.string.connection_route_direct_status),
+                icon = WhaleIcons.Permission,
+                value = directDiagnosticLabel(diag),
+            )
+            RowDivider(49.dp)
+        }
         ListRow(stringResource(R.string.connection_route_count), icon = WhaleIcons.Host, value = active.directCandidates.toString())
         RowDivider(49.dp)
     }
@@ -162,6 +209,7 @@ fun ConnectionScreen(
     var origin by remember {
         mutableStateOf(if (credential == null && core.snapshotRoutes().isPlaceholder) "" else core.origin)
     }
+    var customStun by remember { mutableStateOf(core.customStunServersRaw) }
     var error by remember { mutableStateOf<String?>(null) }
     var diagnostics by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
@@ -246,7 +294,14 @@ fun ConnectionScreen(
                             supportingText = { Text(stringResource(R.string.connection_origin_append_note)) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         )
+                        WhaleTextField(
+                            value = customStun, onValueChange = { customStun = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            label = { Text(stringResource(R.string.connection_stun_label)) },
+                            supportingText = { Text(stringResource(R.string.connection_stun_note)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        )
                         SecondaryButton(onClick = {
+                            core.customStunServersRaw = customStun
                             runCatching { onSwitchOrigin(origin) }.onSuccess {
                                 credential = core.credentials.load()
                             }.onFailure { error = it.message }

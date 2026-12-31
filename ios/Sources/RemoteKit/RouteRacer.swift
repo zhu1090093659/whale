@@ -7,6 +7,7 @@ public struct RouteRaceConfig: Sendable, Equatable {
   public var tierGraceMs: Int64
   public var dialBudgetMs: Int64
   public var cooldownMs: Int64
+  public var relayFallbackAfterMs: Int64?
 
   public init(
     maxInFlightProbes: Int = 4,
@@ -14,7 +15,8 @@ public struct RouteRaceConfig: Sendable, Equatable {
     staggerMs: Int64 = 250,
     tierGraceMs: Int64 = 1_200,
     dialBudgetMs: Int64 = 8_000,
-    cooldownMs: Int64 = 15_000
+    cooldownMs: Int64 = 15_000,
+    relayFallbackAfterMs: Int64? = nil
   ) {
     self.maxInFlightProbes = max(1, maxInFlightProbes)
     self.maxSameOriginInFlight = max(1, maxSameOriginInFlight)
@@ -22,6 +24,7 @@ public struct RouteRaceConfig: Sendable, Equatable {
     self.tierGraceMs = max(0, tierGraceMs)
     self.dialBudgetMs = max(1, dialBudgetMs)
     self.cooldownMs = max(0, cooldownMs)
+    self.relayFallbackAfterMs = relayFallbackAfterMs.map { max(0, $0) }
   }
 }
 
@@ -348,6 +351,10 @@ public struct RouteRacer: Sendable, Equatable {
           deadlines.append(max(nowMs, due))
         }
       }
+      if activeCandidate == nil, let fallbackMs = config.relayFallbackAfterMs,
+         eligibleTargets.contains(where: { $0.tier == .relay && !attempted.contains(attemptKey(for: $0)) }) {
+        deadlines.append(max(nowMs, roundStartedAtMs + fallbackMs))
+      }
     }
     return deadlines.min().map { max(nowMs, $0) }
   }
@@ -570,7 +577,7 @@ public struct RouteRacer: Sendable, Equatable {
         continue
       }
       guard !attempted.contains(key) else { continue }
-      if target.tier == .relay, !readyForRelayLaunch() { continue }
+      if target.tier == .relay, !readyForRelayLaunch(nowMs: nowMs) { continue }
       guard inFlight.count < config.maxInFlightProbes else { continue }
       let sameOrigin = inFlight.values.filter { $0.target.canonicalOrigin == target.canonicalOrigin }.count
       guard sameOrigin < config.maxSameOriginInFlight else { continue }
@@ -607,7 +614,8 @@ public struct RouteRacer: Sendable, Equatable {
 
     for higher in orderedDirectTiers(below: best.target.tier) {
       if isTierExhausted(higher) { continue }
-      guard let opened = tierOpenedAtMs[higher], nowMs - opened >= config.tierGraceMs else { return [] }
+      let grace = (best.target.tier == .relay ? config.relayFallbackAfterMs : nil) ?? config.tierGraceMs
+      guard let opened = tierOpenedAtMs[higher], nowMs - opened >= grace else { return [] }
     }
 
     let newGeneration = activeWriterGeneration &+ 1
@@ -654,8 +662,11 @@ public struct RouteRacer: Sendable, Equatable {
     return targetsInTier.allSatisfy { attempted.contains(attemptKey(for: $0)) }
   }
 
-  private func readyForRelayLaunch() -> Bool {
+  private func readyForRelayLaunch(nowMs: Int64) -> Bool {
     guard activeCandidate == nil else { return false }
+    if let fallbackMs = config.relayFallbackAfterMs, nowMs - roundStartedAtMs >= fallbackMs {
+      return true
+    }
     if inFlight.values.contains(where: { $0.target.tier != .relay }) { return false }
     if readyPool.values.contains(where: { $0.target.tier != .relay }) { return false }
     let directTargets = eligibleTargets.filter { $0.tier != .relay }

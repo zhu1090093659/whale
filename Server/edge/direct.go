@@ -175,7 +175,17 @@ func (d *directHost) serve(conn *quic.Conn) {
 
 func (d *directHost) listen(packet net.PacketConn, cert tls.Certificate) error {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, NextProtos: []string{directALPN, http3.NextProtoH3}}
-	listener, err := quic.Listen(packet, cfg, &quic.Config{HandshakeIdleTimeout: 4 * time.Second, MaxIdleTimeout: 40 * time.Second, MaxIncomingStreams: 4, MaxIncomingUniStreams: 4})
+	listener, err := quic.Listen(packet, cfg, &quic.Config{
+		HandshakeIdleTimeout:           4 * time.Second,
+		MaxIdleTimeout:                 40 * time.Second,
+		KeepAlivePeriod:                15 * time.Second,
+		InitialStreamReceiveWindow:     1 << 20,
+		MaxStreamReceiveWindow:         8 << 20,
+		InitialConnectionReceiveWindow: 2 << 20,
+		MaxConnectionReceiveWindow:     16 << 20,
+		MaxIncomingStreams:             4,
+		MaxIncomingUniStreams:          4,
+	})
 	if err != nil {
 		return err
 	}
