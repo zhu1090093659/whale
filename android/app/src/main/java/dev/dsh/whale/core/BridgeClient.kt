@@ -173,6 +173,9 @@ class BridgeClient(
     ) {
         @Volatile var rttMillis: Long = 0L
         @Volatile var bond: RouteBond? = null
+        @Volatile var bondNegotiating: Boolean = false
+        @Volatile var bondUnavailable: Boolean = false
+        val earlyBondFrames = ArrayDeque<String>()
         var nextRouteRefreshMs = 0L
         var routeRefreshNetwork = networkGeneration
         lateinit var socket: WebSocket
@@ -1059,7 +1062,7 @@ class BridgeClient(
         // After a bond failure, keep the replacement AEAD socket stable during recovery cooldown and bulk reads.
         val coolingDown = bondFailedAtMs?.let { monotonicMs() - it < BOND_FAILURE_COOLDOWN_MS } == true
         if (coolingDown || (bondFailedAtMs != null && pending.values.any { it.connection === c && it.method in PROGRESS_READS })) return
-        if (c.bond != null || !c.paired || !c.useAead || active !== c) return
+        if (c.bond != null || c.bondNegotiating || c.bondUnavailable || !c.paired || !c.useAead || active !== c) return
         if (!appForeground) {
             updateDirectDiagnostic(c, DirectDiagnostic(DirectStatusCode.BACKGROUND_PAUSED))
             return
@@ -1081,6 +1084,18 @@ class BridgeClient(
             updateDirectDiagnostic(c, DirectDiagnostic(DirectStatusCode.CAPABILITY_MISSING))
         }
         val discover = !standby && autoDirectAvailable && ProtocolV1.Capability.AUTO_DIRECT in c.peerCapabilities
+        val claimed = synchronized(writerLock) {
+            if (active !== c || !c.writerActive || c.closed.isCompleted || c.bond != null ||
+                c.bondNegotiating || c.bondUnavailable || _routeMode.value != RouteMode.AUTO ||
+                pinnedOriginProvider?.invoke() != null
+            ) {
+                false
+            } else {
+                c.bondNegotiating = true
+                true
+            }
+        }
+        if (!claimed) return
         val relayHost = runCatching { URI.create(c.candidate.origin).host?.removePrefix("[")?.removeSuffix("]") }.getOrNull()
         try {
             val offer = requestOn(c, ProtocolV1.Method.TRANSPORT_BOND, buildJsonObject {
@@ -1096,8 +1111,12 @@ class BridgeClient(
                     }
                 }
             }
+            if (!RouteBond.hasAlternatePaths(offer, allowLoopbackCandidates, standby, direct, discover)) {
+                c.bondUnavailable = true
+                return
+            }
             synchronized(writerLock) {
-                if (active !== c || !c.writerActive || c.closed.isCompleted || _routeMode.value != RouteMode.AUTO) return
+                if (active !== c || !c.writerActive || c.closed.isCompleted || c.bond != null || _routeMode.value != RouteMode.AUTO) return
                 fun mayKeepDirect() = active === c && c.writerActive && !c.closed.isCompleted &&
                     _routeMode.value == RouteMode.AUTO && pinnedOriginProvider?.invoke() == null
                 fun mayDiscover(): Boolean {
@@ -1113,6 +1132,7 @@ class BridgeClient(
                     }
                     return mayKeepDirect()
                 }
+                val failureReason = AtomicReference("unknown")
                 val bond = RouteBond(scope, offer, edgeContext, allowLoopbackCandidates, standby, direct,
                     automatic = if (!discover) null else AutomaticDirect(
                         fixture = loopbackStunPort.takeIf { allowLoopbackCandidates },
@@ -1138,8 +1158,10 @@ class BridgeClient(
                     },
                     fail = {
                         if (active === c && !c.closed.isCompleted) {
+                            val reason = failureReason.get()
+                            log.write("WARN", "bond failed: $reason")
                             bondFailedAtMs = monotonicMs()
-                            terminate(c, PathCandidateException("bond offline"))
+                            terminate(c, PathCandidateException("bond offline: $reason"))
                         }
                     },
                     report = { type, elapsed ->
@@ -1157,14 +1179,30 @@ class BridgeClient(
                     },
                     lowPowerMode = lowPowerModeProvider,
                     onDiagnostic = { diag -> updateDirectDiagnostic(c, diag) },
+                    onFailureReason = { reason -> failureReason.set(reason) },
                 )
-                c.bond = bond
-                bond.start()
+                synchronized(c.sendLock) {
+                    if (active !== c || !c.writerActive || c.closed.isCompleted || c.bond != null || _routeMode.value != RouteMode.AUTO) {
+                        bond.close()
+                        return
+                    }
+                    c.bond = bond
+                    bond.start()
+                    while (c.earlyBondFrames.isNotEmpty()) {
+                        bond.primaryReceive(c.earlyBondFrames.removeFirst())
+                    }
+                    c.bondNegotiating = false
+                }
             }
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) {
             updateDirectDiagnostic(c, DirectDiagnostic(DirectStatusCode.EXCHANGE_FAILED))
             log.write("LINK", "alternate paths unavailable; keeping relay")
+        } finally {
+            synchronized(c.sendLock) {
+                c.bondNegotiating = false
+                c.earlyBondFrames.clear()
+            }
         }
     }
 
@@ -1924,8 +1962,23 @@ class BridgeClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val bond = connection.bond
-                if (bond != null && text.startsWith("W1.")) { bond.primaryReceive(text); return }
+                if (text.startsWith("W1.")) {
+                    val routed = synchronized(connection.sendLock) {
+                        val bond = connection.bond
+                        when {
+                            bond != null -> {
+                                bond.primaryReceive(text)
+                                true
+                            }
+                            connection.bondNegotiating && connection.earlyBondFrames.size < 32 -> {
+                                connection.earlyBondFrames.addLast(text)
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    if (routed) return
+                }
                 connection.lastReceivedAt.set(System.nanoTime())
                 if (connection.useAead) {
                     val session = connection.aeadSession
@@ -2020,7 +2073,11 @@ class BridgeClient(
         }
         val session = BridgeAeadSession(
             secret = connection.aeadSecret ?: throw AeadCandidateException("AEAD secret missing before dial"),
-            sendText = { wire -> connection.bond?.send(wire) ?: connection.socket.send(wire) },
+            sendText = { wire ->
+                synchronized(connection.sendLock) {
+                    connection.bond?.send(wire) ?: connection.socket.send(wire)
+                }
+            },
             onInnerText = { inner -> handleInnerText(inner, connection) },
             onReady = { connection.aeadReady.complete(Unit) },
             onFatal = { failure -> handleAeadFatal(connection, failure) },
@@ -2189,6 +2246,10 @@ class BridgeClient(
             }
         }
         if (!first) return
+        synchronized(connection.sendLock) {
+            connection.bondNegotiating = false
+            connection.earlyBondFrames.clear()
+        }
         connection.bond?.close()
         cleanupSecureState(connection)
         connection.aeadSession?.close()

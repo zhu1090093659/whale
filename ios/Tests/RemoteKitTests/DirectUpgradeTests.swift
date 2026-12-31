@@ -1367,4 +1367,247 @@ struct DirectUpgradeTests {
     #expect(diag.contains(lanURL.absoluteString) && diag.contains(relayURL.absoluteString))
     #expect(pair.sentence(role: .relay, failure: authFailure, live: false) == authFailure.sentence)
   }
+
+  @Test("RouteBond records lastFailureReason when no live lane remains")
+  func bondRecordsFailureReasonOnNoLiveLane() throws {
+    let key = Data(repeating: 11, count: 32)
+    let secret = Base64URL.encode(key)
+    let offer: JSONValue = .object(["key": .string(secret), "edges": .array([.object([
+      "origin": .string("https://region.example.org"), "slot": .string(secret), "phone": .string(secret)
+    ])])])
+    let fake = FakeBridgeSocket(taskIdentifier: 77)
+    let createdBond = RouteBond(offer: offer, socket: fake, standby: false, startEdge: { _, _ in [] })
+    let bond = try #require(createdBond)
+    defer { bond.stop() }
+    #expect(!bond.primaryLost())
+    #expect(throws: BridgeClientError.self) {
+      _ = try bond.process(.tick)
+    }
+    #expect(bond.lastFailureReason == "no-live-lane")
+  }
+
+  @Test("activateBondIfNeeded single-flights, buffers early W1 frames and survives bad inner frame")
+  func bridgeClientSingleFlightsBondAndSurvivesMalformedInnerFrame() async throws {
+    let saved = OriginLedger.announcement()
+    defer { OriginLedger.setAnnouncement(saved) }
+    final class BondHandoverHub: @unchecked Sendable {
+      private let lock = NSLock()
+      private let keyData = Data(repeating: 13, count: 32)
+      private var c2sKey: Data?
+      private var s2cKey: Data?
+      private var transcript: Data?
+      private var sendCounter: UInt64 = 0
+      private var bondActive = false
+      private var _bondRequests = 0
+      private var _sawEarlyPong = false
+      private var _sawW1SessionList = false
+      private var _closeCodes: [URLSessionWebSocketTask.CloseCode] = []
+      private let signedBundle: JSONValue
+
+      var bondRequests: Int { lock.withLock { _bondRequests } }
+      var sawEarlyPong: Bool { lock.withLock { _sawEarlyPong } }
+      var sawW1SessionList: Bool { lock.withLock { _sawW1SessionList } }
+      var closeCodes: [URLSessionWebSocketTask.CloseCode] { lock.withLock { _closeCodes } }
+
+      init() throws {
+        let hostKey = P256.Signing.PrivateKey()
+        let spki = hostKey.publicKey.derRepresentation
+        let identity = Base64URL.encode(Data(SHA256.hash(data: spki)))
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var unsigned: [String: JSONValue] = [
+          "version": .int(1),
+          "hostIdentity": .string(identity),
+          "hostPublicKey": .string(Base64URL.encode(spki)),
+          "bootId": .string(Base64URL.encode(Data(repeating: 1, count: 16))),
+          "generation": .int(1),
+          "issuedAt": .int(Int(nowMs)),
+          "expiresAt": .int(Int(nowMs + 60_000)),
+          "capabilities": .array([.string(TransportCapabilityName.p2pV1)]),
+          "candidates": .array([]),
+          "nonce": .string(Base64URL.encode(Data(repeating: 2, count: 16))),
+        ]
+        var signingInput = Data(RendezvousBundleVerifier.signingPrefix.utf8)
+        signingInput.append(try RendezvousBundleVerifier.canonicalJCS(.object(unsigned)))
+        unsigned["sig"] = .string(Base64URL.encode(try hostKey.signature(for: signingInput).rawRepresentation))
+        signedBundle = .object(unsigned)
+      }
+
+      private func hostPacket(_ kind: String, _ seq: Int, _ body: String = "") -> String {
+        let mac = HMAC<SHA256>.authenticationCode(
+          for: Data("H.\(kind).\(seq).\(body)".utf8),
+          using: SymmetricKey(data: keyData))
+        return "W1.\(kind).\(seq).\(Base64URL.encode(Data(mac))).\(body)"
+      }
+
+      private func seal(_ inner: String) -> String {
+        lock.withLock {
+          let counter = sendCounter
+          sendCounter &+= 1
+          let counterBytes = withUnsafeBytes(of: counter.bigEndian) { Data($0) }
+          var aad = Data("dsh-remote-bridge/aead/v1".utf8)
+          aad.append(transcript!)
+          aad.append(2)
+          aad.append(counterBytes)
+          let nonce = try! AES.GCM.Nonce(data: Data([0, 0, 0, 0]) + counterBytes)
+          let box = try! AES.GCM.seal(Data(inner.utf8), using: SymmetricKey(data: s2cKey!), nonce: nonce, authenticating: aad)
+          var framed = Data([1])
+          framed.append(counterBytes)
+          framed.append(box.ciphertext)
+          framed.append(box.tag)
+          return try! Envelope.encode(.object(["t": .string("aead"), "d": .string(Base64URL.encode(framed))]))
+        }
+      }
+
+      private func open(_ encoded: String) -> String? {
+        guard let decoded = Base64URL.decode(encoded) else { return nil }
+        let raw = [UInt8](decoded)
+        guard raw.count >= 25, raw[0] == 1 else { return nil }
+        let (c2s, tr) = lock.withLock { (c2sKey, transcript) }
+        guard let c2s, let tr else { return nil }
+        let counterBytes = Data(raw[1..<9])
+        let ciphertext = Data(raw[9..<(raw.count - 16)])
+        let tag = Data(raw[(raw.count - 16)..<raw.count])
+        var aad = Data("dsh-remote-bridge/aead/v1".utf8)
+        aad.append(tr)
+        aad.append(1)
+        aad.append(counterBytes)
+        guard let nonce = try? AES.GCM.Nonce(data: Data([0, 0, 0, 0]) + counterBytes),
+              let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag),
+              let plain = try? AES.GCM.open(box, using: SymmetricKey(data: c2s), authenticating: aad)
+        else { return nil }
+        return String(data: plain, encoding: .utf8)
+      }
+
+      private func sendApp(_ socket: FakeBridgeSocket, _ inner: String, nextDSeq: Int = 1) {
+        let sealed = seal(inner)
+        let active = lock.withLock { bondActive }
+        socket.push(.string(active ? hostPacket("d", nextDSeq, sealed) : sealed))
+      }
+
+      func make(_ request: URLRequest) -> FakeBridgeSocket {
+        let socket = FakeBridgeSocket(taskIdentifier: 901)
+        socket.onCancelled = { [weak self] s in
+          self?.lock.withLock { self?._closeCodes.append(s.closeCode) }
+        }
+        socket.onSend = { [weak self, weak socket] _, message in
+          guard let self, let socket, case .string(let text) = message else { return }
+          self.handle(socket: socket, text: text)
+        }
+        return socket
+      }
+
+      private func handle(socket: FakeBridgeSocket, text: String) {
+        if text.hasPrefix("W1.") {
+          let fields = text.split(separator: ".", maxSplits: 4, omittingEmptySubsequences: false)
+          guard fields.count == 5, let seq = Int(fields[2]) else { return }
+          switch fields[1] {
+          case "r":
+            if seq == 1 { lock.withLock { _sawEarlyPong = true } }
+          case "p":
+            socket.push(.string(hostPacket("r", seq)))
+          case "d":
+            socket.push(.string(hostPacket("a", seq)))
+            let outer = decodeJSON(String(fields[4]))
+            guard let d = outer["d"]?.stringValue, let plain = open(d) else { return }
+            let inner = decodeJSON(plain)
+            if inner["m"]?.stringValue == ProtocolV1.Method.sessionList, let id = inner["id"]?.intValue {
+              lock.withLock { _sawW1SessionList = true }
+              // Send one malformed inner JSON frame before the real response to prove consumeBond does not drop the link.
+              sendApp(socket, "{not-valid-json", nextDSeq: 1)
+              sendApp(socket, #"{"t":"res","id":\#(id),"ok":true,"r":{"sessions":[]}}"#, nextDSeq: 2)
+            }
+          default: break
+          }
+          return
+        }
+        let body = decodeJSON(text)
+        guard let kind = body["t"]?.stringValue else { return }
+        if kind == "aead.hi" {
+          guard let epkText = body["epk"]?.stringValue, let epkI = Base64URL.decode(epkText),
+                let nText = body["n"]?.stringValue, let nonceI = Base64URL.decode(nText) else { return }
+          let privR = P256.KeyAgreement.PrivateKey()
+          let pubR = privR.publicKey.x963Representation
+          let nonceR = Data((0..<16).map { UInt8($0 + 5) })
+          let secret = BridgeAeadSession.tokenHash("tok")
+          guard let shared = try? BridgeAeadSession.sharedSecret(privateKey: privR, peerPublicKeyX963: epkI) else { return }
+          let keys = BridgeAeadSession.deriveKeys(
+            sharedSecret: shared, secret: secret, initiatorPublicKey: epkI,
+            responderPublicKey: pubR, initiatorNonce: nonceI, responderNonce: nonceR)
+          lock.withLock {
+            c2sKey = keys.c2sKey; s2cKey = keys.s2cKey; transcript = keys.transcript
+          }
+          let accept = try! Envelope.encode(.object([
+            "t": .string("aead.accept"), "v": .int(1),
+            "epk": .string(Base64URL.encode(pubR)), "n": .string(Base64URL.encode(nonceR)),
+            "cr": .string(Base64URL.encode(keys.confirmResponder)),
+          ]))
+          socket.push(.string(accept))
+          return
+        }
+        if kind == "aead.confirm" { return }
+        if kind == "aead", let d = body["d"]?.stringValue, let plain = open(d) {
+          let inner = decodeJSON(plain)
+          guard let id = inner["id"]?.intValue, let method = inner["m"]?.stringValue else { return }
+          if method == ProtocolV1.Method.hello {
+            let reply = try! Envelope.encode(.object([
+              "t": .string("res"), "id": .int(id), "ok": .bool(true),
+              "r": .object([
+                "proto": .int(1), "minor": .int(23), "auth": .string("paired"),
+                "capabilities": .array([
+                  .string(TransportCapabilityName.p2pV1),
+                  .string(ProtocolV1.transportRoutesCapability),
+                  .string(ProtocolV1.Method.transportBond),
+                  .string(ProtocolV1.autoDirectCapability),
+                ]),
+                "transport": signedBundle,
+              ]),
+            ]))
+            sendApp(socket, reply)
+          } else if method == ProtocolV1.Method.transportBond {
+            lock.withLock { _bondRequests += 1 }
+            let keyText = Base64URL.encode(keyData)
+            Task { [weak self, weak socket] in
+              try? await Task.sleep(for: .milliseconds(250))
+              guard let self, let socket else { return }
+              let reply = try! Envelope.encode(.object([
+                "t": .string("res"), "id": .int(id), "ok": .bool(true),
+                "r": .object([
+                  "key": .string(keyText),
+                  "edges": .array([]),
+                  "auto": .string("lan"),
+                ]),
+              ]))
+              self.sendApp(socket, reply)
+              self.lock.withLock { self.bondActive = true }
+              socket.push(.string(self.hostPacket("p", 1)))
+            }
+          }
+        }
+      }
+    }
+
+    let hub = try BondHandoverHub()
+    let client = BridgeClient(
+      configuration: BridgeConfiguration(origin: relayURL, token: "tok"),
+      log: EventLog(),
+      policy: ReconnectPolicy(baseDelay: .milliseconds(20), maximumDelay: .milliseconds(40), jitterFraction: 0, maximumAttempts: 5),
+      requestTimeout: .seconds(4),
+      relayTier: .inert,
+      sessionFactory: { BridgeClient.makeSession() },
+      socketFactory: { [hub] req in hub.make(req) },
+      upgradeCheckInterval: .milliseconds(50))
+    await client.start()
+    defer { Task { await client.stop() } }
+    #expect(await waitForCondition { await client.state().isLive })
+    let initialWriter = await client.currentWriterGeneration()
+    try? await Task.sleep(for: .milliseconds(500))
+    let answer = try await client.request(ProtocolV1.Method.sessionList)
+    #expect(answer["sessions"]?.arrayValue.isEmpty == true)
+    #expect(await client.currentWriterGeneration() == initialWriter)
+    #expect(hub.bondRequests == 1)
+    #expect(await waitForCondition { hub.sawEarlyPong })
+    #expect(hub.sawW1SessionList)
+    #expect(!hub.closeCodes.contains(.policyViolation))
+    await client.stop()
+  }
 }

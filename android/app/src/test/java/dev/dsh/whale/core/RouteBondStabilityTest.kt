@@ -1,20 +1,43 @@
 package dev.dsh.whale.core
 
+import java.net.InetAddress
+import java.nio.charset.StandardCharsets
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.PublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.interfaces.ECPublicKey
 import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import dev.dsh.whale.security.SecureSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -290,5 +313,323 @@ class RouteBondStabilityTest {
             bond.close()
             scope.cancel()
         }
+    }
+
+    @Test fun failureReasonReportedWhenNoLiveLaneRemains() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val reasons = CopyOnWriteArrayList<String>()
+        val lastPrimaryPing = java.util.concurrent.atomic.AtomicLong()
+        val lastUdpPing = java.util.concurrent.atomic.AtomicLong()
+        val bond = RouteBond(
+            parent = scope, offer = offer, context = null, localTest = true,
+            standby = false, directDialer = null,
+            primarySend = { raw ->
+                if (raw.startsWith("W1.p.")) lastPrimaryPing.set(pingIdOf(raw))
+                true
+            },
+            deliver = {}, fail = {}, report = { _, _ -> },
+            onFailureReason = { reasons.add(it) },
+        )
+        val udpLane = BondLane(kind = "udp", datagramLimit = AUTO_PACKET_LIMIT, lan = false) { raw ->
+            if (raw.startsWith("W1.p.")) lastUdpPing.set(pingIdOf(raw))
+            true
+        }
+        try {
+            bond.start()
+            waitUntil { lastPrimaryPing.get() > 0L }
+            bond.primaryReceive(hostPacket("r", lastPrimaryPing.get()))
+            bond.up(udpLane)
+            waitUntil { lastUdpPing.get() > 0L }
+            bond.receive(udpLane, hostPacket("r", lastUdpPing.get()))
+            waitUntil { bond.warm }
+
+            assertTrue(bond.primaryLost())
+            bond.down(udpLane)
+            waitUntil { reasons.contains("no-live-lane") }
+        } finally {
+            bond.close()
+            scope.cancel()
+        }
+    }
+
+    @Test fun hasAlternatePathsRejectsEmptyOfferAndAcceptsAutoLan() {
+        val emptyOffer = buildJsonObject {
+            put("key", Base64.getUrlEncoder().withoutPadding().encodeToString(keyBytes))
+            put("edges", JsonArray(emptyList()))
+            put("auto", "off")
+        }
+        assertFalse(RouteBond.hasAlternatePaths(emptyOffer, localTest = true, standby = false, directDialer = null, allowAuto = true))
+
+        val autoOffer = buildJsonObject {
+            put("key", Base64.getUrlEncoder().withoutPadding().encodeToString(keyBytes))
+            put("edges", JsonArray(emptyList()))
+            put("auto", "lan")
+        }
+        assertTrue(RouteBond.hasAlternatePaths(autoOffer, localTest = true, standby = false, directDialer = null, allowAuto = true))
+        assertFalse(RouteBond.hasAlternatePaths(autoOffer, localTest = true, standby = true, directDialer = null, allowAuto = true))
+        assertFalse(RouteBond.hasAlternatePaths(autoOffer, localTest = true, standby = false, directDialer = null, allowAuto = false))
+    }
+
+    private fun signedEmptyBundle(): JsonObject {
+        val pair = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val priv: PrivateKey = pair.private
+        val pub: PublicKey = pair.public
+        val spki = pub.encoded
+        val identity = SecureSession.base64UrlEncode(MessageDigest.getInstance("SHA-256").digest(spki))
+        val nowMs = System.currentTimeMillis()
+        val unsigned = buildJsonObject {
+            put("version", 1)
+            put("hostIdentity", identity)
+            put("hostPublicKey", SecureSession.base64UrlEncode(spki))
+            put("bootId", SecureSession.base64UrlEncode(ByteArray(16) { 1 }))
+            put("generation", 1L)
+            put("nonce", SecureSession.base64UrlEncode(ByteArray(16) { 2 }))
+            put("issuedAt", nowMs)
+            put("expiresAt", nowMs + 60_000L)
+            put("capabilities", JsonArray(listOf(JsonPrimitive(ProtocolV1.Capability.TRANSPORT_P2P))))
+            put("candidates", JsonArray(emptyList()))
+        }
+        val prefix = RendezvousBundleVerifier.SIGNING_DOMAIN_PREFIX.toByteArray(StandardCharsets.US_ASCII)
+        val sig = SecureSession.signRawEs256(priv, prefix + RendezvousBundleVerifier.unsignedJcs(unsigned))
+        return JsonObject(unsigned + ("sig" to JsonPrimitive(SecureSession.base64UrlEncode(sig))))
+    }
+
+    private fun runAeadBondServerTest(
+        autoMode: String,
+        bondReplyDelayMs: Long,
+        sendEarlyPing: Boolean,
+        expectedBondRequests: Int,
+        verifyEarlyPong: Boolean,
+    ) = runBlocking {
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        val origin = "ws://127.0.0.1:${server.port}"
+        val deviceToken = "device-token-bond-test"
+        val secret = AeadCrypto.sha256Hex(deviceToken)
+        val bondKey = Base64.getUrlEncoder().withoutPadding().encodeToString(keyBytes)
+        val bundle = signedEmptyBundle()
+        val bondRequests = AtomicInteger(0)
+        val sawEarlyPong = AtomicBoolean(false)
+        val sawW1SessionList = AtomicBoolean(false)
+        val closeCodes = CopyOnWriteArrayList<Int>()
+        val serverError = AtomicReference<String?>(null)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        fun sealWire(sender: AeadSender, inner: String): String = buildJsonObject {
+            put("t", "aead")
+            put("d", AeadCrypto.base64UrlEncode(sender.sealText(inner)))
+        }.toString()
+
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                private var keys: AeadKeyMaterial? = null
+                private var serverSender: AeadSender? = null
+                private var serverReceiver: AeadReceiver? = null
+                private var bondActive = false
+
+                private fun sendApp(ws: WebSocket, inner: String) {
+                    val sealed = sealWire(serverSender!!, inner)
+                    if (bondActive) ws.send(hostPacket("d", 1L, sealed)) else ws.send(sealed)
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    try {
+                        if (text.startsWith("W1.")) {
+                            val fields = text.split('.', limit = 5)
+                            if (fields.size != 5) throw AssertionError("bad W1 frame: $text")
+                            val kind = fields[1]
+                            val seq = fields[2].toLong()
+                            val body = fields[4]
+                            when (kind) {
+                                "r" -> if (seq == 1L) sawEarlyPong.set(true)
+                                "p" -> webSocket.send(hostPacket("r", seq))
+                                "d" -> {
+                                    webSocket.send(hostPacket("a", seq))
+                                    val innerOuter = WireJson.parseToJsonElement(body) as JsonObject
+                                    val opened = serverReceiver!!.open(AeadCrypto.base64UrlDecode(innerOuter.string("d")!!)!!)
+                                    if (opened !is AeadReceiver.OpenResult.Opened) throw AssertionError("bad inner AEAD: $opened")
+                                    val inner = WireJson.parseToJsonElement(String(opened.plaintext, Charsets.UTF_8)) as JsonObject
+                                    if (inner.string("m") == ProtocolV1.Method.SESSION_LIST) {
+                                        sawW1SessionList.set(true)
+                                        val id = inner.long("id")!!
+                                        val res = """{"t":"res","id":$id,"ok":true,"r":{"sessions":[]}}"""
+                                        sendApp(webSocket, res)
+                                    }
+                                }
+                            }
+                            return
+                        }
+                        val outer = WireJson.parseToJsonElement(text) as JsonObject
+                        when (outer.string("t")) {
+                            "aead.hi" -> {
+                                val clientEpk = AeadCrypto.base64UrlDecode(outer.string("epk")!!)!!
+                                val clientNonce = AeadCrypto.base64UrlDecode(outer.string("n")!!)!!
+                                val kp = AeadCrypto.generateKeyPair()
+                                val pubR = AeadCrypto.publicKeyBytes(kp.public as ECPublicKey)
+                                val nonceR = ByteArray(16) { (it + 3).toByte() }
+                                val shared = AeadCrypto.sharedSecret(kp.private, clientEpk)
+                                val k = AeadCrypto.deriveAeadKeys(shared, secret, clientEpk, pubR, clientNonce, nonceR)
+                                keys = k
+                                serverSender = AeadSender(k.s2cKey, AeadCrypto.DIRECTION_S2C, k.transcript)
+                                serverReceiver = AeadReceiver(k.c2sKey, AeadCrypto.DIRECTION_C2S, k.transcript)
+                                webSocket.send(
+                                    buildJsonObject {
+                                        put("t", "aead.accept")
+                                        put("v", 1)
+                                        put("epk", AeadCrypto.base64UrlEncode(pubR))
+                                        put("n", AeadCrypto.base64UrlEncode(nonceR))
+                                        put("cr", AeadCrypto.base64UrlEncode(k.confirmResponder))
+                                    }.toString(),
+                                )
+                            }
+                            "aead.confirm" -> {
+                                val ci = AeadCrypto.base64UrlDecode(outer.string("ci")!!)!!
+                                check(AeadCrypto.constantTimeEquals(ci, keys!!.confirmInitiator))
+                            }
+                            "aead" -> {
+                                val opened = serverReceiver!!.open(AeadCrypto.base64UrlDecode(outer.string("d")!!)!!)
+                                if (opened !is AeadReceiver.OpenResult.Opened) throw AssertionError("bad AEAD: $opened")
+                                val inner = WireJson.parseToJsonElement(String(opened.plaintext, Charsets.UTF_8)) as JsonObject
+                                val id = inner.long("id") ?: return
+                                when (inner.string("m")) {
+                                    ProtocolV1.Method.HELLO -> {
+                                        val res = buildJsonObject {
+                                            put("t", "res")
+                                            put("id", id)
+                                            put("ok", true)
+                                            put(
+                                                "r",
+                                                buildJsonObject {
+                                                    put("proto", 1)
+                                                    put("minor", 23)
+                                                    put("auth", "paired")
+                                                    put(
+                                                        "capabilities",
+                                                        JsonArray(
+                                                            listOf(
+                                                                JsonPrimitive(ProtocolV1.Capability.TRANSPORT_P2P),
+                                                                JsonPrimitive(ProtocolV1.Capability.TRANSPORT_ROUTES),
+                                                                JsonPrimitive(ProtocolV1.Capability.TRANSPORT_BOND),
+                                                                JsonPrimitive(ProtocolV1.Capability.AUTO_DIRECT),
+                                                            ),
+                                                        ),
+                                                    )
+                                                    put("transport", bundle)
+                                                },
+                                            )
+                                        }.toString()
+                                        sendApp(webSocket, res)
+                                    }
+                                    ProtocolV1.Method.TRANSPORT_BOND -> {
+                                        bondRequests.incrementAndGet()
+                                        Thread {
+                                            if (bondReplyDelayMs > 0L) Thread.sleep(bondReplyDelayMs)
+                                            val res = buildJsonObject {
+                                                put("t", "res")
+                                                put("id", id)
+                                                put("ok", true)
+                                                put(
+                                                    "r",
+                                                    buildJsonObject {
+                                                        put("key", bondKey)
+                                                        put("edges", JsonArray(emptyList()))
+                                                        put("auto", autoMode)
+                                                    },
+                                                )
+                                            }.toString()
+                                            sendApp(webSocket, res)
+                                            if (sendEarlyPing) {
+                                                bondActive = true
+                                                webSocket.send(hostPacket("p", 1L))
+                                            }
+                                        }.start()
+                                    }
+                                    ProtocolV1.Method.SESSION_LIST -> {
+                                        val res = """{"t":"res","id":$id,"ok":true,"r":{"sessions":[]}}"""
+                                        sendApp(webSocket, res)
+                                    }
+                                }
+                            }
+                        }
+                    } catch (error: Throwable) {
+                        serverError.compareAndSet(null, error.message ?: error.javaClass.simpleName)
+                    }
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    closeCodes.add(code)
+                    webSocket.close(code, reason)
+                }
+            }),
+        )
+
+        val relayCandidate = RouteCandidate(
+            origin = origin,
+            tier = 3,
+            candidateType = CandidateType.RELAY,
+            candidateId = "relay-bond-test",
+            source = "legacy",
+        )
+        val client = BridgeClient(
+            originProvider = { origin },
+            tokenProvider = { deviceToken },
+            log = EventLog(),
+            scope = scope,
+            candidateProvider = { listOf(relayCandidate) },
+            allowLoopbackCandidates = true,
+            lanContextAvailableProvider = { false },
+            upgradeInitialDelayMillis = 50L,
+            upgradeRetryDelayMillis = 120L,
+            requestTimeoutMillis = 4_000L,
+            credentialProvider = { null },
+            secureMaterialProvider = { null },
+        ).apply {
+            isPublicAeadHostOverride = { true }
+            loopbackStunPort = 3478
+        }
+        try {
+            client.start()
+            withTimeout(5_000L) { client.link.first { it is LinkState.Live } }
+            val firstRoute = checkNotNull(client.route.value)
+            delay(bondReplyDelayMs + 250L)
+            val result = withTimeout(5_000L) { client.request(ProtocolV1.Method.SESSION_LIST) }
+            assertEquals(JsonArray(emptyList()), result["sessions"])
+            assertEquals(firstRoute.writerGeneration, client.currentWriterLease()?.writerGeneration)
+            assertEquals("server error: ${serverError.get()}", null, serverError.get())
+            assertTrue("unexpected close codes: $closeCodes", 1008 !in closeCodes)
+            assertEquals(expectedBondRequests, bondRequests.get())
+            if (verifyEarlyPong) {
+                waitUntil { sawEarlyPong.get() }
+                assertTrue("session.list should travel over W1", sawW1SessionList.get())
+            } else {
+                assertFalse("empty offer must not switch to W1", sawW1SessionList.get())
+            }
+        } finally {
+            client.stop()
+            scope.cancel()
+            runCatching { server.shutdown() }
+        }
+    }
+
+    @Test fun bridgeClientSingleFlightsTryBondAndBuffersEarlyW1Frames() {
+        runAeadBondServerTest(
+            autoMode = "lan",
+            bondReplyDelayMs = 250L,
+            sendEarlyPing = true,
+            expectedBondRequests = 1,
+            verifyEarlyPong = true,
+        )
+    }
+
+    @Test fun bridgeClientSkipsRouteBondWhenHostHasNoAlternatePaths() {
+        runAeadBondServerTest(
+            autoMode = "off",
+            bondReplyDelayMs = 0L,
+            sendEarlyPing = false,
+            expectedBondRequests = 1,
+            verifyEarlyPong = false,
+        )
     }
 }

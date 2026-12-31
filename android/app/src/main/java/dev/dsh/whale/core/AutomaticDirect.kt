@@ -483,7 +483,11 @@ internal class AutomaticDirect(
                             }
                         }
                         if (sent.isSuccess) sendSucceeded.set(true)
-                        if (sent.isFailure) break
+                        if (sent.isFailure) {
+                            outbound.close()
+                            runCatching { socket.close() }
+                            break
+                        }
                     }
                 }
                 bond.up(lane)

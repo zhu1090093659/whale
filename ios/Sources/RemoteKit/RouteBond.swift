@@ -85,6 +85,7 @@ final class RouteBond {
   private(set) var lastKind = BondLane.Kind.primary
   private(set) var lastRTT: Int64 = 0
   private(set) var lastVerifiedInboundAt: Int64 = 0
+  private(set) var lastFailureReason: String? = nil
   private var lastVerifiedDirectAt: Int64 = 0
   private var now: Int64 { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
 
@@ -238,11 +239,17 @@ final class RouteBond {
     let data = packet("d", outgoing, sealed)
     let size = data.utf8.count
     used += size
-    guard waiting.count < 256, used <= 24 << 20, var selected = best(size) else {
+    guard waiting.count < 256, used <= 24 << 20 else {
+      lastFailureReason = "send-buffer-limit"
+      throw BridgeClientError.disconnected
+    }
+    guard var selected = best(size) else {
+      lastFailureReason = "no-send-lane"
       throw BridgeClientError.disconnected
     }
     if !selected.lane.send(data) {
       guard let other = best(size, except: selected.lane.id), other.lane.send(data) else {
+        lastFailureReason = "no-send-lane"
         throw BridgeClientError.disconnected
       }
       selected = other
@@ -280,11 +287,17 @@ final class RouteBond {
         }
         if s.timing.probeDue(clock, lowPower: lowPower) { probe(id) }
       }
-      guard best(0) != nil else { throw BridgeClientError.disconnected }
+      guard best(0) != nil else {
+        lastFailureReason = "no-live-lane"
+        throw BridgeClientError.disconnected
+      }
       var localRepairs = 4
       var localRepairBytes = Self.localRepairByteBudget
       for (n, var item) in waiting {
-        if clock - item.start > Self.waitingTimeoutMs { throw BridgeClientError.disconnected }
+        if clock - item.start > Self.waitingTimeoutMs {
+          lastFailureReason = "waiting-timeout"
+          throw BridgeClientError.disconnected
+        }
         let size = item.packet.utf8.count
         if let state = paths[item.lane] {
           if clock - item.at < state.timing.repairAfter { continue }
@@ -377,7 +390,10 @@ final class RouteBond {
       guard n < next + 256, f[4].first == "{" else { return [] }
       if n >= next, buffered[n] == nil {
         used += f[4].utf8.count
-        guard used <= 24 << 20 else { throw BridgeClientError.disconnected }
+        guard used <= 24 << 20 else {
+          lastFailureReason = "recv-buffer-limit"
+          throw BridgeClientError.disconnected
+        }
         buffered[n] = String(f[4])
       }
       _ = state.lane.send(packet("a", n))
