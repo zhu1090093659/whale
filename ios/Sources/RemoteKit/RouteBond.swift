@@ -212,10 +212,10 @@ final class RouteBond {
     var congestedUdp = false
     var winner: Status?, score = Int64.max
     for s in eligible {
-      let largeUdpPenalty: Int64 = (splitLarge && s.lane.kind == .udp) ? 500 : 0
+      let largeUdpPenalty: Int64 = (splitLarge && s.lane.kind == .udp) ? 2000 : 0
       let isCongested = hasHealthyReliable && s.lane.kind == .udp && s.inflightBytes + size > s.cwndBytes
       if isCongested { congestedUdp = true }
-      let congestionPenalty: Int64 = isCongested ? 500 : 0
+      let congestionPenalty: Int64 = isCongested ? 2000 : 0
       let penalty: Int64 = s.avoid > clock || s.timing.suspect(clock) ? 10000 : 0
       let rank = (s.timing.rtt == 0 ? 500 : s.timing.rtt) + laneWeight(s.lane) + largeUdpPenalty + congestionPenalty + penalty
       if rank < score { score = rank; winner = s }

@@ -78,7 +78,8 @@ final class AppModel {
     let pair = plan.pair
     activeOrigin = resolved
     originDraft = hosts.active == nil && resolved == Self.defaultOrigin ? "" : resolved.absoluteString
-    customStunServersDraft = UserDefaults.standard.string(forKey: Self.customStunServersKey) ?? ""
+    let storedCustomStun = UserDefaults.standard.string(forKey: Self.customStunServersKey) ?? ""
+    customStunServersDraft = storedCustomStun
     Self.storeOrigin(resolved)
     OriginLedger.setRelay(pair.relay)
     relayOrigin = pair.relay
@@ -111,7 +112,7 @@ final class AppModel {
       secrets: secrets,
       credentialVault: HostCredentialVault(hostID: plan.credentialHostID, secrets: secrets),
       launchCache: cache,
-      customStunServers: parseCustomStunServers(customStunServersDraft)
+      customStunServers: parseCustomStunServers(storedCustomStun)
     )
     store = wired.sessions
     board = wired.board

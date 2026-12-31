@@ -220,10 +220,10 @@ internal class RouteBond(
         val splitLarge = raw.length > LARGE_UDP_SPLIT_BYTES && hasHealthyReliable
         var congestedUdp = false
         val winner = eligible.minByOrNull { lane ->
-            val largeUdpPenalty = if (splitLarge && lane.kind == "udp") 500L else 0L
+            val largeUdpPenalty = if (splitLarge && lane.kind == "udp") 2000L else 0L
             val isCongested = hasHealthyReliable && lane.kind == "udp" && lane.inflightBytes + raw.length > lane.cwndBytes
             if (isCongested) congestedUdp = true
-            val congestionPenalty = if (isCongested) 500L else 0L
+            val congestionPenalty = if (isCongested) 2000L else 0L
             (lane.rtt.takeIf { it > 0 } ?: 500L) +
                 (if (lane.avoid > now || lane.timing.suspect(now)) 10000L else 0L) +
                 largeUdpPenalty + congestionPenalty + laneWeight(lane)
