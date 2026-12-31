@@ -250,6 +250,18 @@ private final class PromptPayloadBox: SessionPromptTransport, @unchecked Sendabl
     #expect(prompt.payloads.isEmpty)
   }
 
+  @Test("First paired link establishes follow without fetching the queue; a reconnect restores it once")
+  func queueRestorationNeedsAPreviousConnection() async {
+    let ops = QueueSessionOpsBox(hostQueuePayload(items: []))
+    let store = makeTestStore(opsTransport: ops)
+    store.hostCapabilitiesFixture = [ProtocolV1.queueCapability]
+    await store.open(sessionID: "s1")
+    await store.adoptLink(.live(paired: true))
+    #expect(ops.queueCallCount == 0)
+    await reconnectStore(store)
+    #expect(ops.queueCallCount == 1)
+  }
+
   @Test("queue rpcId reconciliation clears an unknown-outcome Outbox failure without resending")
   func outboxQueueReconcilesFailedEntryWithoutResend() async throws {
     let cache = try TranscriptCache(inMemory: true)
