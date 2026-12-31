@@ -723,6 +723,8 @@
 "Off" = "关闭";
 "Offline" = "离线";
 "Older deliveries are unavailable or pruned by host retention." = "更早的投递记录不可用或已被宿主保留策略清理。";
+"Older history didn't load. Scroll up to try again." = "暂时无法加载更早的消息。可向上滚动重试。";
+"Older history isn't available from this host" = "宿主不提供更早的消息。";
 "Older history didn't load" = "更早的历史没有加载出来";
 "Older turns are still on the host." = "更早的回合仍在宿主上。";
 "On" = "开启";
@@ -1271,6 +1273,12 @@
 "This session is too large to open here" = "这个会话太大，无法在此打开";
 "This session stored no history of its own." = "本会话没有保存自己的历史记录。";
 "This session's history cannot be read from this phone yet." = "这个会话的历史记录暂时无法从本机读取。";
+"Messages will sync when the host reconnects." = "连接恢复后将自动同步消息。";
+"Showing saved messages until the host reconnects." = "正在显示本地记录，重连后将自动同步。";
+"The rest of this session did not arrive" = "部分消息尚未同步";
+"The rows stop where the last answer landed. Ask again to see what came after them." = "正在显示本地记录，可重试同步最新消息。";
+"Part of this session is missing" = "部分消息缺失";
+"What happened in that stretch never reached this phone, and the host does not send it again." = "这些消息不在本机，宿主也不再提供这段历史。";
 "This session's history did not arrive" = "本会话的历史记录没有送达";
 "This session's history isn't available" = "这个会话的历史现在拿不到";
 "This slice of the board holds %lld cards that are subtasks, and subtasks are hidden right now. Open a parent card to read them inside it, or show subtasks on the board." = "本层看板有 %lld 张子任务卡，而子任务当前是隐藏的。打开父卡片就能在卡内读到它们，或者在看板上显示子任务。";

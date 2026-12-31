@@ -22,10 +22,17 @@ public enum HistoryMethod: Sendable, Equatable, CaseIterable {
 }
 
 public protocol SessionReadTransport: Sendable {
+  var viaRelay: Bool { get async }
   func request(_ method: String, payload: JSONValue) async throws -> JSONValue
 }
 
-extension BridgeClient: SessionReadTransport {}
+public extension SessionReadTransport {
+  var viaRelay: Bool { false }
+}
+
+extension BridgeClient: SessionReadTransport {
+  public var viaRelay: Bool { routeDiagnostics().tier == .relay }
+}
 
 public enum EarlierHistory {
   public enum Entry: Equatable, Sendable {
@@ -93,6 +100,7 @@ public enum HistoryPagerStart {
 public enum SessionHistory {
   public static let baselinePageBytes = 1536 * 1024
   public static let historyPageBytes = 2 * 1024 * 1024
+  static let relayPageBytes = 256 * 1024
   static let checkBytes = 64 * 1024
   public static func request(
     sessionID: String,

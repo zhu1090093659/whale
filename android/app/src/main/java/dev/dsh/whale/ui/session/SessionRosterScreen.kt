@@ -148,6 +148,7 @@ internal fun SessionRosterPane(
     val archived = remember(state.sessions) { archivedSessions(state) }
 
     suspend fun refreshRoster() {
+        if (state.unpaired) return onOpenPairing()
         if (!state.isLive) sessionStore.reconnect("manual-refresh")
         sessionStore.refreshSessions()
         sessionStore.refreshWorkspaces()
@@ -168,6 +169,25 @@ internal fun SessionRosterPane(
     }
 
     val colors = WhaleTheme.colors
+    if (state.unpaired && state.sessions.isEmpty()) {
+        Column(modifier.fillMaxSize().background(colors.canvas)) {
+            PageHeader(
+                title = stringResource(R.string.session_sessions_title),
+                status = { if (activeHostName != null) HostChip(activeHostName, state, hostAttention, onOpenHosts) },
+            )
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+            ) {
+                EmptyState(
+                    stringResource(R.string.session_pair_host_title), stringResource(R.string.session_link_unpaired_banner),
+                    icon = WhaleIcons.Host,
+                )
+                PrimaryButton(onClick = onOpenPairing) { ButtonLabel(stringResource(R.string.session_pair_action), WhaleIcons.Link) }
+            }
+        }
+        return
+    }
     Box(modifier = modifier.fillMaxSize().background(colors.canvas)) {
         Column(Modifier.fillMaxSize()) {
             PageHeader(

@@ -144,10 +144,6 @@ internal fun SessionDetailPane(
         }
     }
 
-    LaunchedEffect(sessionId, state.queueSupported) {
-        if (state.queueSupported) sessionStore.refreshQueue(sessionId, quiet = true)
-    }
-
     fun changeDraftValue(value: TextFieldValue) {
         textFieldValue = value
         onDraftChange(value.text)
@@ -165,7 +161,7 @@ internal fun SessionDetailPane(
     }
 
     LaunchedEffect(sessionId) {
-        sessionStore.openSession(sessionId)
+        sessionStore.ensureSessionOpen(sessionId)
         onSessionReady(sessionId)
         sessionStore.loadJobs(scope = JobScope.SESSION, sessionId = sessionId)
         sessionStore.loadUsageDetail(sessionId = sessionId)

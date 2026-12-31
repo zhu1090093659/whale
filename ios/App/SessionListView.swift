@@ -155,9 +155,11 @@ struct SessionListView: View {
           }
         }
       case .empty(let reason):
-        Section {
-          emptyState(reason)
-            .listRowInsets(EdgeInsets()).listRowBackground(DSColor.surface1).listRowSeparator(.hidden)
+        if model.store.credential != .absent {
+          Section {
+            emptyState(reason)
+              .listRowInsets(EdgeInsets()).listRowBackground(DSColor.surface1).listRowSeparator(.hidden)
+          }
         }
       }
     }
@@ -196,6 +198,7 @@ struct SessionListView: View {
       takeHostSwitch(model.lastHostSwitch)
     }
     .refreshable {
+      guard model.store.credential != .absent else { return }
       if !model.store.link.isLive {
         model.store.reconnect()
         try? await Task.sleep(for: .seconds(2))

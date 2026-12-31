@@ -247,6 +247,22 @@ class EncryptedRouteInteropTest {
                     assertTrue(counts[2] > 0)
                     if (!drop) assertTrue(counts[3] > 1)
                     assertEquals(first.writerGeneration, bridge.currentWriterLease()?.writerGeneration)
+                    if (auto == AutoCase.CUT) {
+                        // The sole remaining UDP path cannot carry this frame. A fresh encrypted
+                        // writer must restore reliable reads before negotiating the same bond again.
+                        val large = buildJsonObject { put("padding", "p".repeat(70000)) }
+                        val failed = runCatching { bridge.request("transport.routes.v1", large) }.exceptionOrNull()
+                        assertTrue("expected an interrupted read, got $failed", failed is BridgeRequestFailure.Transport)
+                        withTimeout(10_000) {
+                            bridge.route.first { it != null && it.writerGeneration > first.writerGeneration && it.encrypted }
+                        }
+                        repeat(5) {
+                            kotlinx.coroutines.delay(150)
+                            assertTrue(bridge.request("transport.routes.v1", large).obj("transport") != null)
+                        }
+                        assertEquals(counts[5], stats()[5])
+                        assertEquals("1", command("writes"))
+                    }
                     return
                 }
                 if (quic != null) {

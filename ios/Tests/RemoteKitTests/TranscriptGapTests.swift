@@ -5,7 +5,10 @@ private actor GapHost: SessionReadTransport {
   struct Call: Sendable, Equatable {
     let method: String
     let sinceSeq: Int?
+    let maxBytes: Int?
   }
+  nonisolated let viaRelay: Bool
+  private var timeouts = 0
   private var entries: [String]
   private var windowStart = 1
   private var recorded: [Call] = []
@@ -13,7 +16,8 @@ private actor GapHost: SessionReadTransport {
   private var refusalCode = ProtocolV1.Code.snapshotTooLarge
   private var gateOpen = true
   private var held: [CheckedContinuation<Void, Never>] = []
-  init(_ texts: [String]) { self.entries = texts }
+  init(_ texts: [String], viaRelay: Bool = false) { self.entries = texts; self.viaRelay = viaRelay }
+  func timeOut(_ count: Int) { timeouts = count }
   func calls() -> [Call] { recorded }
   func callCount() -> Int { recorded.count }
   func append(_ text: String) { entries.append(text) }
@@ -32,7 +36,11 @@ private actor GapHost: SessionReadTransport {
   }
   func request(_ method: String, payload: JSONValue) async throws -> JSONValue {
     let since = payload["sinceSeq"]?.intValue
-    recorded.append(Call(method: method, sinceSeq: since))
+    recorded.append(Call(method: method, sinceSeq: since, maxBytes: payload.int("maxBytes")))
+    if timeouts > 0 {
+      timeouts -= 1
+      throw BridgeRequestFailure.timeout(method: method)
+    }
     if !gateOpen {
       await withCheckedContinuation { held.append($0) }
     }
@@ -140,6 +148,38 @@ private func temporaryDirectory(_ stem: String) throws -> URL {
   }
 }
 @Suite("Baseline retry") struct BaselineRetryTests {
+  @Test("Opening offline starts one paged follow on the first authenticated relay") @MainActor
+  func openBeforeLive() async {
+    let host = GapHost(["one"], viaRelay: true)
+    let store = makeStore(host, capabilities: [ProtocolV1.snapshotPageCapability])
+    await store.open(sessionID: "s1")
+    #expect(await host.callCount() == 0)
+    await store.adoptLink(.live(paired: true))
+    let calls = await host.calls()
+    #expect(calls.count == 1)
+    #expect(calls.first?.maxBytes == 256 * 1024)
+    #expect(store.transcript.first?.text == "one")
+  }
+  @Test("A timeout retries once, then uses one repair surface and keeps cached rows") @MainActor
+  func transientReadRetry() async {
+    let host = GapHost(["one"])
+    let store = makeStore(host, capabilities: [])
+    await store.adoptLink(.live(paired: true))
+    await host.timeOut(1)
+    await store.open(sessionID: "s1")
+    #expect(await host.callCount() == 2)
+    #expect(store.historyStatus == .ready)
+    await host.timeOut(2)
+    await store.refreshTranscript()
+    #expect(await host.callCount() == 4)
+    #expect(store.transcript.first?.text == "one")
+    #expect(store.errorMessage == nil)
+    #expect(store.transcriptGap == .answerDidNotArrive)
+    await store.adoptLink(.connecting)
+    #expect(store.transcriptGap == nil)
+    await store.adoptLink(.live(paired: true))
+    #expect(store.historyStatus == .ready)
+  }
   @Test("only snapshot-too-large is a refusal worth repeating") func transientRefusals() { func refused(_ code: String) -> BridgeRequestFailure { .refused(BridgeFailure(code: code, message: "x")) }
     #expect(SessionHistory.isTransientBaselineRefusal(refused(ProtocolV1.Code.snapshotTooLarge)))
     #expect(!SessionHistory.isTransientBaselineRefusal(refused(ProtocolV1.Code.snapshotUnavailable)))

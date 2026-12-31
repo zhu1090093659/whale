@@ -52,6 +52,7 @@ internal class FakeSessionBridge : SessionBridge {
     private val signalsMutable = MutableSharedFlow<BridgeSignal>(replay = 64, extraBufferCapacity = 256)
 
     override val link: StateFlow<LinkState> get() = linkFlow
+    override var viaRelay: Boolean = false
     override val hostCapabilities: StateFlow<Set<String>> get() = capsFlow
     override val signals: Flow<BridgeSignal> get() = signalsMutable
 
@@ -248,6 +249,40 @@ private fun assistantEntry(seq: Long, text: String): Pair<Long, JsonObject> =
     })
 
 class SessionStoreSyncTest {
+    @Test fun startupWaitsForAPairingInsteadOfDiallingTheDefaultAddress() = runTest {
+        val h = StoreHarness(this)
+        try {
+            val vault = FakeCredentialVault()
+            h.store.adoptStoredCredential(vault)
+            h.store.start()
+            h.settle()
+            h.store.start()
+            h.store.reconnect()
+            h.settle()
+            assertTrue(h.store.state.value.unpaired)
+            assertEquals(LinkState.Idle, h.store.state.value.link)
+            assertTrue(h.bridge.lifecycleCalls.isEmpty())
+            assertTrue(h.bridge.calls.isEmpty())
+
+            vault.credential = DeviceCredential("token", "id", "test")
+            h.store.adoptStoredCredential(vault, reconnect = true)
+            assertEquals(listOf("reconnect:credential-adopted"), h.bridge.lifecycleCalls)
+            assertFalse(h.store.state.value.unpaired)
+        } finally { h.close() }
+    }
+
+    @Test fun pairedStartupStillConnectsWhenCollectorsAreAlreadyRunning() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.settle()
+            h.store.adoptStoredCredential(FakeCredentialVault().apply { credential = DeviceCredential("token", "id", "test") })
+            h.store.start()
+            h.store.start()
+            h.settle()
+            assertEquals(listOf("start"), h.bridge.lifecycleCalls)
+        } finally { h.close() }
+    }
+
     @Test fun snapshotReplacesBaselineAndNeverComparesLastSeqWithConnectionSeq() = runTest {
         val h = StoreHarness(this)
         try {
@@ -289,6 +324,116 @@ class SessionStoreSyncTest {
         } finally {
             h.close()
         }
+    }
+
+    @Test fun relayUsesSmallFollowAndHistoryPagesAndReusesTheFinishedOpen() = runTest {
+        val h = StoreHarness(this)
+        val snapshot = ProtocolV1.Method.SESSION_SNAPSHOT
+        try {
+            h.bridge.viaRelay = true
+            h.goLive(caps = setOf(ProtocolV1.Capability.SNAPSHOT_PAGE, ProtocolV1.Capability.DEEP_HISTORY))
+            h.bridge.enqueue(snapshot, snapshotPayload(40L, listOf(userEntry(23, "cached")), hasMore = true))
+            h.store.openSession("s1")
+            h.store.ensureSessionOpen("s1")
+            assertEquals(256L * 1024, h.bridge.callsTo(snapshot).single().payload.long("maxBytes"))
+            h.store.loadOlderHistory()
+            val page = h.bridge.callsTo(ProtocolV1.Method.SESSION_HISTORY_DEEP).single().payload
+            assertEquals(23L, page.long("before"))
+            assertEquals(256L * 1024, page.long("maxBytes"))
+            h.bridge.viaRelay = false
+            h.store.refreshTranscript()
+            assertEquals(1536L * 1024, h.bridge.callsTo(snapshot).last().payload.long("maxBytes"))
+        } finally { h.close() }
+    }
+
+    @Test fun lostConnectionDoesNotStackRosterAndOlderPageErrors() = runTest {
+        val h = StoreHarness(this)
+        val gate = CompletableDeferred<Unit>()
+        val history = ProtocolV1.Method.SESSION_HISTORY_DEEP
+        try {
+            val caps = setOf(ProtocolV1.Capability.SNAPSHOT_PAGE, ProtocolV1.Capability.DEEP_HISTORY)
+            h.goLive(caps = caps)
+            val data = snapshotPayload(30L, listOf(userEntry(14, "saved")), hasMore = true)
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, data)
+            h.store.open("s1")
+            h.bridge.enqueueError(ProtocolV1.Method.SESSION_LIST, BridgeRequestFailure.Transport("bond offline"))
+            h.store.refreshSessions()
+            assertNull(h.store.state.value.errorMessage)
+            h.bridge.enqueueError(history, BridgeRequestFailure.Transport("bond offline"))
+            h.bridge.beforeRespond = { method, _ -> if (method == history) gate.await() }
+            val page = launch { h.store.loadOlderHistory() }
+            runCurrent()
+            assertTrue(h.store.state.value.loadingOlderHistory)
+            h.bridge.linkFlow.value = LinkState.Connecting
+            h.settle()
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, data)
+            h.goLive(caps = caps)
+            gate.complete(Unit)
+            page.join()
+            assertNull(h.store.state.value.olderHistoryNote)
+            assertFalse(h.store.state.value.loadingOlderHistory)
+            assertTrue(h.store.state.value.canLoadOlderHistory)
+            assertEquals("saved", h.store.state.value.transcript.single().text)
+        } finally { h.close() }
+    }
+
+    @Test fun firstLiveWhileReadingCacheStartsJustOneFollowAfterTheCache() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val cache = GatedCacheStore(dev.dsh.whale.session.cache.InMemorySessionCache(), onReadTranscript = { gate.await() })
+        val h = StoreHarness(this, cache = cache)
+        try {
+            val opening = launch { h.store.openSession("s1") }
+            runCurrent()
+            h.goLive()
+            assertTrue(h.bridge.callsTo(ProtocolV1.Method.SESSION_SNAPSHOT).isEmpty())
+            gate.complete(Unit)
+            opening.join()
+            h.settle()
+            assertEquals(1, h.bridge.callsTo(ProtocolV1.Method.SESSION_SNAPSHOT).size)
+        } finally { h.close() }
+    }
+
+    @Test fun transientReadRetriesOnceButADeadSocketNeverRetriesOrInventsAGap() = runTest {
+        val h = StoreHarness(this)
+        val m = ProtocolV1.Method.SESSION_SNAPSHOT
+        try {
+            h.goLive()
+            h.bridge.enqueueError(m, BridgeRequestFailure.Timeout(m))
+            h.bridge.enqueue(m, snapshotPayload(1, listOf(userEntry(1, "saved"))))
+            h.store.open("s1")
+            assertEquals(2, h.bridge.callsTo(m).size)
+            assertEquals("saved", h.store.state.value.transcript.single().text)
+            h.bridge.clearCalls()
+            repeat(2) { h.bridge.enqueueError(m, BridgeRequestFailure.Transport("bond offline")) }
+            h.store.refreshTranscript()
+            assertEquals(2, h.bridge.callsTo(m).size)
+            with(h.store.state.value) {
+                assertEquals("transport", snapshotErrorCode)
+                assertNull(errorMessage)
+                assertNull(transcriptGap)
+                assertEquals("saved", transcript.single().text)
+            }
+            h.bridge.enqueueError(m, BridgeRequestFailure.Transport("bond offline"))
+            val retry = launch { h.store.refreshTranscript() }
+            runCurrent()
+            h.bridge.linkFlow.value = LinkState.Retrying(1, 100, "bond offline")
+            h.settle()
+            retry.join()
+            assertEquals(3, h.bridge.callsTo(m).size)
+            with(h.store.state.value) {
+                assertNull(errorMessage)
+                assertNull(snapshotErrorCode)
+                assertNull(transcriptGap)
+                assertFalse(aligning)
+                assertEquals("saved", transcript.single().text)
+            }
+            h.bridge.enqueue(m, snapshotPayload(2, listOf(userEntry(1, "saved"), assistantEntry(2, "updated"))))
+            h.goLive()
+            assertEquals(4, h.bridge.callsTo(m).size)
+            assertEquals("updated", h.store.state.value.transcript.last().text)
+            assertNull(h.store.state.value.snapshotErrorCode)
+            assertTrue(h.bridge.callsTo(ProtocolV1.Method.SESSION_PROMPT).isEmpty())
+        } finally { h.close() }
     }
 
     @Test fun losingASocketWhileItsReconnectSnapshotIsBlockedDoesNotLeaveTheUiLive() = runTest {
@@ -422,7 +567,9 @@ class SessionStoreSyncTest {
                 h2.settle()
                 assertEquals(HistoryStatus.FAILED, h2.store.state.value.historyStatus)
                 assertEquals(ProtocolV1.Code.SNAPSHOT_UNAVAILABLE, h2.store.state.value.snapshotErrorCode)
-                assertTrue(h2.store.state.value.errorMessage!!.contains("snapshot-unavailable"))
+                assertNull("the local failure must not also become a global banner", h2.store.state.value.errorMessage)
+                assertNull(h2.store.state.value.transcriptGap)
+                assertEquals(1, h2.bridge.callsTo(m).size)
             } finally {
                 h2.close()
             }

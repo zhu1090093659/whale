@@ -96,6 +96,7 @@ import dev.dsh.whale.session.model.ToolKind
 import dev.dsh.whale.session.model.ToolImagePresentation
 import dev.dsh.whale.session.model.TopicThreadPlacement
 import dev.dsh.whale.session.model.TranscriptItem
+import dev.dsh.whale.session.model.TranscriptGap
 import dev.dsh.whale.session.model.TranscriptRender
 import dev.dsh.whale.session.model.UISurface
 import dev.dsh.whale.session.model.WireSize
@@ -276,9 +277,9 @@ fun TranscriptTimeline(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().heightIn(min = 2.dp))
         }
         Column(modifier = Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            state.olderHistoryNote?.let { note ->
+            if (state.isLiveAndPaired && state.snapshotErrorCode == null && state.olderHistoryNote != null) {
                 SessionBanner(
-                    text = note,
+                    text = stringResource(if (state.olderHistoryFailed) R.string.session_older_failed else R.string.session_older_unavailable),
                     isError = state.olderHistoryFailed,
                     actionLabel = if (state.olderHistoryFailed && !state.loadingOlderHistory) stringResource(R.string.session_try_again) else null,
                     onAction = if (state.olderHistoryFailed && !state.loadingOlderHistory) {
@@ -286,19 +287,14 @@ fun TranscriptTimeline(
                     } else null,
                 )
             }
-            if (state.snapshotErrorCode != null && state.transcript.isNotEmpty()) {
+            if (state.isLiveAndPaired && state.snapshotErrorCode != null && state.transcript.isNotEmpty()) {
                 SessionBanner(
-                    text = stringResource(R.string.session_baseline_refresh_failed, state.snapshotErrorCode.orEmpty()),
+                    text = snapshotFailureText(state, cached = true),
                     isError = true,
-                    actionLabel = if (state.isLive) stringResource(R.string.session_retry) else stringResource(R.string.session_reconnect),
-                    onAction = {
-                        scope.launch {
-                            if (state.isLive) sessionStore.refreshTranscript() else sessionStore.reconnect("snapshot-retry")
-                        }
-                    },
+                    actionLabel = stringResource(R.string.session_retry),
+                    onAction = { scope.launch { sessionStore.refreshTranscript() } },
                 )
-            }
-            if (!state.isLive && state.transcript.isNotEmpty()) {
+            } else if (!state.isLive && !linkNeedsAttention(state) && state.transcript.isNotEmpty()) {
                 Text(
                     text = stringResource(R.string.session_disconnected_local_rows),
                     style = MaterialTheme.typography.labelSmall,
@@ -330,8 +326,7 @@ fun TranscriptTimeline(
                         TranscriptEmptyBody(
                             empty = transcriptBody.value,
                             state = state,
-                            onRetry = { scope.launch { sessionStore.openSession(sessionId) } },
-                            onReconnect = { sessionStore.reconnect("history-retry") },
+                            onRetry = { scope.launch { sessionStore.refreshTranscript() } },
                         )
                     }
                 } else {
@@ -397,7 +392,7 @@ fun TranscriptTimeline(
                                 surface = rememberedSurfaces[entry.surface.key] ?: entry.surface,
                                 sessionStore = sessionStore,
                             )
-                            is TimelineItem.Gap -> TranscriptGapCard(
+                            is TimelineItem.Gap -> if (state.isLiveAndPaired && state.snapshotErrorCode == null) TranscriptGapCard(
                                 entry = entry,
                                 onRetry = { scope.launch { sessionStore.refreshTranscript() } },
                             )
@@ -463,12 +458,25 @@ private fun EarlierHistoryHeader(
 }
 
 @Composable
+private fun snapshotFailureText(state: SessionState, cached: Boolean): String = stringResource(
+    when {
+        state.snapshotErrorCode == dev.dsh.whale.core.ProtocolV1.Code.SNAPSHOT_TOO_LARGE -> R.string.session_history_too_large
+        cached -> R.string.session_baseline_refresh_failed
+        else -> R.string.session_snapshot_error_detail
+    },
+)
+
+@Composable
 private fun TranscriptEmptyBody(
     empty: TranscriptRender.Empty,
     state: SessionState,
     onRetry: () -> Unit,
-    onReconnect: () -> Unit,
 ) {
+    if (!state.isLiveAndPaired) {
+        // The detail header already offers pairing or a manual reconnect if needed.
+        if (!linkNeedsAttention(state)) BusyInline(linkLabel(state))
+        return
+    }
     when (empty) {
         TranscriptRender.Empty.Loading -> Column(
             modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
@@ -501,23 +509,22 @@ private fun TranscriptEmptyBody(
         ) {
             EmptyState(
                 title = stringResource(R.string.session_history_not_arrived_title),
-                detail = if (state.snapshotErrorCode != null) stringResource(R.string.session_snapshot_error_detail, state.snapshotErrorCode.orEmpty()) else stringResource(R.string.session_nothing_on_phone_detail),
+                detail = if (state.snapshotErrorCode != null) snapshotFailureText(state, cached = false) else stringResource(R.string.session_nothing_on_phone_detail),
                 modifier = Modifier.fillMaxWidth(),
             )
             PrimaryButton(onClick = onRetry) { Text(stringResource(R.string.session_try_again)) }
-            if (!state.isLive) SecondaryButton(onClick = onReconnect) { Text(stringResource(R.string.session_reconnect_to_host)) }
         }
     }
 }
 
 @Composable
 private fun TranscriptGapCard(entry: TimelineItem.Gap, onRetry: () -> Unit) {
-    val text = TranscriptRender.gap(entry.gap)
+    val retryable = entry.gap == TranscriptGap.ANSWER_DID_NOT_ARRIVE
     SessionBanner(
-        text = "${text.title} — ${text.detail}",
+        text = stringResource(if (retryable) R.string.session_history_gap_retry else R.string.session_history_gap_window),
         isError = true,
-        actionLabel = text.action,
-        onAction = if (text.action != null) onRetry else null,
+        actionLabel = if (retryable) stringResource(R.string.session_try_again) else null,
+        onAction = if (retryable) onRetry else null,
     )
 }
 

@@ -314,6 +314,8 @@ class AndroidServices(
             if (targetOrigin != null) core.origin = targetOrigin
             core.credentials.clear()
             startNewHostStores(core.origin)
+            // PairingAttempt installed the bootstrap secret. This is the explicit, unpaired dial.
+            core.bridge.start()
         } else {
             core.credentials.clear()
             // Even a live anonymous LAN socket must re-dial with the bootstrap AEAD secret.
@@ -375,7 +377,8 @@ class AndroidServices(
         }
         override suspend fun onPaired(outcome: PairingOutcome, relayOrigin: String?) =
             this@AndroidServices.rememberPairing(outcome, relayOrigin)
-        override fun reconnectAfterPairing() = core.bridge.reconnectNow("pairing completed")
+        override fun reconnectAfterPairing() =
+            hostStores.session.adoptStoredCredential(CredentialStoreVault(core.credentials), reconnect = true)
         override fun restore(snapshot: PairingHostSnapshot) = restorePairingSnapshot(snapshot)
     }
 
@@ -383,7 +386,7 @@ class AndroidServices(
     fun switchOrigin(raw: String) {
         val normalized = BridgeClient.normalizeOrigin(raw)
         if (normalized == core.origin) {
-            core.bridge.restart()
+            if (core.credentials.load() != null) core.bridge.restart()
             return
         }
         val active = hosts.active
