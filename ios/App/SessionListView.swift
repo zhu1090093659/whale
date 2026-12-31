@@ -41,9 +41,9 @@ struct SessionListView: View {
   }
   @AppStorage("WhaleManualRosterOrder") private var manualOrderRaw = ""
   var body: some View {
-    let all = rosterSessions
-    let visible = all.filter { $0.archived != true && (!filters.hideSubagent || !$0.isSubagent) }
     let run = model.sessionRun
+    let all = rosterSessions(run)
+    let visible = all.filter { $0.archived != true && (!filters.hideSubagent || !$0.isSubagent) }
     let inbox = RosterInbox.read(model: model, sessions: all, run: run)
     let memo = rosterMemo.resolve(sessions: all, query: rosterQuery, run: run, inbox: inbox)
     let sections = memo.sections
@@ -201,6 +201,7 @@ struct SessionListView: View {
         try? await Task.sleep(for: .seconds(2))
       }
       await model.store.refreshSessions()
+      await model.store.refreshWorkspaces()
       await pageFirstTitles()
     }
     .task {
@@ -397,7 +398,7 @@ struct SessionListView: View {
     case .fork:
       Task { await fork(row) }
     case .archive:
-      let children: [String] = model.store.rosterIsCached ? [] : Roster.subagentDescendants(rosterSessions, of: row.id)
+      let children: [String] = model.store.rosterIsCached ? [] : Roster.subagentDescendants(model.store.sessions, of: row.id)
       archiving = ArchiveTarget(id: row.id, name: row.label, isRunning: row.isRunning,
                                 descendants: Set(children), store: model.store)
     case .copySessionID:
@@ -522,7 +523,12 @@ struct SessionListView: View {
     focusRowID = nil
     next.save()
   }
-  private var rosterSessions: [RemoteSession] { model.store.sessions }
+  private func rosterSessions(_ run: SessionRun) -> [RemoteSession] {
+    let store = model.store
+    let waiting = Set(store.questions.map(\.sessionID)).union(store.pendingApprovalPrompts.map(\.sessionID))
+    return Roster.displaySessions(store.sessions, workspaces: store.workspaces, names: store.titles,
+                                  run: run, waiting: waiting, selectedID: store.selectedSessionID)
+  }
   private var foldOverride: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || runningOnly }
   private func isSectionOpen(_ section: RosterSection) -> Bool {
     grouping == .single || foldOverride || folds.isSectionOpen(section.id, grouping: grouping)
@@ -574,13 +580,15 @@ struct SessionListView: View {
   private var canReorder: Bool { ordering == .manual && grouping == .single }
   private func moveRows(_ source: IndexSet, _ destination: Int) {
     guard canReorder else { return }
-    let sections = Roster.sections(rosterSessions, query: rosterQuery, run: model.sessionRun)
+    let run = model.sessionRun
+    let sessions = rosterSessions(run)
+    let sections = Roster.sections(sessions, query: rosterQuery, run: run)
     let displayed = sections.flatMap { section -> [RosterRow] in
       guard isSectionOpen(section) else { return [] }
       return visibleRows(in: section, parentIDs: parentRowIDs(in: section))
     }.map(\.id)
     let moved = Roster.moved(displayed, fromOffsets: source, toOffset: destination)
-    let whole = Roster.ordered(rosterSessions, ordering: .manual, manualOrder: manualOrder).map(\.id)
+    let whole = Roster.ordered(model.store.sessions, ordering: .manual, manualOrder: manualOrder).map(\.id)
     manualOrderRaw = Roster.spliced(whole, visible: moved).joined(separator: "\n")
   }
   private func leaveReorderingIfItCannotMove() {
@@ -630,7 +638,8 @@ struct SessionListView: View {
     }
   }
   private func pageFirstTitles() async {
-    let displayed = Roster.sections(rosterSessions, query: rosterQuery, run: model.sessionRun)
+    let run = model.sessionRun
+    let displayed = Roster.sections(rosterSessions(run), query: rosterQuery, run: run)
       .flatMap(\.rows).map(\.id)
     guard !displayed.isEmpty else { return }
     await model.store.pageTitles(displayed, appearedAt: 0)

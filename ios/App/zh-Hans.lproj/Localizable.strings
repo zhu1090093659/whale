@@ -452,6 +452,7 @@
 "Session files: %lld" = "会话文件：%lld";
 "Review changes" = "查看改动";
 "Turn activity" = "本轮过程";
+"Open full activity: %@" = "查看完整过程：%@";
 "Reasoning" = "思考过程";
 "No result received" = "未收到结果";
 "Activity · %lld steps" = "过程 · %lld 步";
@@ -1228,7 +1229,7 @@
 "This host has no squad channel" = "此宿主没有小队通道";
 "This host has no task board" = "此宿主没有任务板";
 "This host has not announced %@, so its bridge does not serve session.fork yet and the call would answer unknown-method. Restart the host on a bridge that carries §21 and this control enables itself. Nothing was sent." = "此宿主未声明 %1$@，因此它的桥尚不提供 session.fork，这次调用会返回 unknown-method。请在带 §21 的桥上重启宿主，这个控件就会自行启用。没有发送任何内容。";
-"This host has run no session in any directory yet, so there is nowhere to put one." = "此宿主尚未在任何目录运行过会话，因此无处可新建。";
+"No workspace is available. Add one on the host or create a session with its default settings." = "暂无可用工作区。请在宿主上添加，或使用宿主默认设置创建会话。";
 "This host keeps no per-model effort setting yet." = "此宿主尚不支持按模型设置推理力度。";
 "This host lists no commands or skills for this session." = "这台宿主没有为这个会话列出任何命令或技能。";
 "This host or bridge does not serve read-only workspace files (files.read.v1)." = "此宿主或桥接未提供只读工作区文件服务（files.read.v1）。";

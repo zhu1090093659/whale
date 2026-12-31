@@ -147,7 +147,13 @@ internal fun SessionRosterPane(
     }
     val archived = remember(state.sessions) { archivedSessions(state) }
 
-    LaunchedEffect(state.isLive, state.paired) {
+    suspend fun refreshRoster() {
+        if (!state.isLive) sessionStore.reconnect("manual-refresh")
+        sessionStore.refreshSessions()
+        sessionStore.refreshWorkspaces()
+    }
+
+    LaunchedEffect(sessionStore, state.liveEpoch, state.isLiveAndPaired) {
         if (state.isLive && state.paired) {
             sessionStore.refreshSessions()
             sessionStore.loadWorkspaces()
@@ -179,12 +185,7 @@ internal fun SessionRosterPane(
                         )
                         RosterOptionsMenu(
                             filter, optionsOpen, { optionsOpen = false }, onFilterChange,
-                            onRefresh = {
-                                scope.launch {
-                                    if (!state.isLive) sessionStore.reconnect("manual-refresh")
-                                    sessionStore.refreshSessions()
-                                }
-                            },
+                            onRefresh = { scope.launch { refreshRoster() } },
                         )
                     }
                 },
@@ -241,7 +242,7 @@ internal fun SessionRosterPane(
                         onAction = {
                             scope.launch {
                                 sessionStore.clearError()
-                                if (state.isLive) sessionStore.refreshSessions() else sessionStore.reconnect("error-retry")
+                                if (state.isLive) refreshRoster() else sessionStore.reconnect("error-retry")
                             }
                         },
                     )
@@ -254,10 +255,7 @@ internal fun SessionRosterPane(
             }
 
             RefreshableBox(
-                onRefresh = {
-                    if (!state.isLive) sessionStore.reconnect("manual-refresh")
-                    sessionStore.refreshSessions()
-                },
+                onRefresh = { refreshRoster() },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
                 val emptyReason = snapshot.empty
@@ -389,7 +387,7 @@ internal fun SessionRosterPane(
                 }
             }
         }
-        if (state.sessions.any { !it.isSubagent && it.archived != true } && !showArchived) {
+        if (snapshot.empty != RosterEmpty.NoSessions && state.sessions.any { !it.isSubagent && it.archived != true } && !showArchived) {
             CreateButton(stringResource(R.string.session_new_session), WhaleIcons.Compose, { onOpenCreate(null) }, Modifier.align(Alignment.BottomEnd).padding(16.dp))
         }
     }

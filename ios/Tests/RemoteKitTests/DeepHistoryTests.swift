@@ -151,7 +151,62 @@ actor FakeSessionHost: SessionReadTransport {
 }
 @MainActor
 private func makeStore(host: FakeSessionHost, log: EventLog) -> SessionStore { makeTestStore(log: log, readTransport: host) }
+private actor HistoryWindowHost: SessionReadTransport {
+  let hasOlderMessage: Bool
+  private(set) var before: [Int] = []
+  init(hasOlderMessage: Bool) { self.hasOlderMessage = hasOlderMessage }
+  func request(_ method: String, payload: JSONValue) async throws -> JSONValue {
+    if method == ProtocolV1.Method.sessionSnapshot {
+      return .object(["lastSeq": .int(45), "hasMore": .bool(false),
+                      "turns": .array([.object(["entries": .array([durableEntry(42)])])])])
+    }
+    let cursor = payload["before"]?.intValue ?? -1
+    before.append(cursor)
+    if hasOlderMessage {
+      return .object(["hasMore": .bool(false), "turns": .array([.object(["entries": .array([durableEntry(7)])])])])
+    }
+    if cursor == 42 {
+      let setup = JSONValue.object(["seq": .int(12), "type": .string("turn/start"), "data": .object([:])])
+      return .object(["hasMore": .bool(true), "nextBefore": .int(12),
+                      "turns": .array([.object(["entries": .array([setup])])])])
+    }
+    return .object(["hasMore": .bool(false), "turns": .array([])])
+  }
+}
+
 @Suite("Deep history walk") struct DeepHistoryWalkTests {
+  @Test func deepCapabilityAloneDoesNotShowEarlierMessages() {
+    let start = HistoryPagerStart.initial(hostServesDeep: true, hostHasMore: false, budgetLimited: false)
+    #expect(!start.hasMore)
+    #expect(start.basis == .deepCheck)
+    #expect(HistoryPagerStart.initial(hostServesDeep: true, hostHasMore: true, budgetLimited: false).hasMore)
+    #expect(HistoryPagerStart.initial(hostServesDeep: false, hostHasMore: nil, budgetLimited: false).hasMore)
+    let first = HistoryPager(oldestCursor: .int(0), hasMore: false, method: .deep, checkDeep: true)
+    #expect(!first.needsCheck)
+  }
+  @Test @MainActor func setupRecordsBeforeTheFirstMessageDoNotOfferPagination() async {
+    let host = HistoryWindowHost(hasOlderMessage: false)
+    let store = makeTestStore(readTransport: host)
+    store.armLinkForAutomation(.live(paired: true), capabilities: [ProtocolV1.deepHistoryCapability])
+    await store.open(sessionID: "s1")
+    #expect(!store.canLoadOlderHistory)
+    await store.loadEntireHistory()
+    #expect(await host.before == [42, 12])
+    #expect(!store.canLoadOlderHistory)
+    #expect(store.olderHistoryNote == nil)
+    #expect(store.transcript.map(\.text) == ["entry 42"])
+  }
+  @Test @MainActor func checkingTheWindowDoesNotConsumeTheFirstOlderMessage() async {
+    let host = HistoryWindowHost(hasOlderMessage: true)
+    let store = makeTestStore(readTransport: host)
+    store.armLinkForAutomation(.live(paired: true), capabilities: [ProtocolV1.deepHistoryCapability])
+    await store.open(sessionID: "s1")
+    #expect(store.transcript.map(\.text) == ["entry 42"])
+    await store.loadEntireHistory()
+    #expect(await host.before == [42, 42])
+    #expect(store.transcript.map(\.text) == ["entry 7", "entry 42"])
+    #expect(!store.canLoadOlderHistory)
+  }
   @Test("a 1122-entry session is walked to its first entry in nine pages") @MainActor func walksToTheFirstEntry() async {
     let host = FakeSessionHost(count: 1122, newestPage: 122, pageSize: 120)
     let store = makeStore(host: host, log: EventLog())

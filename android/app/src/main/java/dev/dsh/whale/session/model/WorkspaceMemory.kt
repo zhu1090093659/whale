@@ -18,7 +18,8 @@ data class KnownWorkspace(
 
 fun normalizeWorkspacePath(path: String): String {
     val trimmed = path.trim()
-    return if (trimmed.length > 1 && trimmed.endsWith('/')) trimmed.dropLast(1).trimEnd() else trimmed
+    val key = if (WINDOWS_PATH.matches(trimmed)) trimmed.replace('\\', '/').lowercase() else trimmed
+    return key.trimEnd('/').ifEmpty { key.take(1) }
 }
 
 /**
@@ -73,4 +74,3 @@ fun decodeKnownWorkspaces(raw: String?): List<KnownWorkspace> {
     }
     return mergeKnownWorkspaces(parsed, emptyList())
 }
-

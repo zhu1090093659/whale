@@ -778,6 +778,7 @@ object SnapshotMerge {
 object SessionHistory {
     const val BASELINE_PAGE_BYTES = 1536 * 1024
     const val HISTORY_PAGE_BYTES = 2 * 1024 * 1024
+    const val CHECK_BYTES = 64 * 1024
     const val BUDGET_LIMIT_RATIO = 0.9
 
     enum class SnapshotMode { FULL, SINCE }
@@ -836,7 +837,10 @@ object SessionHistory {
         return Page(rendered.items, if (usable) cursor else null, usable, rendered.unknownTypes)
     }
 
-    fun isUnsupported(error: Throwable): Boolean = bridgeCode(error) == ProtocolV1.Code.UNKNOWN_METHOD
+    fun isUnsupported(error: Throwable): Boolean = when (bridgeCode(error)) {
+        ProtocolV1.Code.UNKNOWN_METHOD, "invocation-unavailable", "gateway/invocation-unavailable" -> true
+        else -> false
+    }
     fun isTransientBaselineRefusal(error: Throwable): Boolean = bridgeCode(error) == ProtocolV1.Code.SNAPSHOT_TOO_LARGE
 
     private fun bridgeCode(error: Throwable): String? = (error as? dev.dsh.whale.core.BridgeRequestFailure.Refused)?.failure?.code
@@ -869,6 +873,7 @@ data class HistoryPager(
     val unsupported: Boolean = false,
     val inFlight: Boolean = false,
     val asked: Set<JsonElement> = emptySet(),
+    val needsCheck: Boolean = false,
 ) {
     fun beginNextPage(): Pair<HistoryPager, JsonElement?> {
         val cursor = oldestCursor
@@ -895,8 +900,13 @@ data class HistoryPager(
     }
 
     companion object {
-        fun initial(oldestCursor: JsonElement?, hasMore: Boolean, method: HistoryMethod = HistoryMethod.LEGACY): HistoryPager =
-            HistoryPager(oldestCursor, hasMore && oldestCursor != null, method)
+        fun initial(
+            oldestCursor: JsonElement?, hasMore: Boolean, method: HistoryMethod = HistoryMethod.LEGACY,
+            checkDeep: Boolean = false,
+        ): HistoryPager {
+            val canPage = oldestCursor != null && oldestCursor != JsonPrimitive(0)
+            return HistoryPager(oldestCursor, hasMore && canPage, method, needsCheck = checkDeep && canPage)
+        }
     }
 }
 
@@ -922,17 +932,19 @@ object SnapshotCursor {
 
 object HistoryPagerStart {
     enum class Basis(val wire: String) {
-        DEEP_OPTIMISTIC("deep-optimistic"),
-        LEGACY_HOST("legacy-host"),
+        DEEP_CHECK("deep-check"),
+        HOST_MORE("host-more"),
+        LEGACY_UNKNOWN("legacy-unknown"),
         LEGACY_BUDGET("legacy-budget"),
         LEGACY_ENDED("legacy-ended"),
     }
 
     data class Start(val hasMore: Boolean, val basis: Basis)
 
-    fun initial(hostServesDeep: Boolean, hostHasMore: Boolean, budgetLimited: Boolean): Start = when {
-        hostServesDeep -> Start(true, Basis.DEEP_OPTIMISTIC)
-        hostHasMore -> Start(true, Basis.LEGACY_HOST)
+    fun initial(hostServesDeep: Boolean, hostHasMore: Boolean?, budgetLimited: Boolean): Start = when {
+        hostHasMore == true -> Start(true, Basis.HOST_MORE)
+        hostServesDeep -> Start(false, Basis.DEEP_CHECK)
+        hostHasMore == null -> Start(true, Basis.LEGACY_UNKNOWN)
         budgetLimited -> Start(true, Basis.LEGACY_BUDGET)
         else -> Start(false, Basis.LEGACY_ENDED)
     }

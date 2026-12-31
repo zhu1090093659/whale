@@ -8,6 +8,7 @@ import dev.dsh.whale.session.cache.SessionCacheStore
 import dev.dsh.whale.session.model.CachedPrefix
 import dev.dsh.whale.session.model.ComposerSupport
 import dev.dsh.whale.session.model.DraftAttachment
+import dev.dsh.whale.session.model.EarlierHistory
 import dev.dsh.whale.session.model.HistoryExplanation
 import dev.dsh.whale.session.model.HistoryMethod
 import dev.dsh.whale.session.model.HistoryPager
@@ -38,7 +39,9 @@ import dev.dsh.whale.session.wire.isUnknownMethodFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -76,6 +79,7 @@ internal class TranscriptController(
     private var streamJob: Job? = null
 
     private var pager = HistoryPager.initial(null, false)
+    private var historyCheck: Job? = null
     private var historySessionId: String? = null
     private var heldBaseline: HeldBaseline? = null
     private var paintedPrefix: List<TranscriptItem> = emptyList()
@@ -110,6 +114,7 @@ internal class TranscriptController(
             socketEpoch += 1L
             inFlightLoadCount = 0
             latestSnapshotGen = snapshotGenCounter
+            cancelHistoryCheckLocked()
             streamJob?.cancel()
             streamJob = null
             landStreamBufferLocked("store-stop")
@@ -122,6 +127,7 @@ internal class TranscriptController(
     fun onLinkDown() {
         synchronized(lock) {
             socketEpoch += 1L
+            cancelHistoryCheckLocked()
             streamJob?.cancel()
             streamJob = null
             landStreamBufferLocked("link-down")
@@ -146,6 +152,7 @@ internal class TranscriptController(
             streamJob?.cancel()
             streamJob = null
             streamBuffer.clear()
+            cancelHistoryCheckLocked()
             pager = HistoryPager.initial(null, false, HistoryMethod.DEEP)
             historySessionId = sessionId
             heldBaseline = null
@@ -210,6 +217,7 @@ internal class TranscriptController(
             streamJob?.cancel()
             streamJob = null
             streamBuffer.clear()
+            cancelHistoryCheckLocked()
             pager = HistoryPager.initial(null, false)
             historySessionId = null
             heldBaseline = null
@@ -708,8 +716,8 @@ internal class TranscriptController(
                 return
             }
 
-            val hostHasMore = SessionHistory.hasMore(payload) ?: true
-            val budgetLimited = SessionHistory.pageWasBudgetLimited(answerBytes, SessionHistory.BASELINE_PAGE_BYTES, hostHasMore)
+            val hostHasMore = SessionHistory.hasMore(payload)
+            val budgetLimited = SessionHistory.pageWasBudgetLimited(answerBytes, SessionHistory.BASELINE_PAGE_BYTES, hostHasMore != false)
             synchronized(lock) {
                 val currentAtEntry = readState()
                 // Re-check selection, generation and socket watermark under the lock: a slower whole
@@ -736,7 +744,8 @@ internal class TranscriptController(
                 val start = HistoryPagerStart.initial(servesDeep, hostHasMore, budgetLimited)
                 val method = if (sessionId in legacyHistorySessions) HistoryMethod.LEGACY else HistoryMethod.DEEP
                 if (!(current.loadingOlderHistory && historySessionId == sessionId)) {
-                    pager = HistoryPager.initial(cursorForPager, start.hasMore, method)
+                    cancelHistoryCheckLocked()
+                    pager = HistoryPager.initial(cursorForPager, start.hasMore, method, checkDeep = start.basis == HistoryPagerStart.Basis.DEEP_CHECK)
                     historySessionId = sessionId
                 }
                 val newGap = when {
@@ -799,6 +808,9 @@ internal class TranscriptController(
             synchronized(lock) {
                 inFlightLoadCount = maxOf(0, inFlightLoadCount - 1)
                 val stillAligning = inFlightLoadCount > 0
+                if (landed && socketEpoch == startSocketEpoch && readState().selectedSessionId == sessionId) {
+                    checkHistoryLocked(sessionId)
+                }
                 val shouldSetGap = !landed && myGen == latestSnapshotGen &&
                     readState().selectedSessionId == sessionId &&
                     readState().transcript.isNotEmpty() &&
@@ -831,6 +843,54 @@ internal class TranscriptController(
     private fun rebaseTurnLocked() {
         val maxTurn = readState().transcript.mapNotNull { it.turn }.maxOrNull()
         turnCursor.rebase(maxTurn)
+    }
+
+    private fun cancelHistoryCheckLocked() {
+        historyCheck?.cancel()
+        historyCheck = null
+    }
+
+    private suspend fun hasEarlierMessages(sessionId: String, before: JsonElement): Boolean {
+        var cursor = before
+        val seen = mutableSetOf(before)
+        repeat(EarlierHistory.MAXIMUM_AUTOMATIC_PAGES) {
+            currentCoroutineContext().ensureActive()
+            val response = wire.sessionHistory(sessionId, cursor, SessionHistory.CHECK_BYTES, deep = true)
+            val page = SessionHistory.page(response)
+            if (page.items.isNotEmpty()) return true
+            // Deep pages also contain bookkeeping. Only a terminal page proves there is nothing earlier.
+            val next = page.nextBefore ?: return false
+            if (next == JsonPrimitive(0) || !seen.add(next)) return false
+            cursor = next
+        }
+        return true
+    }
+
+    // Snapshot hasMore only covers the follow window. A deep-capable host may still have
+    // older messages outside that window, or just non-rendered session setup records.
+    private fun checkHistoryLocked(sessionId: String) {
+        val owner = pager
+        val cursor = owner.oldestCursor ?: return
+        if (!owner.needsCheck || historyCheck?.isActive == true) return
+        val epoch = socketEpoch
+        historyCheck = scope.launch {
+            val available = try {
+                hasEarlierMessages(sessionId, cursor)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // A transient failure cannot prove that history ended. Keep a manual retry.
+                if (SessionHistory.isUnsupported(e)) false else null
+            }
+            synchronized(lock) {
+                if (pager !== owner || epoch != socketEpoch || readState().selectedSessionId != sessionId) return@synchronized
+                pager = owner.copy(hasMore = available != false, needsCheck = false)
+                updateState { it.copy(
+                    canLoadOlderHistory = pager.hasMore,
+                    olderHistoryNote = if (available == null) SessionStrings.OLDER_HISTORY_FAILED else null,
+                ) }
+            }
+        }
     }
 
     suspend fun loadOlderHistory() {
@@ -935,14 +995,15 @@ internal class TranscriptController(
     }
 
     suspend fun loadEntireHistory(maxPages: Int = 400) {
-        if (!isLinkLive() || readState().selectedSessionId == null) return
+        val sessionId = readState().selectedSessionId ?: return
+        synchronized(lock) { historyCheck }?.join()
         synchronized(lock) {
-            if (readState().loadingEntireHistory) return
+            if (!isLinkLive() || readState().selectedSessionId != sessionId || !pager.hasMore || readState().loadingEntireHistory) return
             updateState { it.copy(loadingEntireHistory = true) }
         }
         try {
             var pages = 0
-            while (pages < maxPages) {
+            while (pages < maxPages && readState().selectedSessionId == sessionId) {
                 val (canMore, beforeCount, beforeCursor) = synchronized(lock) {
                     Triple(pager.hasMore && !pager.unsupported, readState().transcript.size, pager.oldestCursor)
                 }

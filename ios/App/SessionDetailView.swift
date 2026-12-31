@@ -147,6 +147,7 @@ struct SessionDetailView: View {
   @State private var showingJobs = false
   @State private var showingWorkspaceFiles = false
   @State private var workPanel: SessionWorkPanel?
+  @State private var activityChoices: [String: Bool] = [:]
   @AppStorage("WhaleContextBlocks") private var contextDisplay = HostContextDisplay.standard.rawValue
   @State private var showingTerminals = false
   @State private var showingUsage = false
@@ -443,6 +444,14 @@ struct SessionDetailView: View {
     .onChange(of: draft.text) { _, newText in scheduleDraftSave(newText) }
     .onReceive(NotificationCenter.default.publisher(for: DeepLink.approvalNotificationName)) { _ in
       Task { await revealLinkedApproval() }
+    }
+    .onChange(of: sessionID) {
+      activityChoices.removeAll()
+      workPanel = nil
+    }
+    .onChange(of: ObjectIdentifier(model.store)) {
+      activityChoices.removeAll()
+      workPanel = nil
     }
     .onChange(of: model.store.selectedSessionID) { _, selected in
       guard selected != sessionID else { return }
@@ -878,8 +887,10 @@ struct SessionDetailView: View {
           }
           ForEach(layout.visible) { item in
             if let activity = layout.runs[item.id] {
-              ActivitySummary(activity: activity) { workPanel = .activity(activity.id) }
-                .id(item.id).transition(rowTransition)
+              ActivitySummary(activity: activity, sessionID: sessionID, choices: $activityChoices) {
+                workPanel = .activity(activity.id)
+              }
+              .id(item.id).transition(rowTransition)
             } else {
               TranscriptRow(
                 item: item,
@@ -1057,9 +1068,7 @@ struct SessionDetailView: View {
       .onChange(of: showingTurns) { _, showing in
         guard showing else { return }
         turnExcerpts = Self.excerpts(of: anchors, in: model.store.transcript)
-        if model.store.canLoadOlderHistory {
-          Task { await model.store.loadEntireHistory() }
-        }
+        Task { await model.store.loadEntireHistory() }
       }
   }
   private func applyTranscriptTurnSheet<Content: View>(_ content: Content, proxy: TranscriptProxy) -> some View {
@@ -1803,8 +1812,6 @@ struct TranscriptRow: View {
   @Environment(\.widthClass) private var widthClass
   @State private var expandedByHand: Bool?
   @State private var follows = ScrollFollow()
-  @State private var windowAtTail = true
-  @State private var operatorMoving = false
   var body: some View {
     if let task = item.task {
       TaskMessageRow(task: task, text: item.text, time: item.time, onOpenPeer: onOpenPeer)
@@ -1859,7 +1866,8 @@ struct TranscriptRow: View {
       if !item.attachmentList.isEmpty { MessageAttachmentRow(attachments: item.attachmentList) }
       if !item.displayText.isEmpty, isExpanded {
         if item.isLiveThought {
-          liveThoughtWindow
+          ActivityWindow(running: true, follows: $follows) { bodyText }
+            .accessibilityIdentifier("live-thought-window")
         } else { bodyText }
       }
       if let delivery = item.delivery {
@@ -1868,9 +1876,6 @@ struct TranscriptRow: View {
     }
     .padding(.horizontal, DS.Space.m).padding(.vertical, isCompact && isOneShortLine ? DS.Space.s : DS.Space.m)
     .dsContentSurface(DS.Radius.card)
-    .onChange(of: item.streaming) { _, streaming in
-      if !streaming { expandedByHand = nil }
-    }
   }
   private var bodyText: some View {
     VStack(alignment: .leading, spacing: DS.Space.s) {
@@ -1940,31 +1945,6 @@ struct TranscriptRow: View {
     case .failed: return String(localized: "Not sent.") + " " + deliveryText(delivery)
     }
   }
-  private var liveThoughtWindow: some View {
-    ScrollViewReader { proxy in
-      ScrollView {
-        bodyText
-        Color.clear.frame(height: DS.Space.xxs).id(Self.liveThoughtTail)
-      }
-      .frame(height: DS.Metric.liveThoughtHeight(for: widthClass)).accessibilityIdentifier("live-thought-window")
-      .onScrollGeometryChange(for: Bool.self) { geometry in
-        geometry.contentOffset.y >= geometry.contentSize.height - geometry.containerSize.height - 16
-      } action: { _, atTail in
-        windowAtTail = atTail
-        follows.reconcile(atTail: atTail, operatorMoving: operatorMoving)
-      }
-      .onScrollPhaseChange { _, phase in
-        operatorMoving = phase != .idle
-        follows.reconcile(atTail: windowAtTail, operatorMoving: operatorMoving)
-      }
-      .onChange(of: item.text) {
-        guard follows.followsTail else { return }
-        proxy.scrollTo(Self.liveThoughtTail, anchor: .bottom)
-      }
-      .onAppear { proxy.scrollTo(Self.liveThoughtTail, anchor: .bottom) }
-    }
-  }
-  private static let liveThoughtTail = "live-thought-tail"
   private var isCollapsible: Bool { item.kind == .reasoning }
   private var isOneShortLine: Bool { !item.text.contains("\n") && item.text.count <= 72 }
   private func metaLine(author: TranscriptItem.Author) -> some View {

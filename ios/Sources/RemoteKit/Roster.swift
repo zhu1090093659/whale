@@ -170,6 +170,35 @@ public enum Roster {
     return Array(queue.dropFirst())
   }
 
+  // Deleting a registration does not delete session logs. Only the list projection drops a stale cwd.
+  public static func displaySessions(
+    _ sessions: [RemoteSession], workspaces: WorkspaceList?, names: [String: String],
+    run: SessionRun? = nil, waiting: Set<String> = [], selectedID: String? = nil
+  ) -> [RemoteSession] {
+    guard let workspaces else { return sessions }
+    let paths = Set(workspaces.workspaces.map { pathKey($0.path) })
+    var keep = Set(sessions.compactMap(\.parentID))
+    keep.formUnion(workspaces.pinnedSessionIDs)
+    keep.formUnion(waiting)
+    return sessions.compactMap { row in
+      guard let path = row.workspacePath, !paths.contains(pathKey(path)) else { return row }
+      if row.blank == true, !hasName(row, names: names), !row.agentRunning, run?.isRunning(row.id) != true,
+         !row.isSubagent, row.parentID == nil, !keep.contains(row.id), row.id != selectedID { return nil }
+      return RemoteSession(
+        id: row.id, title: row.title, updatedAt: row.updatedAt, agentRunning: row.agentRunning,
+        parentSessionId: row.parentSessionId, origin: row.origin, blank: row.blank, archived: row.archived)
+    }
+  }
+
+  private static func pathKey(_ path: String) -> String {
+    var key = path.trimmingCharacters(in: .whitespacesAndNewlines)
+    if key.hasPrefix("\\\\") || (key.first?.isLetter == true && key.dropFirst().first == ":") {
+      key = key.replacingOccurrences(of: "\\", with: "/").lowercased()
+    }
+    while key.count > 1 && key.hasSuffix("/") { key.removeLast() }
+    return key
+  }
+
   public static func sections(
     _ sessions: [RemoteSession],
     query: RosterQuery,

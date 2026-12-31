@@ -16,6 +16,7 @@ import dev.dsh.whale.session.model.StagedFileAttachment
 import dev.dsh.whale.session.model.HistoryStatus
 import dev.dsh.whale.session.model.JobView
 import dev.dsh.whale.session.model.KnownWorkspace
+import dev.dsh.whale.session.model.normalizeWorkspacePath
 import dev.dsh.whale.session.model.JobsState
 import dev.dsh.whale.session.model.ModelCatalog
 import dev.dsh.whale.session.model.OutboxEntry
@@ -219,10 +220,29 @@ data class SessionState(
 
     fun pendingInbox(run: SessionRun = sessionRun()): PendingInbox = PendingInbox.build(sessions, questions, approvals, titles, run)
 
+    /** Project the roster only. A host retains session logs (and their old cwd) after removing a workspace. */
+    fun rosterSessions(run: SessionRun, inbox: PendingInbox): List<RemoteSession> {
+        val registry = workspaces ?: return sessions
+        val paths = registry.workspaces.mapTo(HashSet()) { normalizeWorkspacePath(it.path) }
+        val keep = sessions.mapNotNullTo(HashSet()) { it.parentID }
+        keep.addAll(registry.pinnedSessionIDs)
+        keep.addAll(inbox.waitingSessionIDs)
+        return sessions.mapNotNull { row ->
+            val path = row.workspacePath ?: return@mapNotNull row
+            if (normalizeWorkspacePath(path) in paths) return@mapNotNull row
+            if (row.blank == true && !Roster.hasName(row, titles) && !run.isRunning(row.id) &&
+                !row.isSubagent && row.parentID == null && row.id !in keep && row.id != selectedSessionId
+            ) return@mapNotNull null
+            // History stays accessible under the unlabelled group, never a made-up workspace or title.
+            row.copy(cwd = null)
+        }
+    }
+
     fun rosterSections(
         query: RosterQuery = RosterQuery(),
         run: SessionRun = sessionRun(),
         inbox: PendingInbox = pendingInbox(run),
+        rows: List<RemoteSession> = rosterSessions(run, inbox),
     ): List<RosterSection> {
         val mergedQuery = query.copy(
             names = query.names.ifEmpty { titles },
@@ -240,7 +260,7 @@ data class SessionState(
                 }
             }
         }
-        return Roster.sections(sessions, mergedQuery, run = run, waitingSessionIds = waiting)
+        return Roster.sections(rows, mergedQuery, run = run, waitingSessionIds = waiting)
     }
 }
 

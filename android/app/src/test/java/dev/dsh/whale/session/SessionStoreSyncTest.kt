@@ -564,6 +564,111 @@ class SessionStoreSyncTest {
         }
     }
 
+    @Test fun deepCapabilityDoesNotOfferHistoryForAFirstMessageWithOnlyBookkeepingBeforeIt() = runTest {
+        val h = StoreHarness(this)
+        val deep = ProtocolV1.Method.SESSION_HISTORY_DEEP
+        val release = CompletableDeferred<Unit>()
+        try {
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, snapshotPayload(12, listOf(userEntry(8, "first"), assistantEntry(12, "reply"))))
+            h.bridge.enqueue(deep, snapshotPayload(7, listOf(entry(7, "session/title", buildJsonObject {}))))
+            h.bridge.beforeRespond = { method, _ -> if (method == deep) release.await() }
+            h.goLive(true, setOf(ProtocolV1.Capability.DEEP_HISTORY))
+            h.store.open("s1")
+            h.settle()
+            val first = h.store.state.value
+            assertEquals(listOf("first", "reply"), first.transcript.map { it.text })
+            assertFalse(first.canLoadOlderHistory)
+            assertFalse(first.loadingOlderHistory)
+            assertFalse(first.aligning)
+            release.complete(Unit)
+            h.settle()
+            assertFalse(h.store.state.value.canLoadOlderHistory)
+            h.store.loadEntireHistory()
+            assertEquals(8L, h.bridge.callsTo(deep).single().payload.long("before"))
+            assertNull(h.store.state.value.olderHistoryNote)
+        } finally { h.close() }
+    }
+
+    @Test fun closedSnapshotWindowStillOffersRealDeepHistoryWithoutAdvancingTheCursor() = runTest {
+        val h = StoreHarness(this)
+        val deep = ProtocolV1.Method.SESSION_HISTORY_DEEP
+        try {
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, snapshotPayload(500, listOf(userEntry(420, "latest"))))
+            val older = snapshotPayload(419, listOf(userEntry(10, "earlier")))
+            h.bridge.enqueue(deep, older)
+            h.goLive(true, setOf(ProtocolV1.Capability.DEEP_HISTORY))
+            h.store.open("s1")
+            h.settle()
+            assertTrue(h.store.state.value.canLoadOlderHistory)
+            assertEquals(listOf("latest"), h.store.state.value.transcript.map { it.text })
+            h.bridge.enqueue(deep, older)
+            h.store.loadEntireHistory()
+            assertEquals(listOf("earlier", "latest"), h.store.state.value.transcript.map { it.text })
+            assertEquals(listOf(420L, 420L), h.bridge.callsTo(deep).map { it.payload.long("before") })
+            assertFalse(h.store.state.value.canLoadOlderHistory)
+        } finally { h.close() }
+    }
+
+    @Test fun switchingSessionsDropsAnOldCheckAndSequenceZeroNeedsNoCheck() = runTest {
+        val h = StoreHarness(this)
+        val deep = ProtocolV1.Method.SESSION_HISTORY_DEEP
+        val release = CompletableDeferred<Unit>()
+        try {
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, snapshotPayload(99, listOf(userEntry(99, "old session"))))
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, snapshotPayload(0, listOf(userEntry(0, "first"))))
+            h.bridge.beforeRespond = { method, _ -> if (method == deep) release.await() }
+            h.bridge.enqueue(deep, snapshotPayload(50, listOf(userEntry(50, "old history"))))
+            h.goLive(true, setOf(ProtocolV1.Capability.DEEP_HISTORY))
+            h.store.open("s1")
+            h.settle()
+            assertEquals("s1", h.bridge.callsTo(deep).single().payload.string("sessionId"))
+            h.store.open("s2")
+            release.complete(Unit)
+            h.settle()
+            assertEquals(1, h.bridge.callsTo(deep).size)
+            assertEquals("first", h.store.state.value.transcript.single().text)
+            assertFalse(h.store.state.value.canLoadOlderHistory)
+        } finally { h.close() }
+    }
+
+    @Test fun checkingHistorySkipsHiddenSetupPagesAndStopsWhenTheyEnd() = runTest {
+        val h = StoreHarness(this)
+        val deep = ProtocolV1.Method.SESSION_HISTORY_DEEP
+        try {
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, snapshotPayload(24, listOf(userEntry(24, "first"))))
+            h.bridge.enqueue(deep, snapshotPayload(23, listOf(entry(18, "turn/start", buildJsonObject {})),
+                hasMore = true, extra = buildJsonObject { put("nextBefore", 18L) }))
+            h.bridge.enqueue(deep, snapshotPayload(17, emptyList()))
+            h.goLive(true, setOf(ProtocolV1.Capability.DEEP_HISTORY))
+            h.store.open("s1")
+            h.store.loadEntireHistory()
+            h.settle()
+            assertEquals(listOf(24L, 18L), h.bridge.callsTo(deep).map { it.payload.long("before") })
+            assertFalse(h.store.state.value.canLoadOlderHistory)
+            assertEquals(listOf("first"), h.store.state.value.transcript.map { it.text })
+        } finally { h.close() }
+    }
+
+    @Test fun failedHistoryCheckKeepsTheOriginalCursorForARetryWithoutFailingTheSnapshot() = runTest {
+        val h = StoreHarness(this)
+        val deep = ProtocolV1.Method.SESSION_HISTORY_DEEP
+        try {
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, snapshotPayload(30, listOf(userEntry(30, "latest"))))
+            h.bridge.enqueueError(deep, BridgeRequestFailure.Timeout(deep))
+            h.goLive(true, setOf(ProtocolV1.Capability.DEEP_HISTORY))
+            h.store.open("s1")
+            h.settle()
+            assertEquals(HistoryStatus.READY, h.store.state.value.historyStatus)
+            assertTrue(h.store.state.value.olderHistoryFailed)
+            h.bridge.enqueue(deep, snapshotPayload(20, listOf(userEntry(20, "older"))))
+            h.store.loadOlderHistory()
+            assertEquals(listOf(30L, 30L), h.bridge.callsTo(deep).map { it.payload.long("before") })
+            assertEquals(listOf("older", "latest"), h.store.state.value.transcript.map { it.text })
+            assertFalse(h.store.state.value.canLoadOlderHistory)
+            assertNull(h.store.state.value.olderHistoryNote)
+        } finally { h.close() }
+    }
+
     @Test fun deepHistoryFallsBackToLegacyOnUnknownMethodAndStopsAtEnd() = runTest {
         val h = StoreHarness(this)
         try {

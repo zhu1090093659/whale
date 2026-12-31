@@ -1763,7 +1763,7 @@ class SessionStore(
             _state.update {
                 it.copy(workspaceFailure = if (registry.isEmpty) SessionStrings.WORKSPACE_EMPTY else null, workspaces = registry)
             }
-            rememberKnownWorkspaces(registry.workspaces.map { KnownWorkspace(path = it.path, id = it.id, title = it.title) })
+            rememberKnownWorkspaces(registry.workspaces.map { KnownWorkspace(path = it.path, id = it.id, title = it.title) }, replace = true)
             log.write("ACTION", "workspace.list -> " + registry.workspaces.size + " workspace(s)")
         } catch (ce: CancellationException) {
             throw ce
@@ -1781,11 +1781,11 @@ class SessionStore(
         rememberKnownWorkspaces(entries)
     }
 
-    private fun rememberKnownWorkspaces(entries: List<KnownWorkspace>) {
-        if (entries.isEmpty()) return
+    private fun rememberKnownWorkspaces(entries: List<KnownWorkspace>, replace: Boolean = false) {
         synchronized(rosterLock) {
+            if (!replace && (_state.value.workspaces != null || entries.isEmpty())) return
             val current = _state.value.knownWorkspaces
-            val merged = mergeKnownWorkspaces(current, entries, MAX_KNOWN_WORKSPACES)
+            val merged = mergeKnownWorkspaces(if (replace) emptyList() else current, entries, MAX_KNOWN_WORKSPACES)
             if (merged != current) {
                 kv.putString(KNOWN_WORKSPACES_KV_KEY, encodeKnownWorkspaces(merged))
                 _state.update { it.copy(knownWorkspaces = merged) }
