@@ -8,6 +8,7 @@ import dev.dsh.whale.security.SecureRecordCodec
 import dev.dsh.whale.security.SecureSession
 import dev.dsh.whale.security.SecureSessionRole
 import dev.dsh.whale.security.SecureSessionStore
+import java.net.InetAddress
 import java.nio.charset.StandardCharsets
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
@@ -202,7 +203,7 @@ class ConnectivityBridgeTest {
         var onPlaintextRequest: ((String, Long, JsonObject, WebSocket) -> Boolean)? = null
 
         fun start(socketCount: Int = 24): TestHost {
-            server.start()
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
             repeat(socketCount) { enqueueSocket() }
             return this
         }
@@ -211,7 +212,7 @@ class ConnectivityBridgeTest {
             server.enqueue(MockResponse().withWebSocketUpgrade(Listener()))
         }
 
-        fun origin(): String = BridgeClient.normalizeOrigin(server.url("/").toString())
+        fun origin(): String = BridgeClient.normalizeOrigin("http://127.0.0.1:${server.port}/")
 
         private fun helloResult(): JsonObject = buildJsonObject {
             put("proto", ProtocolV1.PROTO)
@@ -449,7 +450,7 @@ class ConnectivityBridgeTest {
             transportGeneration = transportGeneration,
         ).start(socketCount).also { hosts.add(it) }
 
-        fun httpServer(): MockWebServer = MockWebServer().apply { start() }.also { httpServers.add(it) }
+        fun httpServer(): MockWebServer = MockWebServer().apply { start(InetAddress.getByName("127.0.0.1"), 0) }.also { httpServers.add(it) }
 
         fun mappedHttpClient(hostMap: Map<String, String> = emptyMap()): OkHttpClient =
             OkHttpClient.Builder()
@@ -865,7 +866,7 @@ class ConnectivityBridgeTest {
         val lanHost = "192.168.88.10"
         val lan = host(marker = "structured-lan", clientKey = clientKey)
         val relay = host(marker = "structured-relay", clientKey = clientKey)
-        val lanPort = lan.server.url("/").port
+        val lanPort = lan.server.port
         val lanCandidate = RouteCandidate(
             origin = "ws://$lanHost:$lanPort",
             tier = 0,
@@ -873,7 +874,7 @@ class ConnectivityBridgeTest {
             candidateId = "structured-lan-1",
         )
         val relayCandidate = RouteCandidate.legacyRelay(relay.origin())!!
-        val customHttp = mappedHttpClient(mapOf(lanHost to "localhost"))
+        val customHttp = mappedHttpClient(mapOf(lanHost to "127.0.0.1"))
 
         val client = client(
             origin = relay.origin(),
@@ -894,13 +895,13 @@ class ConnectivityBridgeTest {
     @Test fun relayIsLastFallbackWhenLanFailsOrStallsBeyondFallbackDelay() = integrationTest {
         val clientKey = newP256Key()
         // 场景 A：LAN 拒绝 WebSocket 升级（503），relay 最后兜底。
-        val lanFailServer = MockWebServer().also { it.start() }
+        val lanFailServer = MockWebServer().also { it.start(InetAddress.getByName("127.0.0.1"), 0) }
         try {
             lanFailServer.enqueue(MockResponse().setResponseCode(503))
             lanFailServer.enqueue(MockResponse().setResponseCode(503))
             val relay = host(marker = "fallback-relay-a", clientKey = clientKey)
             val lanCandidate = RouteCandidate.legacyDirect(
-                BridgeClient.normalizeOrigin(lanFailServer.url("/").toString()),
+                BridgeClient.normalizeOrigin("http://127.0.0.1:${lanFailServer.port}/"),
             )!!
             val client = client(
                 origin = relay.origin(),
@@ -994,7 +995,7 @@ class ConnectivityBridgeTest {
                     .setBody(envelopeBody(if (index == 1) bundle1 else bundle2))
             }
         }
-        rendezvousServer.start()
+        rendezvousServer.start(InetAddress.getByName("127.0.0.1"), 0)
 
         val lanHost = host(
             marker = "renew-lan",
@@ -1016,7 +1017,7 @@ class ConnectivityBridgeTest {
             candidates = { listOf(RouteCandidate.legacyDirect(lanOrigin)!!) },
             material = secureMaterial(deviceId, clientKey),
             store = store,
-            rendezvousBaseUrlProvider = { rendezvousServer.url("/").toString().trimEnd('/') },
+            rendezvousBaseUrlProvider = { "http://127.0.0.1:${rendezvousServer.port}" },
             rendezvousLoopTickMs = 1_000L,
         )
 
@@ -1106,7 +1107,7 @@ class ConnectivityBridgeTest {
             transportBootId = bootId,
             transportGeneration = 1L,
         )
-        val lanPort = lan.server.url("/").port
+        val lanPort = lan.server.port
         val lanOrigin = "ws://$lanDnsHost:$lanPort"
         val signedLanCandidate = buildJsonObject {
             put("candidateId", "rv-lan-cand-1")
@@ -1137,7 +1138,7 @@ class ConnectivityBridgeTest {
                     .setBody(responseBody)
             }
         }
-        rendezvousServer.start()
+        rendezvousServer.start(InetAddress.getByName("127.0.0.1"), 0)
 
         val store = InMemorySecureStore()
         val relayCandidate = RouteCandidate.legacyRelay(relay.origin())!!
@@ -1148,9 +1149,9 @@ class ConnectivityBridgeTest {
             log = log,
             material = secureMaterial(deviceId, clientKey),
             store = store,
-            httpClient = mappedHttpClient(mapOf(lanDnsHost to "localhost")),
+            httpClient = mappedHttpClient(mapOf(lanDnsHost to "127.0.0.1")),
             lanContextAvailableProvider = { true },
-            rendezvousBaseUrlProvider = { rendezvousServer.url("/").toString().trimEnd('/') },
+            rendezvousBaseUrlProvider = { "http://127.0.0.1:${rendezvousServer.port}" },
             rendezvousLoopTickMs = 1_000L,
             upgradeInitialMs = 100L,
             upgradeRetryMs = 150L,

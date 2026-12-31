@@ -217,6 +217,17 @@ class AndroidServices(
             lanContextAvailableProvider = { core.networkMonitor.currentSnapshot?.lanContextAvailable ?: true },
             discoveredCandidatesProvider = null,
             rendezvousBaseUrlProvider = { poolRendezvousBaseUrl(relay) },
+            routeRacer = dev.dsh.whale.core.RouteRacer(
+                maxInFlight = 4,
+                staggerMs = 100L,
+                tierGraceMs = 400L,
+                attemptTimeoutMs = 5_000L,
+            ),
+            relayFallbackAfterMillis = 400L,
+            upgradeInitialDelayMillis = 250L,
+            upgradeRetryDelayMillis = 5_000L,
+            customStunServersProvider = { core.customStunServers() },
+            lowPowerModeProvider = { core.isLowPowerMode() },
         )
     }
 

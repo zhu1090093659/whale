@@ -16,15 +16,16 @@ internal class BondTiming(private val udp: Boolean) {
 
     fun sentProbe(id: Long, now: Long) {
         if (!udp) probes.clear()
-        if (probes.size == 4) probes.removeFirst()
+        val limit = if (udp && last == 0L) 8 else 4
+        if (probes.size == limit) probes.removeFirst()
         probes.addLast(id to now)
     }
 
-    fun probeDue(now: Long): Boolean {
+    fun probeDue(now: Long, lowPower: Boolean = false): Boolean {
         val interval = when {
             !udp -> if (last == 0L) 1000L else 10_000L
-            last == 0L -> if (probes.size < 4) 400L else 1000L
-            probes.isEmpty() -> 8000L
+            last == 0L -> INITIAL_UDP_PROBE_BURST_MS.getOrElse(probes.size) { 800L }
+            probes.isEmpty() -> if (lowPower) 20_000L else 8000L
             probes.size < 3 -> maxOf(1000L, repairAfter)
             else -> 3000L
         }
@@ -56,5 +57,10 @@ internal class BondTiming(private val udp: Boolean) {
         probes.clear()
         last = now
         return true
+    }
+
+    companion object {
+        // ICE/DISCO-style fast progressive burst during initial UDP hole punching.
+        val INITIAL_UDP_PROBE_BURST_MS = longArrayOf(0L, 40L, 60L, 100L, 150L, 250L, 400L, 600L)
     }
 }

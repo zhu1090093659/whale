@@ -108,6 +108,26 @@ func (e *edge) attach(w http.ResponseWriter, r *http.Request) {
 		e.mu.Unlock()
 	}()
 	c.SetReadLimit(maxFrame)
+	_ = c.SetReadDeadline(time.Now().Add(60 * time.Second))
+	c.SetPongHandler(func(string) error {
+		return c.SetReadDeadline(time.Now().Add(60 * time.Second))
+	})
+	stopPing := make(chan struct{})
+	defer close(stopPing)
+	go func() {
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if !s.ping() {
+					return
+				}
+			case <-stopPing:
+				return
+			}
+		}
+	}()
 	if !s.send([]byte("ready")) {
 		return
 	}
@@ -126,6 +146,16 @@ func (e *edge) attach(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+func (s *slot) ping() bool {
+	s.write.Lock()
+	defer s.write.Unlock()
+	if s.peer.WriteControl(websocket.PingMessage, nil, time.Now().Add(8*time.Second)) != nil {
+		_ = s.peer.Close()
+		return false
+	}
+	return true
 }
 
 func (s *slot) send(b []byte) bool {

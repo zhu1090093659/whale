@@ -133,9 +133,12 @@ private final class PunchSocket: @unchecked Sendable {
     let fd = Darwin.socket(AF_INET, kind, 0)
     guard fd >= 0 else { return -1 }
     var yes: Int32 = 1
+    var bufferBytes = AutoDirectConfig.socketBufferBytes
     let size = socklen_t(MemoryLayout<Int32>.size)
     _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, size)
     _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, size)
+    _ = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufferBytes, size)
+    _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufferBytes, size)
     var address = sockaddr_in()
     address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); address.sin_family = sa_family_t(AF_INET)
     address.sin_port = port.bigEndian

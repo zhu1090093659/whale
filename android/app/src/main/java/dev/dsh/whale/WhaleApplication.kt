@@ -61,6 +61,17 @@ class CoreContainer(context: Context) {
     val relayOrigin: String?
         get() = preferences.getString(KEY_RELAY_ORIGIN, null)?.takeIf { it.isNotBlank() }
 
+    var customStunServersRaw: String
+        get() = preferences.getString(KEY_CUSTOM_STUN_SERVERS, "") ?: ""
+        set(value) { preferences.edit().putString(KEY_CUSTOM_STUN_SERVERS, value.trim()).apply() }
+
+    fun customStunServers(): List<dev.dsh.whale.core.StunEndpoint> =
+        dev.dsh.whale.core.parseCustomStunServers(customStunServersRaw)
+
+    fun isLowPowerMode(): Boolean = runCatching {
+        (appContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode == true
+    }.getOrDefault(false)
+
     fun updatePairingRoutes(direct: List<String>, relay: String?) {
         val normalizedDirect = direct.mapNotNull { raw ->
             runCatching { BridgeClient.normalizeOrigin(raw) }.getOrNull()
@@ -171,6 +182,17 @@ class CoreContainer(context: Context) {
         },
         lanContextAvailableProvider = { networkMonitor.currentSnapshot?.lanContextAvailable ?: true },
         rendezvousBaseUrlProvider = { trustedRendezvousBaseUrl() },
+        routeRacer = dev.dsh.whale.core.RouteRacer(
+            maxInFlight = 4,
+            staggerMs = 100L,
+            tierGraceMs = 400L,
+            attemptTimeoutMs = 5_000L,
+        ),
+        relayFallbackAfterMillis = 400L,
+        upgradeInitialDelayMillis = 250L,
+        upgradeRetryDelayMillis = 5_000L,
+        customStunServersProvider = { customStunServers() },
+        lowPowerModeProvider = { isLowPowerMode() },
     )
 
     fun startConnectivityServices() {
@@ -241,6 +263,7 @@ class CoreContainer(context: Context) {
         private const val KEY_ORIGIN = "origin"
         private const val KEY_DIRECT_ORIGINS = "directOrigins"
         private const val KEY_RELAY_ORIGIN = "relayOrigin"
+        private const val KEY_CUSTOM_STUN_SERVERS = "customStunServers"
     }
 }
 

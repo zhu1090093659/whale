@@ -20,6 +20,8 @@ const (
 	// Align with protocol-v1 10 MiB frame limit + 5B chunk header (GO-02).
 	maxFrameBytes         = maxDownstreamFrameBytes + 5
 	connectorWriteTimeout = 30 * time.Second
+	wsPingInterval        = 20 * time.Second
+	wsPongTimeout         = 60 * time.Second
 )
 
 type controlFrame struct {
@@ -122,10 +124,22 @@ func (c *connectorSocket) write(messageType int, payload []byte) error {
 	return c.conn.WriteMessage(messageType, payload)
 }
 
-func (c *connectorSocket) close(code int, reason string) {
-	_ = c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, truncateUTF8(reason, maxCloseReasonBytes)), time.Now().Add(connectorWriteTimeout))
+func (c *connectorSocket) ping() error {
 	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed {
+		return errSocketClosed
+	}
+	return c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(connectorWriteTimeout))
+}
+
+func (c *connectorSocket) close(code int, reason string) {
+	c.writeMu.Lock()
+	alreadyClosed := c.closed
 	c.closed = true
+	if !alreadyClosed {
+		_ = c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, truncateUTF8(reason, maxCloseReasonBytes)), time.Now().Add(connectorWriteTimeout))
+	}
 	c.writeMu.Unlock()
 	_ = c.conn.Close()
 }
@@ -269,6 +283,26 @@ func (b *bridge) serveConnector(sock *connectorSocket) {
 	b.log.Info("connector attached", "instance", sock.id, "replaced", replaced)
 	defer b.detach(inst, sock)
 	sock.conn.SetReadLimit(maxFrameBytes)
+	_ = sock.conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
+	sock.conn.SetPongHandler(func(string) error {
+		return sock.conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
+	})
+	stopPing := make(chan struct{})
+	defer close(stopPing)
+	go func() {
+		ticker := time.NewTicker(wsPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if err := sock.ping(); err != nil {
+					return
+				}
+			case <-stopPing:
+				return
+			}
+		}
+	}()
 	for {
 		mt, payload, err := sock.conn.ReadMessage()
 		if err != nil {
@@ -277,6 +311,7 @@ func (b *bridge) serveConnector(sock *connectorSocket) {
 			}
 			return
 		}
+		_ = sock.conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
 		if mt == websocket.TextMessage {
 			b.onControl(inst, sock, payload)
 		} else if mt == websocket.BinaryMessage {
