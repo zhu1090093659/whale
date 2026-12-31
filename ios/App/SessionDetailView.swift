@@ -370,13 +370,13 @@ struct SessionDetailView: View {
   }
   private static let olderPageReach: CGFloat = 120
   private static let tailReach: CGFloat = 240
-  var body: some View {
+  private var sessionPage: some View {
     let run = model.sessionRun
     let work = SessionWork(
       rows: model.store.selectedSessionID == sessionID ? model.store.transcript : [],
       root: model.store.sessions.first { $0.id == sessionID }?.workspacePath)
 
-    VStack(spacing: 0) {
+    return VStack(spacing: 0) {
       if let note = model.store.olderHistoryNote {
         DSBanner(kind: model.store.olderHistoryFailed ? .failure : .notice, text: note)
           .dsBannerChrome(reduceMotion: reduceMotion)
@@ -414,7 +414,9 @@ struct SessionDetailView: View {
         ToolbarItem(placement: .topBarTrailing) { readoutsCluster(run: run, fileCount: work.files.count) }
       }
     }
-    .task(id: sessionID) {
+  }
+  private var observedSessionPage: some View {
+    sessionPage.task(id: sessionID) {
       draftSaveTask?.cancel()
       if let previous = loadedDraftSessionID, previous != sessionID, let hostID = draftHostID {
         model.store.saveDraft(sessionID: previous, hostID: hostID, text: draft.text)
@@ -478,7 +480,9 @@ struct SessionDetailView: View {
     .onDisappear {
       if openThreadSessionID == nil { model.store.closeSession(sessionID: sessionID) }
     }
-    .sheet(item: $sheet, onDismiss: runPendingSource) { which in
+  }
+  var body: some View {
+    observedSessionPage.sheet(item: $sheet, onDismiss: runPendingSource) { which in
       sheetContent(which)
     }
     .sheet(isPresented: $showingPairing) { PairingView() }
