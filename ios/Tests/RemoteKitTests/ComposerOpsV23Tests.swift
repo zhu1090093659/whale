@@ -262,6 +262,25 @@ private final class PromptPayloadBox: SessionPromptTransport, @unchecked Sendabl
     #expect(ops.queueCallCount == 1)
   }
 
+  @Test("Reconnect checks the host queue before sending offline entries")
+  func reconnectReconcilesBeforePumping() async throws {
+    let prompt = PromptPayloadBox()
+    let ops = QueueSessionOpsBox(hostQueuePayload(items: []))
+    let store = makeTestStore(promptTransport: prompt, opsTransport: ops)
+    store.hostCapabilitiesFixture = [ProtocolV1.queueCapability]
+    await store.adoptLink(.live(paired: true))
+    await store.open(sessionID: "s1")
+    await store.adoptLink(.retrying(attempt: 1, delaySeconds: 1, reason: "offline"))
+    #expect(await store.send("queued"))
+    let entry = try #require(store.outbox.first)
+    ops.set(hostQueuePayload(items: [hostQueueItem(id: "q", text: entry.text, rpcId: entry.requestID)]))
+    await store.adoptLink(.live(paired: true))
+    await store.flushOutboxPump()
+    #expect(ops.queueCallCount == 1)
+    #expect(store.outbox.isEmpty)
+    #expect(prompt.payloads.isEmpty)
+  }
+
   @Test("queue rpcId reconciliation clears an unknown-outcome Outbox failure without resending")
   func outboxQueueReconcilesFailedEntryWithoutResend() async throws {
     let cache = try TranscriptCache(inMemory: true)

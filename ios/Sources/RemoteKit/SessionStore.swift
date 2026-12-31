@@ -3557,7 +3557,10 @@ public final class SessionStore {
   }
   private func loadSnapshot(sessionID: String, reason: String) async {
     guard sessionID == selectedSessionID, link.isLive, !preparingOpen else { return }
-    if reason == "open" || reason == "reconnect" {
+    // open() and adoptLink() await the pump themselves, after any host queue reconciliation.
+    // Starting another Task here can send before that check or return before delivery settles.
+    let callerPumpsOutbox = reason == "open" || reason == "reconnect"
+    if callerPumpsOutbox {
       guard automaticLoadGeneration != followGeneration else { return }
       automaticLoadGeneration = followGeneration
     }
@@ -3689,7 +3692,7 @@ public final class SessionStore {
         lastAlignedSeq = rendered.lastSeq
         persistCache(sessionID: sessionID, lastSeq: rendered.lastSeq, marker: merged.last?.id)
         lastSnapshotAt = Date(); turnRunning = false; busy = false; errorMessage = nil
-        kickOutboxPump()
+        if !callerPumpsOutbox { kickOutboxPump() }
         historyStatus = .ready; historyExplanation = nil; olderHistoryNote = nil
         if !rendered.unknownTypes.isEmpty {
           log.write("SYNC", "snapshot carried event types this client does not render: \(rendered.unknownTypes.joined(separator: ","))")
@@ -3732,7 +3735,7 @@ public final class SessionStore {
       lastAlignedSeq = landing.seq
       persistCache(sessionID: sessionID, lastSeq: landing.seq, marker: landing.rows.last?.id)
       lastSnapshotAt = Date(); turnRunning = false; busy = false; errorMessage = nil
-      kickOutboxPump()
+      if !callerPumpsOutbox { kickOutboxPump() }
       historyStatus = .ready; emptyByDesign = rendered.emptyByDesign == true; historyExplanation = nil
       olderHistoryNote = nil
       let answeredPayload = payload
