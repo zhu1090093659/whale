@@ -357,6 +357,15 @@ func (s *Server) serveDownstreamSocket(w http.ResponseWriter, r *http.Request, i
 	}()
 	for {
 		select {
+		case ev := <-st.abort:
+			if ev.reason == "downstream-slow" {
+				st.sendClose(ev.reason)
+			}
+			writeClose(ev.code, ev.reason)
+			return
+		default:
+		}
+		select {
 		case ev := <-st.events:
 			if ev.kind == 0 {
 				writeClose(ev.code, ev.reason)
@@ -369,6 +378,9 @@ func (s *Server) serveDownstreamSocket(w http.ResponseWriter, r *http.Request, i
 			}
 			s.bridge.quotas.record(inst.id, len(ev.payload))
 		case ev := <-st.abort:
+			if ev.reason == "downstream-slow" {
+				st.sendClose(ev.reason)
+			}
 			writeClose(ev.code, ev.reason)
 			return
 		case <-done:

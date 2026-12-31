@@ -756,9 +756,10 @@ struct DirectUpgradeTests {
       var regionSent: Int { lock.withLock { _regionSent } }
     }
     let recorder = Recorder()
-    let bond = try #require(RouteBond(
+    let createdBond = RouteBond(
       offer: offer, socket: fake, standby: false,
-      onDiagnostic: { recorder.addDiagnostic($0) }, startEdge: { _, _ in [] }))
+      onDiagnostic: { recorder.addDiagnostic($0) }, startEdge: { _, _ in [] })
+    let bond = try #require(createdBond)
     defer { bond.stop() }
     let udp = BondLane(kind: .udp, send: { if $0.hasPrefix("W1.d.") { recorder.incUdp() }; return true }, datagramLimit: 65536, isLAN: true)
     let region = BondLane(kind: .region, send: { if $0.hasPrefix("W1.d.") { recorder.incRegion() }; return true })

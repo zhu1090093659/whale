@@ -351,22 +351,38 @@ func TestBridgeReplacementLimitsPathsAndConnectorAuth(t *testing.T) {
 func TestBridgeSlowDownstreamDoesNotBlockConnectorOrHealthyStream(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
+
+	// Verify queue-depth overflow aborts immediately without blocking push.
+	isolated := newWSStream(99, nil)
+	for i := 0; i < streamQueueDepth; i++ {
+		isolated.push(chunkWSText, []byte("x"))
+	}
+	isolated.push(chunkWSText, []byte("overflow"))
+	select {
+	case ev := <-isolated.abort:
+		h.check(ev.reason == "downstream-slow", "isolated abort: %+v", ev)
+	default:
+		t.Fatal("expected downstream-slow abort when queue depth exceeded")
+	}
+
 	c := h.attachOK(testID, testSecret)
 	slowPhone, slowOpen := h.openSocket(c, "/ios/v1")
 	defer func() { _ = slowPhone.Close() }()
 	healthyPhone, healthyOpen := h.openSocket(c, "/ios/v1")
 	defer func() { _ = healthyPhone.Close() }()
 
-	// Overfill the slow stream queue without reading from slowPhone.
-	payload := []byte(`{"t":"ev","seq":1}`)
-	for i := 0; i < streamQueueDepth+64; i++ {
-		c.sendChunk(chunkWSText, slowOpen.ID, payload)
-	}
+	// Deterministically exceed the slow stream's queued byte cap without relying on OS TCP buffer sizing.
+	inst := h.app.bridge.lookup(testID)
+	slowStream := inst.get(slowOpen.ID, inst.current()).(*wsStream)
+	slowStream.queuedBytes.Store(maxStreamQueuedBytes)
+	c.sendChunk(chunkWSText, slowOpen.ID, []byte(`{"t":"ev","seq":1}`))
+
 	// A healthy sibling stream must still deliver immediately.
 	c.sendChunk(chunkWSText, healthyOpen.ID, []byte(`{"t":"pong","ts":1}`))
 	_ = healthyPhone.SetReadDeadline(time.Now().Add(3 * time.Second))
 	mt, got, err := healthyPhone.ReadMessage()
 	h.check(err == nil && mt == websocket.TextMessage && string(got) == `{"t":"pong","ts":1}`, "healthy stream blocked: %v %q", err, string(got))
+
 	// Slow stream should be closed with downstream-slow reason.
 	_ = slowPhone.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for {
