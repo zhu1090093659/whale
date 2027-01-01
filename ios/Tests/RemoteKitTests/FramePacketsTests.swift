@@ -37,7 +37,7 @@ import Testing
     receiver.reset()
     #expect(try receiver.accept(a) == nil)
     #expect(try receiver.accept(b) == text)
-    #expect(receiver.accept(#"{"t":"res","id":3,"ok":true,"r":{}}"#) == #"{"t":"res","id":3,"ok":true,"r":{}}"#)
+    #expect(try receiver.accept(#"{"t":"res","id":3,"ok":true,"r":{}}"#) == #"{"t":"res","id":3,"ok":true,"r":{}}"#)
   }
 
   @Test("a compressed packet emitted by the Node host decodes in the iOS assembler")
