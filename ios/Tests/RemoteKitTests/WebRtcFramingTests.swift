@@ -36,7 +36,7 @@ import Testing
     for _ in 0..<180 { _ = receiver.accept(partial) }
     #expect(receiver.broken)
     receiver.reset()
-    result = receiver.accept(Data([0, 0xc3, 0x28]))
+    let result = receiver.accept(Data([0, 0xc3, 0x28]))
     #expect(result == nil)
     #expect(receiver.broken)
   }
