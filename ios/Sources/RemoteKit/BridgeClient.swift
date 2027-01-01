@@ -1,4 +1,5 @@
 import Foundation
+@preconcurrency import WebRTC
 
 public struct BridgeConfiguration: Sendable, Equatable {
   public var origin: URL
@@ -1236,7 +1237,7 @@ public actor BridgeClient {
         directWebRtc.onLaneClosed = { id in route.drop(id) }
         directWebRtc.onLaneMessage = { id, packet in route.receiveLane(id, packet) }
         self.webRtc = directWebRtc
-        directWebRtc.start { [weak self] payload in
+        directWebRtc.start { [weak self] (payload: JSONValue) in
           guard let self else { throw BridgeClientError.disconnected }
           guard await self.canSignalWebRtc(generation: generation, network: network) else {
             throw BridgeClientError.disconnected
@@ -1312,10 +1313,22 @@ public actor BridgeClient {
 
   private static func webRtcIceServers(custom: [StunEndpoint]) -> [RTCIceServer] {
     var seen = Set<String>()
-    let defaults = AutoDirectConfig.defaultStunServers.map { StunEndpoint(host: $0.host, port: $0.port) }
-    return (defaults + custom).filter { endpoint in
-      seen.insert(endpoint.host.lowercased() + ":" + String(endpoint.port)).inserted
-    }.prefix(12).map { RTCIceServer(urlStrings: ["stun:\($0.host):\($0.port)"]) }
+    var unique: [StunEndpoint] = []
+    let defaults = AutoDirectConfig.defaultStunServers.map {
+      StunEndpoint(host: $0.host, port: $0.port)
+    }
+    for endpoint in defaults + custom {
+      let key = endpoint.host.lowercased() + ":" + String(endpoint.port)
+      if seen.insert(key).inserted {
+        unique.append(endpoint)
+        if unique.count == 12 { break }
+      }
+    }
+    var servers: [RTCIceServer] = []
+    for endpoint in unique {
+      servers.append(RTCIceServer(urlStrings: ["stun:\(endpoint.host):\(endpoint.port)"]))
+    }
+    return servers
   }
 
   private func consumeBond(_ event: BondEvent, generation: UInt64) -> Bool {
