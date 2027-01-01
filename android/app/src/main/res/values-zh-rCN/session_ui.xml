@@ -444,6 +444,7 @@
     <string name="connection_route_kind">当前线路</string>
     <string name="connection_route_direct">公网直连</string>
     <string name="connection_route_quic">QUIC 直连</string>
+    <string name="connection_route_webrtc">WebRTC 直连</string>
     <string name="connection_route_udp">UDP 直连</string>
     <string name="connection_route_tcp">TCP 直连</string>
     <string name="connection_route_edge">区域中继</string>
