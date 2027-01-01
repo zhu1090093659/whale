@@ -78,10 +78,10 @@ final class WebRtcDirect: NSObject, @unchecked Sendable {
     lock.unlock()
     connection.offer(for: constraints) { [weak self] description, error in
       guard let self else { return }
-      guard error == nil, let description else { self.finish("offer-failed"); return }
+      guard error == nil, let description else { self.finishFromCallback("offer-failed"); return }
       connection.setLocalDescription(description) { [weak self] error in
         guard let self else { return }
-        guard error == nil else { self.finish("local-description-failed"); return }
+        guard error == nil else { self.finishFromCallback("local-description-failed"); return }
         self.lock.lock()
         self.localReady = true
         self.lock.unlock()
@@ -96,7 +96,7 @@ final class WebRtcDirect: NSObject, @unchecked Sendable {
     guard !finished, !offerSent, localReady, let pc, let exchange = self.exchange else { lock.unlock(); return }
     guard force || pc.iceGatheringState == .complete else { lock.unlock(); return }
     guard let local = pc.localDescription?.sdp, !local.isEmpty, local.utf8.count <= WebRtcWire.maxSdpBytes else {
-      lock.unlock(); finish("local-description-invalid"); return
+      lock.unlock(); finishFromCallback("local-description-invalid"); return
     }
     offerSent = true
     let id = offerID
@@ -122,13 +122,13 @@ final class WebRtcDirect: NSObject, @unchecked Sendable {
   private func accept(answer: JSONValue, offerID: String) {
     guard answer.string("id") == offerID, let remote = answer.string("sdp"),
           remote.hasPrefix("v=0\r\n"), remote.utf8.count <= WebRtcWire.maxSdpBytes else {
-      finish("answer-invalid"); return
+      finishFromCallback("answer-invalid"); return
     }
     lock.lock()
     guard !finished, let pc else { lock.unlock(); return }
     lock.unlock()
     pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: remote)) { [weak self] error in
-      if error != nil { self?.finish("answer-apply-failed") }
+      if error != nil { self?.finishFromCallback("answer-apply-failed") }
     }
   }
 
@@ -161,7 +161,7 @@ final class WebRtcDirect: NSObject, @unchecked Sendable {
   }
 
   private func receive(_ buffer: RTCDataBuffer) {
-    guard buffer.isBinary else { finish("non-binary-frame"); return }
+    guard buffer.isBinary else { finishFromCallback("non-binary-frame"); return }
     let bytes = buffer.data
     var broken = false
     var delivered: String?
@@ -173,7 +173,7 @@ final class WebRtcDirect: NSObject, @unchecked Sendable {
       owner = lane?.id
     }
     lock.unlock()
-    if broken { finish("frame-protocol"); return }
+    if broken { finishFromCallback("frame-protocol"); return }
     if let delivered, let owner { onLaneMessage?(owner, delivered) }
   }
 
@@ -194,6 +194,13 @@ final class WebRtcDirect: NSObject, @unchecked Sendable {
   }
 
   func close() { finish("local-close") }
+
+  // Delegate callbacks arrive on WebRTC's signaling queue. Closing a native
+  // peer connection or data channel inside that callback can re-enter the
+  // WebRTC thread and crash; serialize teardown onto our own queue instead.
+  private func finishFromCallback(_ reason: String) {
+    queue.async { [weak self] in self?.finish(reason) }
+  }
 
   private func finish(_ reason: String) {
     var oldLane: BondLane?
@@ -226,7 +233,7 @@ extension WebRtcDirect: RTCPeerConnectionDelegate {
   func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
   func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
     switch newState {
-    case .failed: finish("ice-failed")
+    case .failed: finishFromCallback("ice-failed")
     case .disconnected: armDisconnectGrace()
     case .connected, .completed: clearDisconnectGrace()
     default: break
@@ -243,7 +250,7 @@ extension WebRtcDirect: RTCPeerConnectionDelegate {
   }
   func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
     switch newState {
-    case .failed, .closed: finish("pc-state")
+    case .failed, .closed: finishFromCallback("pc-state")
     case .disconnected: armDisconnectGrace()
     case .connected: clearDisconnectGrace()
     default: break
@@ -255,7 +262,7 @@ extension WebRtcDirect: RTCDataChannelDelegate {
   func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
     switch dataChannel.readyState {
     case .open: promote(dataChannel)
-    case .closing, .closed: finish("channel-closed")
+    case .closing, .closed: finishFromCallback("channel-closed")
     default: break
     }
   }

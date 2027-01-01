@@ -6,6 +6,7 @@ import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -110,7 +111,11 @@ internal class RouteBond(
         // Faster tick improves loss recovery and direct-path handover responsiveness.
         scope.launch { while (isActive) { delay(50); queue.send(::tick) } }
         if (direct != null) directDialer?.start(scope, direct, this)
-        if (automatic != null && autoMode != null) scope.launch { automatic.run(autoMode, this@RouteBond) }
+        if (automatic != null && autoMode != null) scope.launch {
+            try { automatic.run(autoMode, this@RouteBond) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Throwable) { /* Optional discovery must never kill the process or the primary link. */ }
+        }
         for (edge in edges) edge.start(scope, context, localTest, this)
     }
     fun up(lane: BondLane) { queue.trySend { lanes.add(lane); probe(lane); refreshReliableSignaling() } }

@@ -120,18 +120,21 @@ internal class WebRtcDirect(
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
         override fun onAddStream(stream: MediaStream) = Unit
         override fun onRemoveStream(stream: MediaStream) = Unit
-        override fun onDataChannel(channel: DataChannel) { channel.close(); channel.dispose() }
+        override fun onDataChannel(channel: DataChannel) {
+            // Dispose native objects away from the signaling-thread callback.
+            scope.launch { runCatching { channel.close(); channel.dispose() } }
+        }
         override fun onRenegotiationNeeded() = Unit
         override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) = Unit
         override fun onRemoveTrack(receiver: RtpReceiver) = Unit
         override fun onTrack(transceiver: RtpTransceiver) = Unit
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
-            if (state == PeerConnection.IceConnectionState.FAILED) close("ice-failed")
+            if (state == PeerConnection.IceConnectionState.FAILED) closeLater("ice-failed")
             if (state == PeerConnection.IceConnectionState.DISCONNECTED) armDisconnectGrace()
             if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) clearDisconnectGrace()
         }
         override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
-            if (state == PeerConnection.PeerConnectionState.FAILED || state == PeerConnection.PeerConnectionState.CLOSED) close("pc-$state")
+            if (state == PeerConnection.PeerConnectionState.FAILED || state == PeerConnection.PeerConnectionState.CLOSED) closeLater("pc-$state")
             if (state == PeerConnection.PeerConnectionState.DISCONNECTED) armDisconnectGrace()
             if (state == PeerConnection.PeerConnectionState.CONNECTED) clearDisconnectGrace()
         }
@@ -143,17 +146,23 @@ internal class WebRtcDirect(
             val current = synchronized(lock) { channel } ?: return
             when (current.state()) {
                 DataChannel.State.OPEN -> promote(current)
-                DataChannel.State.CLOSING, DataChannel.State.CLOSED -> close("channel-closed")
+                DataChannel.State.CLOSING, DataChannel.State.CLOSED -> closeLater("channel-closed")
                 else -> Unit
             }
         }
         override fun onMessage(message: DataChannel.Buffer) {
-            if (closed || !message.binary) return close("non-binary-frame")
+            if (closed || !message.binary) {
+                closeLater("non-binary-frame")
+                return
+            }
             val bytes = ByteArray(message.data.remaining())
             message.data.get(bytes)
             val delivered = synchronized(frames) { frames.accept(bytes) }
             val owned = synchronized(lock) { lane } ?: return
-            if (synchronized(frames) { frames.broken }) return close("frame-protocol")
+            if (synchronized(frames) { frames.broken }) {
+                closeLater("frame-protocol")
+                return
+            }
             if (delivered != null) bond.receive(owned, delivered)
         }
     }
@@ -241,6 +250,13 @@ internal class WebRtcDirect(
         runCatching { ownedChannel?.dispose() }
         runCatching { ownedConnection?.close() }
         runCatching { ownedConnection?.dispose() }
+    }
+
+    // Observer callbacks run on WebRTC's native signaling thread. Disposing a
+    // PeerConnection/DataChannel in that callback can re-enter the native thread
+    // and abort the process. Hand cleanup to our supervisor-backed IO scope.
+    private fun closeLater(reason: String) {
+        scope.launch { close(reason) }
     }
 
     override fun close() { close("local-close") }

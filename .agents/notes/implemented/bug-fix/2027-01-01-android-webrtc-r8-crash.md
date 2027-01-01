@@ -18,3 +18,11 @@ Android 0.1.35（build 60）在 release 构建中开启 R8（`isMinifyEnabled = 
 - 修复前 `assembleRelease` 的 R8 mapping 显示 `org.webrtc.NativeLibrary -> I4.a`、`PeerConnection$AdapterType -> I4.b`、`PeerConnection$IceServer -> I4.c` 等改名，且 Builder/RTCConfiguration 等被移除。
 - 修复后重新 `assembleRelease`：413 个 `org.webrtc.*` mapping 条目全部保留原名和原名成员，回调实现类也未被改名；`testDebugUnitTest` 通过。
 - 本机仍没有物理设备，无真机 WebRTC 互通验收；但已修复可复现的 release/JNI 配置缺陷和未捕获初始化错误边界。
+
+## Follow-up: 在线状态建立后的回调崩溃面
+
+用户进一步反馈只要连接状态变为在线就崩溃，仍无法提供日志。继续审计连接建立后立即运行的边界：Android `WebRtcDirect` 的 ICE、PeerConnection、DataChannel 回调直接在 WebRTC native signaling 线程中调用 `close()`，进而同步 `PeerConnection.dispose()`/`DataChannel.dispose()`；在回调内释放原生对象可能重入 native thread 并 abort 进程。iOS delegate 回调也有同样的同步 `close()` 路径。
+
+- 回调触发的关闭改为投递到独立的 IO scope（Android）或 `queue.async`（iOS）执行；意外 DataChannel 的关闭也移出回调线程。
+- `AutomaticDirect.run` 与 `tryBond` 的最外层增加 `Throwable` 边界（继续透传取消），任何可选直连/WebRTC 的未捕获异常都只禁用该辅路，不杀死进程或中继连接。
+- 本地 Android `testDebugUnitTest` 与 `assembleRelease` 再次通过。iOS 改动由跨平台 CI 检查；仍无物理设备。

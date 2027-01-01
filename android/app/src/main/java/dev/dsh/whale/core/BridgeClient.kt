@@ -863,7 +863,13 @@ class BridgeClient(
             recordVerifiedRouteSuccess(current, initial)
             maybeResendRelayGrant(this@sessionScope, current)
             if (currentPaired && current.useAead && ProtocolV1.Capability.TRANSPORT_BOND in initial.capabilities) {
-                this@sessionScope.launch { tryBond(current) }
+                this@sessionScope.launch {
+                    try { tryBond(current) }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (error: Throwable) {
+                        log.write("LINK", "alternate paths unavailable; keeping relay (${error.javaClass.simpleName})")
+                    }
+                }
             }
 
             while (running.get()) {
@@ -1199,18 +1205,23 @@ class BridgeClient(
                 }
             }
             if (installedBond != null && webRtcAllowed && edgeContext != null && offer["webrtc"]?.toString() == "true") {
-                val directWebRtc = WebRtcDirect(
-                    edgeContext, installedBond, WebRtcDirect.iceServers(customStunServersProvider()),
-                    maySignal = { active === c && c.bond === installedBond && c.writerActive && c.open && !c.closed.isCompleted },
-                    log = { reason -> log.write("LINK", reason) },
-                )
-                val start = synchronized(writerLock) {
-                    if (active !== c || !c.writerActive || c.closed.isCompleted || c.webRtc != null) false
-                    else { c.webRtc = directWebRtc; true }
+                try {
+                    val directWebRtc = WebRtcDirect(
+                        edgeContext, installedBond, WebRtcDirect.iceServers(customStunServersProvider()),
+                        maySignal = { active === c && c.bond === installedBond && c.writerActive && c.open && !c.closed.isCompleted },
+                        log = { reason -> log.write("LINK", reason) },
+                    )
+                    val start = synchronized(writerLock) {
+                        if (active !== c || !c.writerActive || c.closed.isCompleted || c.webRtc != null) false
+                        else { c.webRtc = directWebRtc; true }
+                    }
+                    if (start) scope.launch {
+                        directWebRtc.start { payload -> requestOn(c, ProtocolV1.Method.TRANSPORT_WEBRTC, payload) }
+                    } else directWebRtc.close()
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (error: Throwable) {
+                    log.write("LINK", "webrtc unavailable: ${error.javaClass.simpleName}")
                 }
-                if (start) scope.launch {
-                    directWebRtc.start { payload -> requestOn(c, ProtocolV1.Method.TRANSPORT_WEBRTC, payload) }
-                } else directWebRtc.close()
             }
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) {
