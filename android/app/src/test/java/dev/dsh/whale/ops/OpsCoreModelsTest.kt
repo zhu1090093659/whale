@@ -2,6 +2,10 @@ package dev.dsh.whale.ops
 
 import dev.dsh.whale.core.BridgeFailure
 import dev.dsh.whale.core.EventLog
+import dev.dsh.whale.core.EventLogText
+import dev.dsh.whale.core.EventRecord
+import java.time.Instant
+import java.time.ZoneId
 import dev.dsh.whale.core.BridgeSignal
 import dev.dsh.whale.core.array
 import dev.dsh.whale.core.bool
@@ -79,6 +83,22 @@ class OpsCoreModelsTest {
             "TERMINAL_INPUT_SECRET_9f8e", "TERMINAL_SCREEN_SECRET_7a6b", "TERMINAL_OUTPUT_SECRET_5c4d",
             "FILE_TEXT_SECRET_3e2d", "JOB_TOPIC_SECRET_1z2y", "JOB_RES_SECRET_8x9w",
         ).forEach { marker -> assertFalse("leaked $marker in EventLog", all.contains(marker)) }
+    }
+
+    @Test fun eventLogCopyIncludesMillisecondTimestampsAndClearKeepsRedactionState() {
+        val first = EventRecord(Instant.parse("2026-12-31T15:00:01.234Z"), "LINK", "dial host")
+        val second = EventRecord(Instant.parse("2026-12-31T15:00:02.345Z"), "WARN", "connection failed")
+        val expectedFirst = "2026-12-31 15:00:01.234  LINK  dial host"
+        val expectedSecond = "2026-12-31 15:00:02.345  WARN  connection failed"
+        assertEquals(expectedFirst, EventLogText.line(first, ZoneId.of("UTC")))
+        assertEquals(expectedFirst + "\n" + expectedSecond, EventLogText.copyText(listOf(first, second), ZoneId.of("UTC")))
+
+        val log = EventLog()
+        log.sent("{\"t\":\"req\",\"id\":101,\"m\":\"files.read\",\"p\":{\"path\":\"secret.md\"}}")
+        log.clear()
+        assertTrue(log.records.value.isEmpty())
+        log.received("{\"t\":\"res\",\"id\":101,\"r\":{\"text\":\"FILE_SECRET_AFTER_CLEAR\"}}")
+        assertFalse(log.records.value.single().message.contains("FILE_SECRET_AFTER_CLEAR"))
     }
 
     @Test fun jobOutputCursorDeduplicatesOverlapAndHandlesUtf8Split() {

@@ -972,8 +972,8 @@ object EarlierHistory {
         else -> Entry.LOAD_EARLIER
     }
 
-    fun shouldAutoLoad(canLoadOlder: Boolean, isLoading: Boolean, isScrollable: Boolean, automaticPages: Int): Boolean =
-        canLoadOlder && !isLoading && !isScrollable && automaticPages < MAXIMUM_AUTOMATIC_PAGES
+    fun shouldAutoLoad(canLoadOlder: Boolean, isLoading: Boolean, canScrollBackward: Boolean): Boolean =
+        canLoadOlder && !isLoading && !canScrollBackward
 }
 
 object CachedPrefix {

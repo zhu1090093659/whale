@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -187,7 +186,7 @@ internal fun CodeSection(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available = maxWidth
         Box(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
-            SelectionContainer {
+            WhaleSelectionContainer {
                 when {
                     // Wrapped lines differ in height, so each one carries its own number.
                     numbered != null && wrapped -> Column(Modifier.padding(start = 6.dp, end = 12.dp, bottom = 11.dp)) {

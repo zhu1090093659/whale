@@ -27,6 +27,7 @@ import dev.dsh.whale.session.model.RosterOrdering
 import dev.dsh.whale.session.model.RosterQuery
 import dev.dsh.whale.session.model.RosterRender
 import dev.dsh.whale.session.model.RosterRow
+import dev.dsh.whale.session.model.RosterScope
 import dev.dsh.whale.session.model.RosterSectionHeader
 import dev.dsh.whale.session.model.SessionStrings
 import dev.dsh.whale.session.model.SlashCommandCatalog
@@ -121,6 +122,35 @@ data class SessionRosterFilter(
     fun toggleParent(parentId: String): SessionRosterFilter = copy(
         collapsedParents = if (parentId in collapsedParents) collapsedParents - parentId else collapsedParents + parentId,
     )
+
+    /** Tree mode is meaningful only when its child rows are visible; preserve an explicit later filter choice. */
+    fun withGrouping(value: RosterGrouping): SessionRosterFilter = copy(
+        grouping = value,
+        hideSubagent = if (value == RosterGrouping.WORKSPACE_TREE && grouping != value) false else hideSubagent,
+    )
+
+    val scope: RosterScope
+        get() = RosterScope(
+            grouping = grouping,
+            ordering = ordering,
+            hideBlank = hideBlank,
+            hideSubagent = hideSubagent,
+            manualOrder = manualOrder,
+            collapsedSections = collapsedSections,
+            collapsedParents = collapsedParents,
+        )
+
+    companion object {
+        fun fromScope(scope: RosterScope): SessionRosterFilter = SessionRosterFilter(
+            grouping = scope.grouping,
+            ordering = scope.ordering,
+            hideBlank = scope.hideBlank,
+            hideSubagent = scope.hideSubagent,
+            manualOrder = scope.manualOrder,
+            collapsedSections = scope.collapsedSections,
+            collapsedParents = scope.collapsedParents,
+        )
+    }
 }
 
 data class RosterDisplayGroup(

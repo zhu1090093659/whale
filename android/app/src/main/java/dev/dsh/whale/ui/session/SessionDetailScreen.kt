@@ -254,6 +254,11 @@ internal fun SessionDetailPane(
     val threads = remember(sessionId, state.selectedSessionId, state.threads, state.sessions, state.titles) {
         state.subagentRuns(sessionId)
     }
+    val threadIds = remember(threads) { threads.map { it.childId } }
+    LaunchedEffect(sessionId, threadIds) {
+        // Subagents are usually hidden from the roster, so visible-roster title paging never asks for them.
+        if (threadIds.isNotEmpty()) sessionStore.loadTitles(threadIds)
+    }
     LaunchedEffect(activeSheet, sessionId) {
         if (activeSheet == DetailSheet.THREADS) sessionStore.refreshSessions()
     }

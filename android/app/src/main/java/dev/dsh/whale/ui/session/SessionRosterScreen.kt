@@ -455,7 +455,7 @@ private fun RosterOptionsMenu(filter: SessionRosterFilter, expanded: Boolean, on
             RosterGrouping.WORKSPACE to R.string.session_group_workspace_menu,
             RosterGrouping.WORKSPACE_TREE to R.string.session_group_tree_menu,
         ).forEach { (grouping, title) ->
-            WhaleMenuItem(stringResource(title), { onDismiss(); onFilterChange(filter.copy(grouping = grouping)) }, checked = filter.grouping == grouping)
+            WhaleMenuItem(stringResource(title), { onDismiss(); onFilterChange(filter.withGrouping(grouping)) }, checked = filter.grouping == grouping)
         }
         MenuDivider()
         MenuCaption(stringResource(R.string.session_sort_caption))

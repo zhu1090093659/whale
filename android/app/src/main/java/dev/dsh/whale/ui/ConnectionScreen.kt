@@ -15,13 +15,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -204,14 +201,12 @@ fun ConnectionScreen(
     val route by core.bridge.route.collectAsState()
     val mode by core.bridge.routeMode.collectAsState()
     val routeError = stringResource(R.string.connection_route_unavailable)
-    val records by core.log.records.collectAsState()
     var credential by remember { mutableStateOf(core.credentials.load()) }
     var origin by remember {
         mutableStateOf(if (credential == null && core.snapshotRoutes().isPlaceholder) "" else core.origin)
     }
     var customStun by remember { mutableStateOf(core.customStunServersRaw) }
     var error by remember { mutableStateOf<String?>(null) }
-    var diagnostics by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
     val colors = WhaleTheme.colors
@@ -284,8 +279,6 @@ fun ConnectionScreen(
                         value = stringResource(R.string.connection_traffic_value, WireSize.text(core.log.traffic.receivedBytes), WireSize.text(core.log.traffic.sentBytes)),
                     )
                     RowDivider(49.dp)
-                    ListRow(stringResource(R.string.connection_frame_log), icon = WhaleIcons.Log, chevron = true, onClick = { diagnostics = true })
-                    RowDivider(49.dp)
                     ListRow(stringResource(R.string.connection_host_origin), icon = WhaleIcons.Edit, onClick = { advanced = !advanced }, trailing = { FoldChevron(open = advanced, contentDescription = null) })
                     if (advanced) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         WhaleTextField(
@@ -326,14 +319,6 @@ fun ConnectionScreen(
         },
         dismissButton = { QuietButton(onClick = { confirmUnpair = false }) { Text(stringResource(R.string.connection_cancel)) } },
     )
-    if (diagnostics) AlertDialog(onDismissRequest = { diagnostics = false }, confirmButton = { QuietButton(onClick = { diagnostics = false }) { Text(stringResource(R.string.connection_close)) } }, title = { Text(stringResource(R.string.connection_frame_log)) }, text = {
-        LazyColumn(Modifier.height(420.dp)) {
-            items(records.asReversed()) { record ->
-                Text("${record.tag}  ${record.message}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(vertical = 4.dp))
-                HorizontalDivider()
-            }
-        }
-    })
 }
 
 @Composable

@@ -30,7 +30,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -111,6 +110,8 @@ import dev.dsh.whale.ui.components.PrimaryButton
 import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSelectionContainer
+import dev.dsh.whale.ui.components.WhaleSelectionDismissArea
 import dev.dsh.whale.ui.components.WhaleMenu
 import dev.dsh.whale.ui.components.WhaleMenuItem
 import dev.dsh.whale.ui.components.proseTextStyle
@@ -264,10 +265,9 @@ fun TranscriptTimeline(
         }
     }
 
-    var automaticPages by remember(sessionId) { mutableStateOf(0) }
-    LaunchedEffect(state.canLoadOlderHistory, state.loadingOlderHistory, state.historyPrepend, viewportCount) {
-        if (EarlierHistory.shouldAutoLoad(state.canLoadOlderHistory, state.loadingOlderHistory, listState.canScrollBackward, automaticPages)) {
-            automaticPages += 1
+    val atHistoryStart by remember(listState) { derivedStateOf { !listState.canScrollBackward } }
+    LaunchedEffect(atHistoryStart, state.canLoadOlderHistory, state.loadingOlderHistory, state.historyPageEpoch, viewportCount) {
+        if (EarlierHistory.shouldAutoLoad(state.canLoadOlderHistory, state.loadingOlderHistory, !atHistoryStart)) {
             sessionStore.loadOlderHistory()
         }
     }
@@ -303,7 +303,8 @@ fun TranscriptTimeline(
             }
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        WhaleSelectionDismissArea(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -417,6 +418,7 @@ fun TranscriptTimeline(
                 ) {
                     Icon(WhaleIcons.Down, contentDescription = stringResource(R.string.session_latest), modifier = Modifier.padding(9.dp).size(18.dp))
                 }
+            }
             }
         }
     }
@@ -776,7 +778,7 @@ private fun ProseSegments(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         segments.forEach { segment ->
             when (segment) {
-                is MessageSegment.Text -> if (markdown) MarkdownText(markdown = segment.value) else SelectionContainer {
+                is MessageSegment.Text -> if (markdown) MarkdownText(markdown = segment.value) else WhaleSelectionContainer {
                     Text(segment.value, style = proseTextStyle())
                 }
                 is MessageSegment.Image -> OffloadedImageCard(image = segment.image, sessionStore = sessionStore, state = state, sessionId = sessionId)
@@ -1229,7 +1231,7 @@ private fun SubagentThreadCard(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(stringResource(R.string.session_subagent_run_label), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = thread.title,
+                            text = subagentThreadTitle(thread),
                             style = MaterialTheme.typography.titleSmall,
                             color = if (thread.state == SubagentThread.State.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,

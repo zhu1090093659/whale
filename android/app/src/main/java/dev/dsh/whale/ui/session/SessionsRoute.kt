@@ -87,7 +87,13 @@ fun SessionsRoute(
         if (sessionStore.state.value.isLive) sessionStore.loadWorkspaces()
     }
 
-    var filter by remember { mutableStateOf(SessionRosterFilter()) }
+    var filter by remember(sessionStore) { mutableStateOf(SessionRosterFilter.fromScope(sessionStore.loadRosterScope())) }
+    fun changeFilter(next: SessionRosterFilter) {
+        val previousScope = filter.scope
+        filter = next
+        val nextScope = next.scope
+        if (nextScope != previousScope) sessionStore.saveRosterScope(nextScope)
+    }
     var contextModeLabel by rememberSaveable { mutableStateOf(ContextBlockMode.FOLDED.label) }
     val contextMode = ContextBlockMode.fromLabel(contextModeLabel)
     var narrowDetailId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -217,7 +223,7 @@ fun SessionsRoute(
             DeepLinkLanding.ShowRoster -> {
                 narrowDetailId = null
                 runningFocusRowId = null
-                filter = filter.copy(runningOnly = false, waitingOnly = false)
+                changeFilter(filter.copy(runningOnly = false, waitingOnly = false))
                 if (state.selectedSessionId != null) sessionStore.closeSelectedSession()
             }
             is DeepLinkLanding.OpenSession -> {
@@ -241,7 +247,7 @@ fun SessionsRoute(
             }
             is DeepLinkLanding.ShowRunning -> {
                 narrowDetailId = null
-                filter = filter.copy(runningOnly = true, waitingOnly = false)
+                changeFilter(filter.copy(runningOnly = true, waitingOnly = false))
                 runningFocusRowId = landing.focus
             }
         }
@@ -326,7 +332,7 @@ fun SessionsRoute(
                             sessionStore = sessionStore,
                             state = state,
                             filter = filter,
-                            onFilterChange = { filter = it },
+                            onFilterChange = ::changeFilter,
                             highlightedSessionId = null,
                             onOpenSession = { id -> openSessionFromUi(id) },
                             onOpenCreate = { seed -> createSeed = seed; showCreate = true },
@@ -348,7 +354,7 @@ fun SessionsRoute(
                             sessionStore = sessionStore,
                             state = state,
                             filter = filter,
-                            onFilterChange = { filter = it },
+                            onFilterChange = ::changeFilter,
                             highlightedSessionId = state.selectedSessionId,
                             onOpenSession = { id -> openSessionFromUi(id) },
                             onOpenCreate = { seed -> createSeed = seed; showCreate = true },

@@ -84,6 +84,8 @@ data class SessionState(
     val loadingOlderHistory: Boolean = false,
     val loadingEntireHistory: Boolean = false,
     val historyPrepend: Long = 0,
+    /** Advances for every accepted history page, including pages with no renderable rows. */
+    val historyPageEpoch: Long = 0,
     val historyAnchorId: String? = null,
     val lastSnapshotAt: Long? = null,
     val lastAlignedSeq: Long = 0,

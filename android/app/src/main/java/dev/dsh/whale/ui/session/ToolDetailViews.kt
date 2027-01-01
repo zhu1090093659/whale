@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -46,6 +45,7 @@ import dev.dsh.whale.ui.components.WellFrame
 import dev.dsh.whale.ui.components.WellHeader
 import dev.dsh.whale.ui.components.WellMore
 import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSelectionContainer
 import dev.dsh.whale.ui.components.unifiedDiff
 import dev.dsh.whale.ui.theme.WhaleTheme
 
@@ -124,7 +124,7 @@ private fun ToolBlockView(block: ToolBlock, kind: ToolKind, sessionId: String, s
         is ToolBlock.KeyValues -> WellFrame {
             block.items.forEachIndexed { index, item ->
                 if (index > 0) WellDivider()
-                SelectionContainer {
+                WhaleSelectionContainer {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(item.key, style = MaterialTheme.typography.bodySmall, color = WhaleTheme.colors.textMuted)
                         if (item.value.isNotBlank()) Text(item.value, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = WhaleTheme.colors.text)
@@ -169,7 +169,7 @@ private fun ItemsWell(block: ToolBlock.Items, mono: Boolean) {
     val long = mono && block.items.size > LIST_PREVIEW_ROWS + 2
     WellFrame {
         block.title?.takeIf { it.isNotBlank() }?.let { WellHeader(it) }
-        SelectionContainer {
+                WhaleSelectionContainer {
             Column(
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = if (block.title.isNullOrBlank()) 11.dp else 0.dp, bottom = 11.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),

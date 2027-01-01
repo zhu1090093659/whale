@@ -1,5 +1,6 @@
 package dev.dsh.whale.session.model
 
+import dev.dsh.whale.core.WireJson
 import dev.dsh.whale.core.array
 import dev.dsh.whale.core.arrayOrNull
 import dev.dsh.whale.core.bool
@@ -81,6 +82,47 @@ enum class RosterGrouping { SINGLE, WORKSPACE, WORKSPACE_TREE }
 enum class RosterOrdering { RECENT, MANUAL }
 
 data class RosterFilters(val hideBlank: Boolean = false, val hideSubagent: Boolean = false)
+
+/** Stable, per-host presentation choices. Search and transient running/waiting filters deliberately stay outside this record. */
+data class RosterScope(
+    val grouping: RosterGrouping = RosterGrouping.WORKSPACE_TREE,
+    val ordering: RosterOrdering = RosterOrdering.RECENT,
+    val hideBlank: Boolean = false,
+    val hideSubagent: Boolean = true,
+    val manualOrder: List<String> = emptyList(),
+    val collapsedSections: Set<String> = emptySet(),
+    val collapsedParents: Set<String> = emptySet(),
+) {
+    fun encoded(): String = buildJsonObject {
+        put("grouping", grouping.name)
+        put("ordering", ordering.name)
+        put("hideBlank", hideBlank)
+        put("hideSubagent", hideSubagent)
+        put("manualOrder", JsonArray(manualOrder.map(::JsonPrimitive)))
+        put("collapsedSections", JsonArray(collapsedSections.map(::JsonPrimitive)))
+        put("collapsedParents", JsonArray(collapsedParents.map(::JsonPrimitive)))
+    }.toString()
+
+    companion object {
+        fun decode(raw: String?): RosterScope {
+            val fallback = RosterScope()
+            val obj = raw?.let {
+                runCatching { WireJson.parseToJsonElement(it) as? JsonObject }.getOrNull()
+            } ?: return fallback
+            fun strings(key: String): List<String> =
+                obj.array(key)?.mapNotNull { it.stringOrNull }?.filter { it.isNotEmpty() }?.distinct().orEmpty()
+            return RosterScope(
+                grouping = obj.string("grouping")?.let { runCatching { RosterGrouping.valueOf(it) }.getOrNull() } ?: fallback.grouping,
+                ordering = obj.string("ordering")?.let { runCatching { RosterOrdering.valueOf(it) }.getOrNull() } ?: fallback.ordering,
+                hideBlank = obj.bool("hideBlank") ?: fallback.hideBlank,
+                hideSubagent = obj.bool("hideSubagent") ?: fallback.hideSubagent,
+                manualOrder = strings("manualOrder"),
+                collapsedSections = strings("collapsedSections").toSet(),
+                collapsedParents = strings("collapsedParents").toSet(),
+            )
+        }
+    }
+}
 
 data class RosterQuery(
     val needle: String = "",

@@ -77,6 +77,7 @@ internal fun SettingsHome(
     scrollState: ScrollState = rememberScrollState(),
     onCheckUpdates: () -> Unit = {},
     onToggleAutoUpdate: (Boolean) -> Unit = {},
+    onOpenFrameLog: () -> Unit = {},
 ) {
     val colors = WhaleTheme.colors
     Column(modifier.fillMaxSize().background(colors.canvas)) {
@@ -156,6 +157,8 @@ internal fun SettingsHome(
                     ListRow(stringResource(R.string.ops_terminals_2), icon = WhaleIcons.Command, chevron = true, onClick = { onOpenOps(SettingsOpsDestination.TERMINALS) })
                     RowDivider(49.dp)
                     ListRow(stringResource(R.string.ops_diagnostics_devices_plugins), icon = WhaleIcons.Server, chevron = true, onClick = { onOpenOps(SettingsOpsDestination.DIAGNOSTICS) })
+                    RowDivider(49.dp)
+                    ListRow(stringResource(R.string.connection_frame_log), icon = WhaleIcons.Log, chevron = true, onClick = onOpenFrameLog)
                 }
 
                 ListGroup(title = stringResource(R.string.settings_group_account)) {

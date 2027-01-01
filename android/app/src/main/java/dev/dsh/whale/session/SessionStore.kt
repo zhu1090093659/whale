@@ -50,6 +50,7 @@ import dev.dsh.whale.session.model.QuestionAnswer
 import dev.dsh.whale.session.model.QuestionRequest
 import dev.dsh.whale.session.model.RemoteSession
 import dev.dsh.whale.session.model.RosterQuery
+import dev.dsh.whale.session.model.RosterScope
 import dev.dsh.whale.session.model.RosterSection
 import dev.dsh.whale.session.model.RowMerge
 import dev.dsh.whale.session.model.SessionAdminOutcome
@@ -656,6 +657,12 @@ class SessionStore(
         if (batch.isEmpty()) return
         synchronized(titlesLock) { titlesAsked.addAll(batch) }
         for (chunk in batch.chunked(SessionTitles.MAXIMUM_BATCH)) fetchTitlesChunk(chunk)
+    }
+
+    fun loadRosterScope(): RosterScope = RosterScope.decode(kv.getString(ROSTER_SCOPE_KV_KEY))
+
+    fun saveRosterScope(scope: RosterScope) {
+        kv.putString(ROSTER_SCOPE_KV_KEY, scope.encoded())
     }
 
     suspend fun loadTitles(ids: List<String>) {
@@ -2534,6 +2541,7 @@ class SessionStore(
 
     companion object {
         const val TOPIC_THREADS_KV_KEY = "WhaleTopicThreads"
+        private const val ROSTER_SCOPE_KV_KEY = "WhaleRosterScope.v1"
         private const val KNOWN_WORKSPACES_KV_KEY = "WhaleKnownWorkspaces.v1"
         private const val WORKSPACE_NOT_FOUND_CODE = "workspace/not-found"
         private const val MAX_KNOWN_WORKSPACES = 120

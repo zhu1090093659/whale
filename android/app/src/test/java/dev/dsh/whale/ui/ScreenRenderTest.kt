@@ -52,6 +52,7 @@ import dev.dsh.whale.account.ServiceAddressStore
 import dev.dsh.whale.account.ServiceAddressVault
 import dev.dsh.whale.account.ServiceAddresses
 import dev.dsh.whale.core.ActiveRoute
+import dev.dsh.whale.core.EventLog
 import dev.dsh.whale.core.RouteMode
 import dev.dsh.whale.ui.components.ListGroup
 import dev.dsh.whale.core.BootstrapToken
@@ -130,6 +131,7 @@ import dev.dsh.whale.ui.session.SessionRosterFilter
 import dev.dsh.whale.ui.session.SessionRosterPane
 import dev.dsh.whale.ui.session.ThreadsSheet
 import dev.dsh.whale.ui.settings.NotificationOptions
+import dev.dsh.whale.ui.settings.FrameLogDialog
 import dev.dsh.whale.ui.settings.SettingsHome
 import dev.dsh.whale.ui.settings.SettingsHomeState
 import dev.dsh.whale.ui.settings.SettingsPage
@@ -1057,6 +1059,22 @@ class ScreenRenderTest(private val dark: Boolean) {
             )
         }
         shoot("settings")
+    }
+
+    @Test fun frameLogSupportsCopyAndClear() {
+        val log = EventLog()
+        log.write("LINK", "dial wss://relay.example.com")
+        log.write("WARN", "connection failed: timeout after 30s")
+        page(4, bar = false) { FrameLogDialog(log, onDismiss = {}) }
+        awaitText("帧日志")
+        awaitText("connection failed")
+        shoot("frame-log")
+        tapText("复制")
+        awaitText("已复制")
+        shoot("frame-log-copied")
+        tapText("清空")
+        awaitText("暂无诊断日志")
+        shoot("frame-log-empty")
     }
 
     private fun previewUpdateController(): UpdateController {

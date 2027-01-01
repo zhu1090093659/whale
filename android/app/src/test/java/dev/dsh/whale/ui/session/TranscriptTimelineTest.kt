@@ -1,12 +1,20 @@
 package dev.dsh.whale.ui.session
 
 import android.app.Application
+import android.widget.Magnifier
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
@@ -14,6 +22,8 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -24,6 +34,7 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import dev.dsh.whale.R
 import dev.dsh.whale.core.LinkState
+import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.session.FakeSessionBridge
 import dev.dsh.whale.session.SessionStore
 import dev.dsh.whale.session.model.HistoryStatus
@@ -35,7 +46,14 @@ import dev.dsh.whale.session.store.SessionState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,6 +61,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.Implementation
+
+@Implements(Magnifier::class)
+class ShadowMagnifier {
+    @Implementation fun show(x: Float, y: Float) = Unit
+    @Implementation fun show(x: Float, y: Float, zoom: Float, elevation: Float) = Unit
+    @Implementation fun dismiss() = Unit
+}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "w400dp-h800dp-mdpi")
@@ -62,6 +89,92 @@ class TranscriptTimelineTest {
     private fun awaitText(text: String) {
         rule.waitUntil(5_000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         rule.waitForIdle()
+    }
+
+    private class RecordingToolbar : TextToolbar {
+        override var status: TextToolbarStatus = TextToolbarStatus.Hidden
+            private set
+
+        override fun showMenu(
+            rect: Rect,
+            onCopy: (() -> Unit)?,
+            onCut: (() -> Unit)?,
+            onPaste: (() -> Unit)?,
+            onSelectAll: (() -> Unit)?,
+        ) {
+            status = TextToolbarStatus.Shown
+        }
+
+        override fun hide() {
+            status = TextToolbarStatus.Hidden
+        }
+    }
+
+    @Config(shadows = [ShadowMagnifier::class])
+    @Test fun tappingBlankTranscriptSpaceDismissesTextSelectionAndItsToolbar() {
+        val toolbar = RecordingToolbar()
+        rule.setContent {
+            CompositionLocalProvider(LocalTextToolbar provides toolbar) {
+                Box(Modifier.size(360.dp, 400.dp).testTag("reader")) {
+                    TranscriptTimeline(store, reply(1, "end"), "s", ContextBlockMode.FOLDED, {}, {}, {})
+                }
+            }
+        }
+        rule.onNodeWithText("line 1").performTouchInput { longClick() }
+        rule.waitUntil(5_000) { toolbar.status == TextToolbarStatus.Shown }
+        rule.onNodeWithTag("reader").performTouchInput { click(Offset(width / 2f, height - 24f)) }
+        rule.waitUntil(5_000) { toolbar.status == TextToolbarStatus.Hidden }
+    }
+
+    @Test fun emptyHistoryPagesContinuePastTheOldFivePageLimit() {
+        val bridge = FakeSessionBridge()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val localStore = SessionStore(bridge = bridge, scope = scope)
+        val deep = ProtocolV1.Method.SESSION_HISTORY_DEEP
+        try {
+            bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, historyPage(100, "latest", hasMore = true))
+            repeat(6) { index ->
+                bridge.enqueue(deep, historyPage(90L - index * 10, null, hasMore = true, nextBefore = 80L - index * 10))
+            }
+            bridge.enqueue(deep, historyPage(20, null, hasMore = false))
+            bridge.goLive(true, setOf(ProtocolV1.Capability.DEEP_HISTORY))
+            runBlocking { localStore.open("s") }
+            rule.setContent {
+                val state by localStore.state.collectAsState()
+                Box(Modifier.size(360.dp, 400.dp)) {
+                    TranscriptTimeline(localStore, state, "s", ContextBlockMode.FOLDED, {}, {}, {})
+                }
+            }
+            try {
+                rule.waitUntil(5_000) { bridge.callsTo(deep).size == 7 }
+            } catch (error: Throwable) {
+                throw AssertionError(
+                    "deep history calls=" + bridge.callsTo(deep).size + ", transcript=" + localStore.state.value.transcript.size +
+                        ", canLoad=" + localStore.state.value.canLoadOlderHistory + ", loading=" + localStore.state.value.loadingOlderHistory,
+                    error,
+                )
+            }
+            assertEquals(7, bridge.callsTo(deep).size)
+            assertFalse(localStore.state.value.canLoadOlderHistory)
+        } finally {
+            localStore.stop()
+            scope.cancel()
+        }
+    }
+
+    private fun historyPage(seq: Long, text: String?, hasMore: Boolean, nextBefore: Long? = null): JsonObject = buildJsonObject {
+        val entries = if (text == null) emptyList() else listOf(buildJsonObject {
+            put("seq", seq)
+            put("type", "user/message")
+            put("data", buildJsonObject { put("text", text); put("id", "message-$seq") })
+        })
+        put("turns", if (entries.isEmpty()) JsonArray(emptyList()) else JsonArray(listOf(buildJsonObject {
+            put("seq", seq)
+            put("entries", JsonArray(entries))
+        })))
+        put("lastSeq", seq)
+        put("hasMore", hasMore)
+        nextBefore?.let { put("nextBefore", it) }
     }
 
     @Test fun aGrowingReplyStaysInViewUntilTheReaderScrollsUp() {

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -54,6 +53,7 @@ import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.StatusPill
 import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSelectionContainer
 import dev.dsh.whale.ui.components.WhaleSheet
 import dev.dsh.whale.ui.components.WhaleTextField
 import dev.dsh.whale.ui.theme.WhaleTheme
@@ -101,7 +101,7 @@ fun ApprovalCard(
                 )
                 StatusPill(stringResource(R.string.session_waiting_on_you), WhaleTheme.colors.warning)
             }
-            SelectionContainer {
+            WhaleSelectionContainer {
                 Text(text = approvalSummaryOrDefault(prompt.summary), style = MaterialTheme.typography.bodyMedium)
             }
             if (localFailure != null) {

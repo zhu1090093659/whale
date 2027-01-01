@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -135,7 +134,7 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier, quiet: Boolean
     val blocks = rememberMarkdownBlocks(markdown)
     val prose = if (quiet) MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp, lineHeight = 21.sp, color = WhaleTheme.colors.textMuted) else null
     CompositionLocalProvider(LocalProse provides prose) {
-        SelectionContainer(modifier) {
+        WhaleSelectionContainer(modifier) {
             Column {
                 blocks.forEachIndexed { index, block ->
                     if (index > 0) Spacer(Modifier.height(gapBetween(blocks[index - 1], block) * if (quiet) 0.75f else 1f))
@@ -163,7 +162,7 @@ private fun rememberMarkdownBlocks(markdown: String): List<MarkdownBlock> {
 internal fun MarkdownDocument(markdown: String, state: LazyListState, modifier: Modifier = Modifier) {
     val blocks = rememberMarkdownBlocks(markdown)
     CompositionLocalProvider(LocalInsetWell provides true) {
-        SelectionContainer(modifier) {
+        WhaleSelectionContainer(modifier) {
             LazyColumn(state = state, contentPadding = PaddingValues(16.dp)) {
                 itemsIndexed(blocks, contentType = { _, block -> block::class }) { index, block ->
                     if (index > 0) Spacer(Modifier.height(gapBetween(blocks[index - 1], block)))

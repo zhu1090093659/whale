@@ -24,6 +24,7 @@ import dev.dsh.whale.session.model.RemoteSession
 import dev.dsh.whale.session.model.RosterEmpty
 import dev.dsh.whale.session.model.RosterGrouping
 import dev.dsh.whale.session.model.RosterOrdering
+import dev.dsh.whale.session.model.RosterScope
 import dev.dsh.whale.session.model.SlashCommandCatalog
 import dev.dsh.whale.session.model.SlashCommandItem
 import dev.dsh.whale.session.model.StepTiming
@@ -48,6 +49,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionUiLogicTest {
+    @Test fun rosterScopeRestoresStableChoicesWithoutTransientSearchOrFilters() {
+        val original = SessionRosterFilter(
+            needle = "do not persist", runningOnly = true, waitingOnly = true,
+            grouping = RosterGrouping.WORKSPACE, ordering = RosterOrdering.MANUAL,
+            hideBlank = true, hideSubagent = false,
+            manualOrder = listOf("b", "a"), collapsedSections = setOf("cwd:/work/a"),
+            collapsedParents = setOf("parent"),
+        )
+        val restored = SessionRosterFilter.fromScope(RosterScope.decode(original.scope.encoded()))
+        assertEquals(original.scope, restored.scope)
+        assertEquals("", restored.needle)
+        assertFalse(restored.runningOnly)
+        assertFalse(restored.waitingOnly)
+        assertEquals(RosterScope(), RosterScope.decode("not json"))
+        assertEquals(RosterGrouping.WORKSPACE_TREE, RosterScope.decode("{\"grouping\":\"future\"}").grouping)
+    }
+
+    @Test fun enteringWorkspaceTreeRevealsTheChildRowsThatMakeItDistinct() {
+        val flat = SessionRosterFilter(grouping = RosterGrouping.WORKSPACE, hideSubagent = true)
+        val tree = flat.withGrouping(RosterGrouping.WORKSPACE_TREE)
+        assertEquals(RosterGrouping.WORKSPACE_TREE, tree.grouping)
+        assertFalse(tree.hideSubagent)
+        assertFalse(tree.withGrouping(RosterGrouping.SINGLE).hideSubagent)
+        assertTrue(flat.withGrouping(RosterGrouping.SINGLE).hideSubagent)
+    }
+
     @Test fun waitingOnSubagentHighlightsParentAndKeepsInboxTarget() {
         val request = question(sessionId = "run", items = listOf(RemoteQuestion("1", "Proceed?")))
         val state = SessionState(sessions = listOf(session("p"), session("run", parentId = "p", origin = "subagent")),

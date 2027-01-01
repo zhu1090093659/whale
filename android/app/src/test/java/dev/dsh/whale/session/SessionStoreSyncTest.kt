@@ -10,6 +10,9 @@ import dev.dsh.whale.core.string
 import dev.dsh.whale.security.DeviceCredential
 import dev.dsh.whale.session.model.ApprovalPrompt
 import dev.dsh.whale.session.model.HistoryStatus
+import dev.dsh.whale.session.model.RosterGrouping
+import dev.dsh.whale.session.model.RosterOrdering
+import dev.dsh.whale.session.model.RosterScope
 import dev.dsh.whale.session.model.TranscriptGap
 import dev.dsh.whale.session.model.TranscriptItem
 import dev.dsh.whale.session.model.TranscriptRender
@@ -18,6 +21,7 @@ import dev.dsh.whale.session.wire.SessionBridge
 import java.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -210,6 +214,30 @@ internal class StoreHarness(
     fun close() {
         store.stop()
         scope.cancel()
+    }
+}
+
+class RosterScopeStoreTest {
+    @Test fun sameHostStorageRestoresRosterChoicesAcrossStoreRecreation() = runTest {
+        val h = StoreHarness(this)
+        try {
+            val scope = RosterScope(
+                grouping = RosterGrouping.WORKSPACE,
+                ordering = RosterOrdering.MANUAL,
+                hideBlank = true,
+                hideSubagent = false,
+                manualOrder = listOf("s2", "s1"),
+                collapsedSections = setOf("cwd:/work/a"),
+                collapsedParents = setOf("s1"),
+            )
+            h.store.saveRosterScope(scope)
+            val recreated = SessionStore(FakeSessionBridge(), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), kv = h.kv)
+            assertEquals(scope, recreated.loadRosterScope())
+            val otherHost = SessionStore(FakeSessionBridge(), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+            assertEquals(RosterScope(), otherHost.loadRosterScope())
+        } finally {
+            h.close()
+        }
     }
 }
 

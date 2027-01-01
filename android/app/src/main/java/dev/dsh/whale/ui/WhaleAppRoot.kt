@@ -59,6 +59,7 @@ import dev.dsh.whale.ui.session.HostSwitcherSheet
 import dev.dsh.whale.ui.session.SessionsRoute
 import dev.dsh.whale.ui.session.linkColor
 import dev.dsh.whale.ui.session.linkLabel
+import dev.dsh.whale.ui.settings.FrameLogDialog
 import dev.dsh.whale.ui.settings.MultiHostOverviewSettingsScreen
 import dev.dsh.whale.ui.settings.SettingsHome
 import dev.dsh.whale.ui.settings.SettingsHomeState
@@ -97,6 +98,7 @@ fun WhaleAppRoot(
         var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
         var opsPage by rememberSaveable { mutableStateOf<SettingsOpsDestination?>(null) }
         var switching by remember { mutableStateOf(false) }
+        var showFrameLog by remember { mutableStateOf(false) }
         var returnToRoster by rememberSaveable { mutableStateOf(false) }
         var hostParents by rememberSaveable { mutableStateOf(emptyList<SettingsPage>()) }
         val homeScroll = rememberScrollState()
@@ -288,6 +290,7 @@ fun WhaleAppRoot(
                             onOpenPrivacy = { openOAuth(services.serviceAddresses.accountService.trimEnd('/') + "/legal/privacy") },
                             onCheckUpdates = { services.core.updates.openFromSettings() },
                             onToggleAutoUpdate = { services.core.updates.setAutoCheckEnabled(it) },
+                            onOpenFrameLog = { showFrameLog = true },
                         )
                         settingsPage == SettingsPage.HOSTS -> MultiHostOverviewSettingsScreen(
                             onBack = ::closeSettingsPage, management = true, onOpenSettings = ::openHostChild,
@@ -311,6 +314,7 @@ fun WhaleAppRoot(
                             pairingHooks = services.pairingAttemptHooks(),
                         )
                     }
+                    if (showFrameLog) FrameLogDialog(log = services.core.log, onDismiss = { showFrameLog = false })
                     (if (settingsPage.isAccount) settingsPage else accountPage)?.let { shownAccountPage ->
                         val shown = settingsPage.isAccount
                         Box(if (shown) Modifier.fillMaxSize() else Modifier.size(0.dp)) {

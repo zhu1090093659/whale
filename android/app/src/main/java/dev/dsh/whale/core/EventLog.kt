@@ -1,6 +1,9 @@
 package dev.dsh.whale.core
 
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +17,18 @@ import kotlinx.serialization.json.put
 
 data class EventRecord(val at: Instant, val tag: String, val message: String)
 data class TrafficSummary(val receivedBytes: Long, val sentBytes: Long, val receivedFrames: Long, val sentFrames: Long)
+
+internal object EventLogText {
+    fun line(record: EventRecord, zone: ZoneId = ZoneId.systemDefault()): String =
+        timestamp(record.at, zone) + "  " + record.tag + "  " + record.message
+
+    fun copyText(records: List<EventRecord>, zone: ZoneId = ZoneId.systemDefault()): String =
+        records.joinToString("\n") { line(it, zone) }
+
+    private fun timestamp(at: Instant, zone: ZoneId): String = FORMATTER.withZone(zone).format(at)
+
+    private val FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
+}
 
 class EventLog(private val capacity: Int = 500) {
     private val receivedBytes = AtomicLong()
@@ -32,6 +47,11 @@ class EventLog(private val capacity: Int = 500) {
         val clean = redactSecrets(message)
         val bounded = if (clean.length > MAX_MESSAGE_CHARS) clean.take(MAX_MESSAGE_CHARS) + "… <${clean.length - MAX_MESSAGE_CHARS} chars omitted>" else clean
         _records.update { (it + EventRecord(Instant.now(), tag, bounded)).takeLast(capacity) }
+    }
+
+    /** Keeps in-flight request metadata so a later response is still redacted correctly. */
+    fun clear() {
+        _records.value = emptyList()
     }
 
     fun received(frame: String, byteCount: Int = frame.toByteArray().size) {

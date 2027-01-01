@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -60,6 +59,7 @@ import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.StatusPill
 import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSelectionContainer
 import dev.dsh.whale.ui.components.WhaleSheet
 import dev.dsh.whale.ui.components.WhaleTextField
 import dev.dsh.whale.ui.theme.WhaleTheme
@@ -108,7 +108,7 @@ internal fun ApprovalWithContextCard(
                 )
                 StatusPill(stringResource(R.string.session_waiting_on_you), WhaleTheme.colors.warning)
             }
-            SelectionContainer { Text(text = approvalSummaryOrDefault(prompt.summary), style = MaterialTheme.typography.bodyMedium) }
+            WhaleSelectionContainer { Text(text = approvalSummaryOrDefault(prompt.summary), style = MaterialTheme.typography.bodyMedium) }
             prompt.reason?.takeIf { it.isNotBlank() }?.let { reason ->
                 Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

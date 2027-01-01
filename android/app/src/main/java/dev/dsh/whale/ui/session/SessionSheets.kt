@@ -1212,7 +1212,7 @@ internal fun ThreadsSheet(
                         formatElapsed(thread.elapsedMillis(System.currentTimeMillis())),
                     )
                     SectionCard(onClick = { onDismiss(); onOpenSession(thread.childId) }) {
-                        ListRow(thread.title, icon = WhaleIcons.Agent, subtitle = meta.joinToString(" · "), chevron = true,
+                        ListRow(subagentThreadTitle(thread), icon = WhaleIcons.Agent, subtitle = meta.joinToString(" · "), chevron = true,
                             trailing = { StatusPill(subagentStateLabel(thread.state), hue, live = thread.state == SubagentThread.State.RUNNING) })
                     }
                 }

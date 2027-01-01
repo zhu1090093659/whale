@@ -950,6 +950,7 @@ internal class TranscriptController(
                         updateState { s ->
                             s.copy(
                                 olderHistoryNote = null,
+                                historyPageEpoch = s.historyPageEpoch + 1,
                                 canLoadOlderHistory = pager.hasMore && !pager.unsupported,
                             )
                         }

@@ -489,4 +489,9 @@
     <string name="connection_traffic_value">↓ %1$s  ↑ %2$s</string>
     <string name="connection_unpair_title">Unpair this phone?</string>
     <string name="connection_unpair_message">This phone loses access to the host. Pair again to restore it.</string>
+    <string name="connection_copy_log">Copy</string>
+    <string name="connection_clear_log">Clear</string>
+    <string name="connection_log_copied">Copied</string>
+    <string name="connection_no_log_records">No diagnostic log records yet.</string>
+    <string name="session_subagent_fallback_title">Subagent session</string>
 </resources>

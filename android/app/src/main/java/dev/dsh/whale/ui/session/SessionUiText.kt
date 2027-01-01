@@ -4,6 +4,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import dev.dsh.whale.R
 import dev.dsh.whale.session.model.SessionStrings
+import dev.dsh.whale.session.model.SubagentThread
+
+@Composable
+internal fun subagentThreadTitle(thread: SubagentThread): String =
+    thread.label?.takeIf { it.isNotBlank() } ?: stringResource(R.string.session_subagent_fallback_title)
 
 // Domain objects keep stable English values for protocol and JVM tests. Compose resolves the copy shown to people.
 @Composable
