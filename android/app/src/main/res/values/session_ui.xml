@@ -444,7 +444,6 @@
     <string name="connection_route_kind">Active route</string>
     <string name="connection_route_direct">Direct via WSS</string>
     <string name="connection_route_quic">QUIC direct</string>
-    <string name="connection_route_webrtc">WebRTC direct</string>
     <string name="connection_route_udp">UDP direct</string>
     <string name="connection_route_tcp">TCP direct</string>
     <string name="connection_route_edge">Regional relay</string>

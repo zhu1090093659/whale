@@ -77,16 +77,8 @@ enum AutoDirectConfig {
   static let defaultStunServers: [(host: String, port: UInt16)] = [
     ("stun.cloudflare.com", 3478),
     ("stun.l.google.com", 19302),
-    ("stun1.l.google.com", 19302),
     ("stun.miwifi.com", 3478),
     ("stun.chat.bilibili.com", 3478),
-    ("stun.hitv.com", 3478),
-    ("stun.douyucdn.cn", 18000),
-    ("stun.nextcloud.com", 443),
-    ("stun.voip.blackberry.com", 3478),
-    ("stun.hot-chilli.net", 3478),
-    ("stun.voipbuster.com", 3478),
-    ("stun.sipnet.net", 3478),
   ]
   static let backoffSeconds: [Int] = [3, 6, 12, 24, 45, 60]
   static let wanSymmetricBackoffSeconds: [Int64] = [60, 180, 300]
@@ -570,7 +562,7 @@ private final class AutoSocket: @unchecked Sendable {
     for (_, ip, port) in box.snapshot().sorted(by: { $0.0 < $1.0 }) {
       if seen.insert(ip).inserted {
         targets.append((ip, port))
-        if targets.count >= 12 { break }
+        if targets.count >= 4 { break }
       }
     }
     return targets

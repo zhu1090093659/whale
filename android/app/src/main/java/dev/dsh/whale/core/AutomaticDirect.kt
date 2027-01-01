@@ -35,16 +35,8 @@ internal const val AUTO_SOCKET_BUFFER_BYTES = 262_144
 internal val DEFAULT_STUN_SERVERS: List<Pair<String, Int>> = listOf(
     "stun.cloudflare.com" to 3478,
     "stun.l.google.com" to 19302,
-    "stun1.l.google.com" to 19302,
     "stun.miwifi.com" to 3478,
     "stun.chat.bilibili.com" to 3478,
-    "stun.hitv.com" to 3478,
-    "stun.douyucdn.cn" to 18000,
-    "stun.nextcloud.com" to 443,
-    "stun.voip.blackberry.com" to 3478,
-    "stun.hot-chilli.net" to 3478,
-    "stun.voipbuster.com" to 3478,
-    "stun.sipnet.net" to 3478,
 )
 private val AUTO_BACKOFF_SECONDS = intArrayOf(3, 6, 12, 24, 45, 60)
 private val WAN_SYMMETRIC_BACKOFF_SECONDS = intArrayOf(60, 180, 300)
@@ -310,7 +302,7 @@ internal class AutomaticDirect(
                         }.getOrNull()
                     }
                 }
-            }.awaitAll().filterNotNull().distinctBy { it.address.hostAddress }.take(12)
+            }.awaitAll().filterNotNull().distinctBy { it.address.hostAddress }.take(4)
         }
     }
 

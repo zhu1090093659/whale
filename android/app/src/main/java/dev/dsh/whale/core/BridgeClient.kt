@@ -173,7 +173,6 @@ class BridgeClient(
     ) {
         @Volatile var rttMillis: Long = 0L
         @Volatile var bond: RouteBond? = null
-        @Volatile var webRtc: WebRtcDirect? = null
         @Volatile var bondNegotiating: Boolean = false
         @Volatile var bondUnavailable: Boolean = false
         val earlyBondFrames = ArrayDeque<String>()
@@ -1112,12 +1111,10 @@ class BridgeClient(
                     }
                 }
             }
-            val webRtcAllowed = edgeContext != null && ProtocolV1.Capability.WEBRTC in c.peerCapabilities
-            if (!RouteBond.hasAlternatePaths(offer, allowLoopbackCandidates, standby, direct, discover, webRtcAllowed)) {
+            if (!RouteBond.hasAlternatePaths(offer, allowLoopbackCandidates, standby, direct, discover)) {
                 c.bondUnavailable = true
                 return
             }
-            var installedBond: RouteBond? = null
             synchronized(writerLock) {
                 if (active !== c || !c.writerActive || c.closed.isCompleted || c.bond != null || _routeMode.value != RouteMode.AUTO) return
                 fun mayKeepDirect() = active === c && c.writerActive && !c.closed.isCompleted &&
@@ -1190,27 +1187,12 @@ class BridgeClient(
                         return
                     }
                     c.bond = bond
-                    installedBond = bond
                     bond.start()
                     while (c.earlyBondFrames.isNotEmpty()) {
                         bond.primaryReceive(c.earlyBondFrames.removeFirst())
                     }
                     c.bondNegotiating = false
                 }
-            }
-            if (installedBond != null && webRtcAllowed && edgeContext != null && offer["webrtc"]?.toString() == "true") {
-                val directWebRtc = WebRtcDirect(
-                    edgeContext, installedBond, WebRtcDirect.iceServers(customStunServersProvider()),
-                    maySignal = { active === c && c.bond === installedBond && c.writerActive && c.open && !c.closed.isCompleted },
-                    log = { reason -> log.write("LINK", reason) },
-                )
-                val start = synchronized(writerLock) {
-                    if (active !== c || !c.writerActive || c.closed.isCompleted || c.webRtc != null) false
-                    else { c.webRtc = directWebRtc; true }
-                }
-                if (start) scope.launch {
-                    directWebRtc.start { payload -> requestOn(c, ProtocolV1.Method.TRANSPORT_WEBRTC, payload) }
-                } else directWebRtc.close()
             }
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) {
@@ -2268,8 +2250,6 @@ class BridgeClient(
             connection.bondNegotiating = false
             connection.earlyBondFrames.clear()
         }
-        connection.webRtc?.close()
-        connection.webRtc = null
         connection.bond?.close()
         cleanupSecureState(connection)
         connection.aeadSession?.close()
