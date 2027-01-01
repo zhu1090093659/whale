@@ -31,6 +31,7 @@ object ProtocolV1 {
         const val AGENTS = "agents.v1"
         const val APPROVALS = "approvals.v1"
         const val FRAME_DEFLATE = "frame.deflate.v1"
+        const val FRAME_PACKET = "frame.packet.v1"
         const val FORK = "session.fork.v1"
         const val COMMANDS = "commands.v1"
         const val WORKSPACE = "workspace.v1"
@@ -81,7 +82,7 @@ object ProtocolV1 {
         Capability.SEARCH, Capability.SESSION_FILE_REFERENCES, Capability.PROMPT_FILE,
         Capability.HOST_OPS, Capability.JOBS_OUTPUT, Capability.JOBS_KILL,
         Capability.SCHEDULE, Capability.FILES_READ, Capability.DIAGNOSTICS,
-        Capability.TERMINAL,
+        Capability.TERMINAL, Capability.FRAME_PACKET,
     )
 
     val helloPayload: JsonObject = buildHelloPayload(clientCapabilities)

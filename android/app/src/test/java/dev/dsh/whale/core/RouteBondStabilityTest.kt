@@ -191,6 +191,37 @@ class RouteBondStabilityTest {
         }
     }
 
+    @Test fun delayedReceiptOnPrimaryKeepsSessionAndRetriesSamePacket() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val sends = CopyOnWriteArrayList<String>()
+        val failed = AtomicBoolean(false)
+        val bond = RouteBond(
+            parent = scope, offer = offer, context = null, localTest = true,
+            standby = false, directDialer = null,
+            primarySend = { raw -> sends.add(raw); true },
+            deliver = {}, fail = { failed.set(true) }, report = { _, _ -> },
+            waitingTimeoutMs = 150L,
+        )
+        try {
+            bond.start()
+            assertTrue(bond.send("{\"preset\":true}"))
+            waitUntil { sends.any { it.startsWith("W1.d.") } }
+            val first = sends.first { it.startsWith("W1.d.") }
+            val sequence = first.split('.', limit = 5)[2].toLong()
+            // A large ordered frame can delay the receipt far beyond this test's window.
+            waitUntil(timeoutMs = 2_500L) { sends.count { it.startsWith("W1.d.") } >= 2 }
+            assertFalse("a delayed receipt must not end the live primary session", failed.get())
+            val retries = sends.filter { it.startsWith("W1.d.") }
+            assertEquals("retries must not re-seal the RPC", 1, retries.toSet().size)
+            bond.primaryReceive(hostPacket("a", sequence))
+            delay(100)
+            assertFalse(failed.get())
+        } finally {
+            bond.close()
+            scope.cancel()
+        }
+    }
+
     @Test fun lanUdpConfirmationRetiresRedundantWanUdpLane() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val wanRetired = AtomicBoolean(false)

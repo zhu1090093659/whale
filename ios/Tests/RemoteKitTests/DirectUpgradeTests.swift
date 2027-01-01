@@ -1386,6 +1386,28 @@ struct DirectUpgradeTests {
     #expect(bond.lastFailureReason == "no-live-lane")
   }
 
+  @Test("A delayed primary receipt keeps the live session and retries the sealed packet")
+  func bondKeepsSessionWhilePrimaryReceiptIsDelayed() async throws {
+    let key = Data(repeating: 12, count: 32)
+    let secret = Base64URL.encode(key)
+    let offer: JSONValue = .object(["key": .string(secret), "edges": .array([.object([
+      "origin": .string("https://region.example.org"), "slot": .string(secret), "phone": .string(secret)
+    ])])])
+    let fake = FakeBridgeSocket(taskIdentifier: 78)
+    let createdBond = RouteBond(offer: offer, socket: fake, standby: false,
+      waitingTimeoutMs: 60, startEdge: { _, _ in [] })
+    let bond = try #require(createdBond)
+    defer { bond.stop() }
+    try bond.send("{sealed}")
+    // The receipt can sit behind a multi-megabyte ordered frame for longer than one window.
+    for _ in 0..<10 {
+      try await Task.sleep(for: .milliseconds(20))
+      _ = try bond.process(.tick)
+    }
+    #expect(bond.lastFailureReason == nil)
+    try bond.send("{after-delay}")
+  }
+
   @Test("activateBondIfNeeded single-flights, buffers early W1 frames and survives bad inner frame")
   func bridgeClientSingleFlightsBondAndSurvivesMalformedInnerFrame() async throws {
     let saved = OriginLedger.announcement()

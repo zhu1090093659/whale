@@ -290,22 +290,25 @@ internal class RouteBond(
         var localRepairBytes = LOCAL_REPAIR_BYTE_BUDGET
         for (entry in waiting.values) {
             if (now - entry.start > waitingTimeoutMs) {
-                // A lost alternate path must not tear down a live primary session. Re-send only
-                // the already sealed W1 packet on primary and give that copy a fresh deadline.
-                val fallback = primary.takeIf { it in lanes && it !== entry.lane } ?: return failWith("waiting-timeout")
-                val previous = entry.lane
-                if (!fallback.send(entry.raw)) return failWith("waiting-timeout")
-                if (previous in lanes) {
-                    previous.inflightBytes = (previous.inflightBytes - entry.raw.length).coerceAtLeast(0)
-                    previous.avoid = now + AVOID_BACKOFF_MS[previous.consecutiveAvoids.coerceIn(0, AVOID_BACKOFF_MS.lastIndex)]
-                    previous.consecutiveAvoids = minOf(AVOID_BACKOFF_MS.lastIndex, previous.consecutiveAvoids + 1)
+                // A delayed receipt is congestion, not session death: a multi-megabyte frame can
+                // hold the same ordered socket ahead of this acknowledgement. Move only the
+                // already sealed W1 packet to primary when possible; otherwise keep retrying it.
+                val fallback = primary.takeIf { it in lanes && it !== entry.lane }
+                if (fallback != null && fallback.send(entry.raw)) {
+                    val previous = entry.lane
+                    if (previous in lanes) {
+                        previous.inflightBytes = (previous.inflightBytes - entry.raw.length).coerceAtLeast(0)
+                        previous.avoid = now + AVOID_BACKOFF_MS[previous.consecutiveAvoids.coerceIn(0, AVOID_BACKOFF_MS.lastIndex)]
+                        previous.consecutiveAvoids = minOf(AVOID_BACKOFF_MS.lastIndex, previous.consecutiveAvoids + 1)
+                    }
+                    fallback.inflightBytes += entry.raw.length
+                    entry.lane = fallback
+                    entry.at = now
+                    entry.start = now
+                    entry.repaired = true
+                    continue
                 }
-                fallback.inflightBytes += entry.raw.length
-                entry.lane = fallback
-                entry.at = now
                 entry.start = now
-                entry.repaired = true
-                continue
             }
             val current = entry.lane
             if (current in lanes) {

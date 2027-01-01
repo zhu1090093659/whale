@@ -209,6 +209,7 @@ public actor BridgeClient {
   private var connectionFailure: BridgeRequestFailure?
   private var pairingBootstrapToken: String?
   private var aeadSession: BridgeAeadSession?
+  private var framePackets = FramePacketAssembler()
   private var aeadFailure: (any Error)?
   private var aeadConfirmSent = false
   private var declaredCapabilities: Set<String> = []
@@ -892,7 +893,7 @@ public actor BridgeClient {
     connectionGeneration &+= 1
     let generation = connectionGeneration
     activeWriterGeneration = upgradePolicy.rotateWriter()
-    sequence.reset(); declaredCapabilities = []; settledWriteNanos = nil; socketFailure = nil
+    sequence.reset(); declaredCapabilities = []; framePackets.reset(); settledWriteNanos = nil; socketFailure = nil
     activeOrigin = origin; activeRole = role; activeSocketPairedAuth = false
     activeRouteCandidate = legacyCandidate(forOrigin: origin, role: role)
     activeHostIdentity = nil
@@ -1128,7 +1129,7 @@ public actor BridgeClient {
   private func sealedHelloOffer(relay: Bool) -> SecureHelloOffer {
     var caps = ProtocolV1.clientCapabilities + [TransportCapabilityName.p2pV1, ProtocolV1.transportRoutesCapability,
                                                 ProtocolV1.Method.transportBond, ProtocolV1.directQUICCapability,
-                                                ProtocolV1.webRtcCapability]
+                                                ProtocolV1.webRtcCapability, ProtocolV1.framePacketCapability]
     if relay, !configuration.pinnedOrigin, !basePair.pinned { caps.append(ProtocolV1.autoDirectCapability) }
     return SecureHelloOffer(payload: ProtocolV1.helloPayload(capabilities: caps), capabilities: Set(caps), material: nil)
   }
@@ -1339,9 +1340,10 @@ public actor BridgeClient {
         let opened = try session.handleWireText(wire)
         for inner in opened.innerTexts {
           lastReceivedAtNanos = MonotonicClock.now()
+          guard let complete = unpackFrame(inner) else { continue }
           do {
-            let frame = try Envelope.decode(inner)
-            dispatchFrame(frame, byteCount: inner.utf8.count, socket: socket) { detail in log.write("RECV", detail) }
+            let frame = try Envelope.decode(complete)
+            dispatchFrame(frame, byteCount: complete.utf8.count, socket: socket) { detail in log.write("RECV", detail) }
           } catch {
             log.write("WARN", "undecodable bonded inner frame: \(error.localizedDescription)")
           }
@@ -1382,6 +1384,9 @@ public actor BridgeClient {
 
   private func makeSecureHelloOffer() -> SecureHelloOffer {
     var capabilities = ProtocolV1.clientCapabilities
+    if !capabilities.contains(ProtocolV1.framePacketCapability) {
+      capabilities.append(ProtocolV1.framePacketCapability)
+    }
     if !capabilities.contains(TransportCapabilityName.p2pV1) {
       capabilities.append(TransportCapabilityName.p2pV1)
     }
@@ -2923,7 +2928,7 @@ public actor BridgeClient {
     connectionFailure = nil; aeadFailure = nil; aeadSession = probed.aead; aeadConfirmSent = probed.aead?.ready == true
     routeHandshakeMs = rttMs; routeRoundTripMs = nil
     nextRouteRefreshAtMs = min(currentTimeMs() + 45_000, Int64(probed.helloReply["transport"]?.int("expiresAt") ?? 0) - 20_000)
-    sequence.reset(); declaredCapabilities = probed.capabilities; settledWriteNanos = nil; socketFailure = nil
+    sequence.reset(); framePackets.reset(); declaredCapabilities = probed.capabilities; settledWriteNanos = nil; socketFailure = nil
     dialHTTPStatus = nil; dialRelayFailure = nil; lastReceivedAtNanos = MonotonicClock.now()
     activeOrigin = target.origin; activeRole = target.role; activeWriterGeneration = newWriter
     activeCatalogEpoch = probed.catalogEpoch
@@ -3023,8 +3028,9 @@ public actor BridgeClient {
               throw SecureSessionError(.invalidFrame, "non-encrypted frame after secure.session.v1 Active", closeCode: inspection.closeCode)
             }
             let text = try codec.openText(data)
-            let frame = try Envelope.decode(text)
-            dispatchFrame(frame, byteCount: text.utf8.count, socket: socket) { _ in }
+            guard let complete = unpackFrame(text) else { continue }
+            let frame = try Envelope.decode(complete)
+            dispatchFrame(frame, byteCount: complete.utf8.count, socket: socket) { _ in }
           @unknown default:
             throw SecureSessionError(.invalidFrame, "unsupported WebSocket message kind after secure.session.v1 Active")
           }
@@ -3086,11 +3092,13 @@ public actor BridgeClient {
           }
           if outcome.becameReady, self.socket === socket { aeadConfirmSent = true }
           for inner in outcome.innerTexts {
-            do { let frame = try Envelope.decode(inner); dispatchFrame(frame, byteCount: inner.utf8.count, socket: socket) { detail in log.write("RECV", detail) } }
+            guard let complete = unpackFrame(inner) else { continue }
+            do { let frame = try Envelope.decode(complete); dispatchFrame(frame, byteCount: complete.utf8.count, socket: socket) { detail in log.write("RECV", detail) } }
             catch { log.write("WARN", "undecodable inner frame: \(error.localizedDescription)") }
           }
         } else {
-          do { let frame = try Envelope.decode(text); dispatchFrame(frame, byteCount: text.utf8.count, socket: socket) { detail in log.write("RECV", detail) } }
+          guard let complete = unpackFrame(text) else { continue }
+          do { let frame = try Envelope.decode(complete); dispatchFrame(frame, byteCount: complete.utf8.count, socket: socket) { detail in log.write("RECV", detail) } }
           catch { log.write("WARN", "undecodable frame: \(error.localizedDescription)") }
         }
       case .data(let compressed):
@@ -3099,8 +3107,12 @@ public actor BridgeClient {
           failAead(error, on: socket)
           throw error
         }
-        do { let d = try Envelope.decodeDeflated(compressed); dispatchFrame(d.frame, byteCount: d.utf8Data.count, socket: socket) { detail in log.write("RECV", "bytes=\(d.utf8Data.count) " + detail) } }
-        catch { log.write("WARN", "undecodable frame: \(error.localizedDescription)") }
+        do {
+          let inflated = try Envelope.inflate(compressed)
+          guard let complete = unpackFrame(inflated) else { continue }
+          let frame = try Envelope.decode(complete)
+          dispatchFrame(frame, byteCount: complete.utf8.count, socket: socket) { detail in log.write("RECV", "bytes=\(complete.utf8.count) " + detail) }
+        } catch { log.write("WARN", "undecodable frame: \(error.localizedDescription)") }
       @unknown default: log.write("WARN", "undecodable frame: unsupported WebSocket message kind")
       }
     }
@@ -3196,6 +3208,16 @@ public actor BridgeClient {
     dialRelayFailure = failure
     log.write("LINK", "socket ended by the relay (\(close != nil ? "delegate" : (record == nil ? "task" : "record"))): \(failure.summary)")
   }
+  /// A negotiated host may split or compress one JSON frame before AEAD. Reassemble only
+  /// authenticated plaintext here; the original envelope decoder still owns every field.
+  private func unpackFrame(_ text: String) -> String? {
+    do { return try framePackets.accept(text) }
+    catch {
+      log.write("WARN", "packet frame rejected: \(error.localizedDescription)")
+      return nil
+    }
+  }
+
   private func dispatchFrame(_ frame: ServerFrame, byteCount: Int, socket: any BridgeSocket, recordLog: (String) -> Void) {
     switch frame {
     case .response(let id, let ok, let result, let failure):

@@ -309,26 +309,26 @@ final class RouteBond {
       var localRepairBytes = Self.localRepairByteBudget
       for (n, var item) in waiting {
         if clock - item.start > waitingTimeoutMs {
-          // A lost direct copy must not tear down a live primary session. Resend only the
-          // already sealed W1 packet on primary and give that copy a fresh deadline.
-          guard item.lane != primary, let fallback = paths[primary], fallback.lane.send(item.packet) else {
-            lastFailureReason = "waiting-timeout"
-            throw BridgeClientError.disconnected
+          // A delayed receipt is congestion, not session death: a large ordered frame can hold
+          // this acknowledgement behind it. Move only the sealed W1 packet to primary when
+          // possible; otherwise keep retrying it instead of tearing down the live session.
+          if item.lane != primary, let fallback = paths[primary], fallback.lane.send(item.packet) {
+            if let previous = paths[item.lane] {
+              let size = item.packet.utf8.count
+              previous.inflightBytes = max(0, previous.inflightBytes - size)
+              let index = min(Self.avoidBackoffMs.count - 1, max(0, previous.consecutiveAvoids))
+              previous.avoid = clock + Self.avoidBackoffMs[index]
+              previous.consecutiveAvoids = min(Self.avoidBackoffMs.count - 1, previous.consecutiveAvoids + 1)
+            }
+            fallback.inflightBytes += item.packet.utf8.count
+            item.lane = primary
+            item.at = clock
+            item.start = clock
+            item.repaired = true
+            waiting[n] = item
+            continue
           }
-          if let previous = paths[item.lane] {
-            let size = item.packet.utf8.count
-            previous.inflightBytes = max(0, previous.inflightBytes - size)
-            let index = min(Self.avoidBackoffMs.count - 1, max(0, previous.consecutiveAvoids))
-            previous.avoid = clock + Self.avoidBackoffMs[index]
-            previous.consecutiveAvoids = min(Self.avoidBackoffMs.count - 1, previous.consecutiveAvoids + 1)
-          }
-          fallback.inflightBytes += item.packet.utf8.count
-          item.lane = primary
-          item.at = clock
           item.start = clock
-          item.repaired = true
-          waiting[n] = item
-          continue
         }
         let size = item.packet.utf8.count
         if let state = paths[item.lane] {

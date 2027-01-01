@@ -10,7 +10,7 @@ Status: implemented
 
 ## Decision
 
-在 [RouteBond.swift](../../../../ios/Sources/RemoteKit/RouteBond.swift)、[RouteBond.kt](../../../../android/app/src/main/java/dev/dsh/whale/core/RouteBond.kt) 与仓外 `dsh-web/packages/dsh-remote-bridge/src/host/bond.ts` 统一收窄故障边界：等待中的 W1 包超时且主路径仍可用时，只把**同一个已封存包**改发到主路径，标记原直连路径暂时避开，并给主路径一份新的确认窗口；包改走其他路径时也重新计时。只有主路径本身也无法发送或在完整等待窗口内仍无确认，或主路径已不存在时，才结束该多路径会话。
+在 [RouteBond.swift](../../../../ios/Sources/RemoteKit/RouteBond.swift)、[RouteBond.kt](../../../../android/app/src/main/java/dev/dsh/whale/core/RouteBond.kt) 与仓外 `dsh-web/packages/dsh-remote-bridge/src/host/bond.ts` 统一收窄故障边界：等待中的 W1 包超时且主路径仍可用时，只把**同一个已封存包**改发到主路径，标记原直连路径暂时避开，并给主路径一份新的确认窗口；包改走其他路径时也重新计时。只有主路径本身也无法发送或在完整等待窗口内仍无确认，或主路径已不存在时，才结束该多路径会话。后续现场日志表明，“主路径回执自身迟到”仍会命中此关闭条件；该行为已由[主路回执迟到修正](2027-01-01-waiting-receipt-keeps-session.md)进一步收窄，当前实现不再因单个 W1 回执超过等待窗结束会话。
 
 不重新生成 RPC，也不重新做 AEAD 封存；相同 W1 序号的重传由两端原有去重/有序窗口处理。AUTO 直连因此变成可撤回的加速路径，Cloudflare 或其他主中继继续承担控制、信令和最终保底。诊断在直连失败后应显示中继继续承载，而不是先断开主连接。
 

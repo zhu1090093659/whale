@@ -194,6 +194,7 @@ class BridgeClient(
         val sendLock = Any()
         @Volatile var paired: Boolean = false
         @Volatile var peerCapabilities: Set<String> = emptySet()
+        val framePackets = FramePacketAssembler()
         @Volatile var helloCompleted: Boolean = false
         @Volatile var offeredSecureSession: Boolean = false
         @Volatile var secureRendezvousCapable: Boolean = false
@@ -2052,8 +2053,12 @@ class BridgeClient(
                 }
                 try {
                     val text = Envelope.inflate(data)
-                    log.received(text, data.size)
-                    handle(Envelope.decode(text), connection)
+                    val complete = try { completeFrameText(text, connection) } catch (error: FramePacketException) {
+                        log.write("WARN", "packet frame rejected: ${error.message}")
+                        return
+                    } ?: return
+                    log.received(complete, data.size)
+                    handle(Envelope.decode(complete), connection)
                 } catch (error: Exception) {
                     log.write("WARN", error.message ?: "binary frame decode failed")
                     if (error is EnvelopeException.DirectionViolation) {
@@ -2137,11 +2142,20 @@ class BridgeClient(
     private fun sendInnerFrame(connection: SocketConnection, text: String): Boolean =
         if (connection.useAead) connection.aeadSession?.sendInner(text) ?: false else connection.socket.send(text)
 
+    private fun completeFrameText(text: String, connection: SocketConnection): String? =
+        connection.framePackets.accept(text)
+
     private fun handleInnerText(text: String, connection: SocketConnection) {
         if (connection.closed.isCompleted) return
-        log.received(text)
+        val complete = try { completeFrameText(text, connection) } catch (error: FramePacketException) {
+            log.write("WARN", "packet frame rejected: ${error.message}")
+            return
+        }
+        // A partial packet sequence is consumed here; no envelope is dispatched until complete.
+        if (complete == null) return
+        log.received(complete)
         try {
-            handle(Envelope.decode(text), connection)
+            handle(Envelope.decode(complete), connection)
         } catch (error: Exception) {
             log.write("WARN", error.message ?: "frame decode failed")
             if (error is EnvelopeException.DirectionViolation) {
@@ -2176,9 +2190,17 @@ class BridgeClient(
             terminate(connection, PathCandidateException("secure record rejected: $reason"))
             return
         }
-        log.received(text, data.size)
+        val complete = try { completeFrameText(text, connection) } catch (error: FramePacketException) {
+            val reason = "packet-frame-invalid"
+            log.write("WARN", "secure packet frame rejected: ${error.message}")
+            runCatching { webSocket.close(SecureSession.CLOSE_POLICY_VIOLATION, "policy violation") }
+            cleanupSecureState(connection)
+            terminate(connection, PathCandidateException("secure packet frame rejected: $reason"))
+            return
+        } ?: return
+        log.received(complete, data.size)
         try {
-            handle(Envelope.decode(text), connection)
+            handle(Envelope.decode(complete), connection)
         } catch (error: Exception) {
             log.write("WARN", "decrypted inner envelope rejected: ${error.javaClass.simpleName}")
             runCatching { webSocket.close(SecureSession.CLOSE_POLICY_VIOLATION, "policy violation") }

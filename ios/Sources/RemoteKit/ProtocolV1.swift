@@ -18,6 +18,7 @@ public enum ProtocolV1 {
   public static let agentsCapability = "agents.v1"
   public static let approvalsCapability = "approvals.v1"
   public static let frameDeflateCapability = "frame.deflate.v1"
+  public static let framePacketCapability = "frame.packet.v1"
   public static let snapshotSinceCapability = "session.snapshot.since.v1"
   public static let forkCapability = "session.fork.v1"
   public static let commandsCapability = "commands.v1"

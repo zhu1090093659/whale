@@ -15,6 +15,8 @@
 - 这不是两层物理 NAT，也不证明实际 STUN 服务、LAN、公网 IPv6、运营商或手机上的可达性。iOS 新增实现和测试在 Windows 仅作语法解析，仍需 Xcode 与物理设备验证。
 - 宿主自有隧道入口（[协议 §41.10](./protocol-v1.md)）：仓外桥在 `autoTunnel` 的隧道实际运行后，把每个当前 HTTPS 入口转为 WSS 的 `host` / tier 1 候选写入同一签名目录；快速隧道模式默认启动 2 个独立入口（`DSH_REMOTE_TUNNEL_COPIES` 可设为 1–3），停止或更换 URL 时以新代次撤回或替换。手工配置的 `trycloudflare.com` 与官方服务域名不由此放行。双端已有的签名候选解析、验签和 `RouteRacer` 路径按真实握手与往返时间选择入口；本次由 `dsh-remote-bridge` 的定向 Vitest 覆盖多入口、代次与域名边界，未用真实 Cloudflare 隧道或真机证明吞吐、阻断与切换。这里轮换有效主机名及其证书匹配的 SNI，不是伪装 SNI、固定边缘 IP 或两端 NAT 打洞。
 - 自动直连丢回执：双端与仓外宿主已把“某个 W1 包等待超时”的故障范围从整条会话收窄到该直连路径；同一条已封存包改走仍可用的主路径并重新计时，不重新发起 RPC。Android `RouteBondStabilityTest` 与宿主 `bond.spec.ts` 已覆盖该路径；真实 VPN、UDP 限速、丢回执后的界面表现仍待物理设备复验，见[决策记录](../.agents/notes/implemented/bug-fix/2026-12-31-udp-loss-keeps-primary-session.md)。
+- **加密前帧分片与压缩（2027-01-01）**：宿主在客户端声明并收到回显后，使用 `frame.packet.v1` 把超过 64 KiB 字符或可压缩的下行 JSON 逐帧压缩/分片；每片仍是独立加密并可单帧重传的普通文本，客户端在解密后重组。宿主定向与全量测试、Android 全量单测与 Lint、宿主类型检查和文档门禁通过；iOS 只改源码并补测试，Windows 未编译，运营商实网未验收。这是单向优化，不改变方法或协议 minor，见[协议 §41.12](protocol-v1.md)与[决策记录](../.agents/notes/implemented/feature/2027-01-01-frame-packets-and-compression.md)。
+- **主路回执迟到（2027-01-01）**：现场 Android 日志显示一个约 696 万字符的有序帧与一个业务快照超时后，W1 等待窗到期触发 `bond failed: waiting-timeout`，随后才关闭 WebRTC。双端与宿主现在都不再因单个回执超过等待窗关闭存活的会话；会继续补送同一条已封存包，只有窗口/资源、基础连接活性或策略边界失效才会结束。Android、宿主新增定向回归测试；iOS 只改源码并补测试，Windows 未编译。大帧仍可能让对应业务请求超时，分片/流控未在本项内解决，见[决策记录](../.agents/notes/implemented/bug-fix/2027-01-01-waiting-receipt-keeps-session.md)。
 
 ## WebRTC 辅助数据通道（2027-01-01）
 
