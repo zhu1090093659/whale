@@ -20,7 +20,7 @@ Status: implemented
   - Go 中继（`connectorSocket` 与下游连接）及边缘（`attach`、`front`）统一增加 20s Ping / 60s Pong 超时保活并加写锁保护；下游 `wsStream` 队列扩到 256 帧且满队列或超 16 MiB 时仅断开该慢流（`downstream-slow`），绝不阻塞宿主连接器；直连 QUIC 启用 15s `KeepAlivePeriod` 并增大收发流控窗口。
 - **极速打洞与智能选路**：
   - `BondTiming` 初始握手阶段（`last == 0`）采用 `[0, 40, 60, 100, 150, 250, 400, 600]` ms（首包立即发送，第 8 包后退避至 800ms）渐进高频突发，追踪窗口扩至 8；稳态（`last != 0`）保持既有 8s/3 次/`repairAfter` 契约不变。
-  - `AutomaticDirect` 在允许外部观测时并发查询多组公共 STUN（`stun.cloudflare.com:3478`、`stun.l.google.com:19302`、`stun.miwifi.com:3478`、`stun.chat.bilibili.com:3478` 及可选自建中继公网 IPv4 3478），并基于双样本识别锥形 NAT 与小步长（`±1..4`）线性对称 NAT 端口预测；`mode == "all"` 时并发启动 `lan`/`v6`/`wan` 预热与打洞（`mode == "lan"` 严格不发外部请求）；改用非 `connect()` 的 `sendto`/`recvfrom`（校验源地址和端口）与 256 KiB 收发缓冲、异步分片微 pacing；退避缩短为 `3s → 6s → 12s → 24s → 45s → 60s`。
+  - `AutomaticDirect` 在允许外部观测时并发查询多组公共 STUN（12 个内置公开 STUN（Cloudflare、Google、小米、哔哩哔哩、Nextcloud、HITV、斗鱼、BlackBerry、hot-chilli、VoIPBuster、SIPNET；端口 3478、19302、18000、443） 及可选自建中继公网 IPv4 3478），并基于双样本识别锥形 NAT 与小步长（`±1..4`）线性对称 NAT 端口预测；`mode == "all"` 时并发启动 `lan`/`v6`/`wan` 预热与打洞（`mode == "lan"` 严格不发外部请求）；改用非 `connect()` 的 `sendto`/`recvfrom`（校验源地址和端口）与 256 KiB 收发缓冲、异步分片微 pacing；退避缩短为 `3s → 6s → 12s → 24s → 45s → 60s`。
   - 修复自建公网中继不触发 `transport.auto-direct.v1` 的问题：只有 `tier == 0` 或非 legacy `tier == 1` 才视为已确认直连；建连完成即刻异步启动 `tryBond`/`activateBondIfNeeded`；`bondFailureCooldown` 由 60s 降到 15s 并在换网清零。
   - `RouteBond` 选路改为直连强优先（LAN UDP `-25`、WAN UDP/QUIC `-15`、TCP `-10`、region `+30`、primary `+45`），大于 12 KiB 且存在健康可靠路径时自动分流至可靠路径、仅剩 UDP 时仍无缝承载至 65536B；健康 UDP 单次原路快重传放宽到 8 KiB（每 tick 16 KiB / 4 包上限）；跨路避让改为 `1.5s → 3s → 6s → 10s` 阶梯并在收到新鲜确认后立即清零；LAN 自动 UDP 确认后自动退休冗余 WAN 自动 UDP。
   - **结构化诊断、自建 STUN 优先与拥塞/信令/省电加固（P0+P1 增量）**：

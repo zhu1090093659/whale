@@ -156,6 +156,7 @@ public actor BridgeClient {
   private var socket: (any BridgeSocket)?
   private var activeReader: Task<Void, Error>?
   private var bond: RouteBond?
+  private var webRtc: WebRtcDirect?
   private var bondFailureNanos: UInt64?
   private var bondPump: Task<Void, Never>?
   private var bondNegotiatingGeneration: UInt64?
@@ -456,6 +457,7 @@ public actor BridgeClient {
   static let readOnlyMethods: Set<String> = [
     ProtocolV1.Method.transportRoutes,
     ProtocolV1.Method.transportBond,
+    ProtocolV1.Method.transportWebRtc,
     ProtocolV1.Method.hello, ProtocolV1.Method.sessionList, ProtocolV1.Method.sessionTitles,
     ProtocolV1.Method.sessionSnapshot, ProtocolV1.Method.sessionHistory, ProtocolV1.Method.sessionHistoryDeep,
     ProtocolV1.Method.sessionPermissions, ProtocolV1.Method.sessionModels, ProtocolV1.Method.sessionAttachment,
@@ -641,7 +643,8 @@ public actor BridgeClient {
           upgradePolicy.allowsWrite(writerGeneration: writerLease)
     else { throw BridgeRequestFailure.notConnected }
     let generation = connectionGeneration
-    if method == ProtocolV1.Method.transportRoutes || method == ProtocolV1.Method.transportBond {
+    if method == ProtocolV1.Method.transportRoutes || method == ProtocolV1.Method.transportBond ||
+       method == ProtocolV1.Method.transportWebRtc {
       guard activeSocketPairedAuth, aeadSession?.ready == true,
             declaredCapabilities.contains(method), clientHelloCapabilities.contains(method)
       else { throw SecureBridgeError.secureSessionRequired }
@@ -1123,7 +1126,8 @@ public actor BridgeClient {
 
   private func sealedHelloOffer(relay: Bool) -> SecureHelloOffer {
     var caps = ProtocolV1.clientCapabilities + [TransportCapabilityName.p2pV1, ProtocolV1.transportRoutesCapability,
-                                                ProtocolV1.Method.transportBond, ProtocolV1.directQUICCapability]
+                                                ProtocolV1.Method.transportBond, ProtocolV1.directQUICCapability,
+                                                ProtocolV1.webRtcCapability]
     if relay, !configuration.pinnedOrigin, !basePair.pinned { caps.append(ProtocolV1.autoDirectCapability) }
     return SecureHelloOffer(payload: ProtocolV1.helloPayload(capabilities: caps), capabilities: Set(caps), material: nil)
   }
@@ -1170,9 +1174,6 @@ public actor BridgeClient {
     let direct = declaredCapabilities.contains(ProtocolV1.directQUICCapability)
     let discover = !standby && clientHelloCapabilities.contains(ProtocolV1.autoDirectCapability)
       && declaredCapabilities.contains(ProtocolV1.autoDirectCapability)
-    if !standby && !discover {
-      recordDirectDiagnostic(DirectDiagnostic(code: .capabilityMissing))
-    }
     bondNegotiatingGeneration = generation
     pendingEarlyBondFrames.removeAll()
     defer {
@@ -1188,6 +1189,12 @@ public actor BridgeClient {
       var options: [String: JSONValue] = ["standby": .bool(standby), "direct": .bool(direct)]
       if discover { options["auto"] = .bool(true) }
       let offer = try await request(ProtocolV1.Method.transportBond, payload: .object(options))
+      let webRtcAllowed = offer.bool("webrtc") == true &&
+        declaredCapabilities.contains(ProtocolV1.webRtcCapability) &&
+        clientHelloCapabilities.contains(ProtocolV1.webRtcCapability)
+      if !standby && !discover && !webRtcAllowed {
+        recordDirectDiagnostic(DirectDiagnostic(code: .capabilityMissing))
+      }
       if !standby {
         switch offer.string("auto") {
         case nil, "off": recordDirectDiagnostic(DirectDiagnostic(code: .hostPolicyOff))
@@ -1204,7 +1211,7 @@ public actor BridgeClient {
             bond == nil, (discover || networkGeneration == network), routeMode == .automatic, activeSocketPairedAuth else { return }
       guard let route = RouteBond(
         offer: offer, socket: current, standby: standby, allowDirect: direct,
-        allowAuto: discover, relayStunHost: relayHost,
+        allowAuto: discover, allowWebRtc: webRtcAllowed, relayStunHost: relayHost,
         customStunServers: stunServers, lowPowerMode: lowPower,
         onDiagnostic: { [weak self] diag in Task { await self?.recordDirectDiagnostic(diag) } }
       ) else {
@@ -1221,6 +1228,20 @@ public actor BridgeClient {
       bondPump = Task { [weak self] in
         for await event in events {
           guard !Task.isCancelled, let self, await self.consumeBond(event, generation: generation) else { return }
+        }
+      }
+      if webRtcAllowed, self.webRtc == nil {
+        let directWebRtc = WebRtcDirect(iceServers: Self.webRtcIceServers(custom: stunServers))
+        directWebRtc.onLaneOpened = { lane in route.adopt(lane) }
+        directWebRtc.onLaneClosed = { id in route.drop(id) }
+        directWebRtc.onLaneMessage = { id, packet in route.receiveLane(id, packet) }
+        self.webRtc = directWebRtc
+        directWebRtc.start { [weak self] payload in
+          guard let self else { throw BridgeClientError.disconnected }
+          guard await self.canSignalWebRtc(generation: generation, network: network) else {
+            throw BridgeClientError.disconnected
+          }
+          return try await self.request(ProtocolV1.Method.transportWebRtc, payload: payload)
         }
       }
     } catch {
@@ -1284,6 +1305,19 @@ public actor BridgeClient {
     return try await request(ProtocolV1.Method.transportBond, payload: .object(["exchange": query]))
   }
 
+  private func canSignalWebRtc(generation: UInt64, network: UInt64) -> Bool {
+    !stopped && generation == connectionGeneration && network == networkGeneration &&
+      activeSocketPairedAuth && socket != nil && bond != nil && aeadSession?.ready == true
+  }
+
+  private static func webRtcIceServers(custom: [StunEndpoint]) -> [RTCIceServer] {
+    var seen = Set<String>()
+    let defaults = AutoDirectConfig.defaultStunServers.map { StunEndpoint(host: $0.host, port: $0.port) }
+    return (defaults + custom).filter { endpoint in
+      seen.insert(endpoint.host.lowercased() + ":" + String(endpoint.port)).inserted
+    }.prefix(12).map { RTCIceServer(urlStrings: ["stun:\($0.host):\($0.port)"]) }
+  }
+
   private func consumeBond(_ event: BondEvent, generation: UInt64) -> Bool {
     guard !stopped, generation == connectionGeneration, let socket, let bond, let session = aeadSession else { return false }
     do {
@@ -1337,6 +1371,9 @@ public actor BridgeClient {
     var capabilities = ProtocolV1.clientCapabilities
     if !capabilities.contains(TransportCapabilityName.p2pV1) {
       capabilities.append(TransportCapabilityName.p2pV1)
+    }
+    if !capabilities.contains(ProtocolV1.webRtcCapability) {
+      capabilities.append(ProtocolV1.webRtcCapability)
     }
     let material = currentSecureMaterial(hostIdentityHint: nil)
     var secureMaterial: HelloSecureMaterial?
@@ -1424,6 +1461,7 @@ public actor BridgeClient {
   }
 
   private func clearSecureSessionState() {
+    webRtc?.close(); webRtc = nil
     bond?.stop(); bond = nil; bondPump?.cancel(); bondPump = nil
     bondNegotiatingGeneration = nil
     bondUnavailableGeneration = nil

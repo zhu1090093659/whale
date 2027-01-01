@@ -9,7 +9,7 @@ func primaryCloseAllowsAlternatePath(_ code: Int?) -> Bool {
 }
 
 struct BondLane: Sendable {
-  enum Kind: String, Sendable { case primary, region, udp, tcp, quic }
+  enum Kind: String, Sendable { case primary, region, udp, tcp, quic, webrtc }
   let id = UUID()
   let kind: Kind
   let send: @Sendable (String) -> Bool
@@ -91,7 +91,7 @@ final class RouteBond {
   private var now: Int64 { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
 
   init?(offer: JSONValue, socket: any BridgeSocket, standby: Bool, allowDirect: Bool = false,
-        allowAuto: Bool = false, relayStunHost: String? = nil,
+        allowAuto: Bool = false, allowWebRtc: Bool = false, relayStunHost: String? = nil,
         customStunServers: [StunEndpoint] = [],
         lowPowerMode: @escaping @Sendable () -> Bool = { false },
         onDiagnostic: (@Sendable (DirectDiagnostic) -> Void)? = nil,
@@ -108,7 +108,8 @@ final class RouteBond {
     let direct = allowDirect ? DirectQUIC(offer["direct"]) : nil
     let mode = offer.string("auto")
     let discovery = allowAuto && !standby && (mode == "lan" || mode == "all") ? mode : nil
-    guard !edges.isEmpty || direct != nil || discovery != nil else { return nil }
+    let webRtc = allowWebRtc && offer.bool("webrtc") == true
+    guard !edges.isEmpty || direct != nil || discovery != nil || webRtc else { return nil }
     autoMode = discovery
     key = SymmetricKey(data: bytes)
     let (stream, events) = AsyncStream.makeStream(of: BondEvent.self, bufferingPolicy: .unbounded)
@@ -183,6 +184,10 @@ final class RouteBond {
     paths.removeValue(forKey: primary)
     return best(0) != nil
   }
+  // The WebRTC adapter runs on native threads; AsyncStream is the only safe entry into this state.
+  func adopt(_ lane: BondLane) { events.yield(.up(lane)) }
+  func drop(_ id: UUID) { events.yield(.down(id)) }
+  func receiveLane(_ id: UUID, _ packet: String) { events.yield(.receive(id, packet)) }
   func primaryReceive(_ packet: String) { events.yield(.receive(primary, packet)) }
 
   private func packet(_ type: String, _ n: Int, _ body: String = "") -> String {
@@ -194,6 +199,7 @@ final class RouteBond {
     switch lane.kind {
     case .udp: lane.isLAN ? -25 : -15
     case .quic: -15
+    case .webrtc: -20
     case .tcp: -10
     case .region: 30
     case .primary: 45
@@ -206,7 +212,8 @@ final class RouteBond {
     for s in paths.values {
       let lane = s.lane
       if lane.id == except || (lane.id != primary && (s.timing.last == 0 || clock - s.timing.last > 25_000)) { continue }
-      if lane.kind == .udp && size > lane.datagramLimit || lane.kind == .tcp && size > 65536 { continue }
+      if lane.kind == .udp && size > lane.datagramLimit || lane.kind == .tcp && size > 65536 ||
+         lane.kind == .webrtc && size > lane.datagramLimit { continue }
       eligible.append(s)
     }
     let hasHealthyReliable = eligible.contains {
@@ -287,6 +294,10 @@ final class RouteBond {
             onDiagnostic?(DirectDiagnostic(code: .mappingExpired))
           }
           paths.removeValue(forKey: id); continue
+        }
+        if s.lane.kind == .webrtc, clock - max(s.timing.last, s.born) > 45000 {
+          s.inflightBytes = 0
+          paths.removeValue(forKey: id); s.lane.retire?(); continue
         }
         if s.timing.probeDue(clock, lowPower: lowPower) { probe(id) }
       }

@@ -110,7 +110,7 @@ Team Hub 是可选的云端服务，用来共享工单。收件箱汇总指派�
 
 - **一次性配对**：宿主签发的令牌 30 秒有效、只能用一次。手机对 P-256 挑战签名后，拿到自己的、可撤销的设备令牌。
 - **扫码自动直连**：扫描公网配对二维码，保留自动选择。配套桥和手机会依次尝试同网段、公网 IPv6 和 IPv4 打洞的加密 UDP 直连。不用另配证书、端口映射或安装额外进程。保留中继用于信令与回退。这条路径不是 QUIC；仅局域网二维码不能提供外网访问。
-- **地址发现与隐私**：IPv4 观测默认使用 `stun.cloudflare.com:3478`。该服务可见源 IP、端口和随机事务标识，不接收凭据或消息。在宿主桥设置 `DSH_REMOTE_AUTO_DIRECT=lan` 可限制到局域网，`off` 禁用本扩展。适用边界见[传输状态](docs/transport-implementation-status.md)。
+- **地址发现与隐私**：IPv4 观测默认自动使用内置的 12 个公开 STUN 服务器（Cloudflare、Google、小米、哔哩哔哩、Nextcloud、HITV、斗鱼、BlackBerry、hot-chilli、VoIPBuster、SIPNET，端口覆盖 3478、19302、18000、443）。该服务可见源 IP、端口和随机事务标识，不接收凭据或消息。在宿主桥设置 `DSH_REMOTE_AUTO_DIRECT=lan` 可限制到局域网，`off` 禁用本扩展。适用边界见[传输状态](docs/transport-implementation-status.md)。
 - **签名线路**：配套桥开启 `lanBind` 并获得公网地址后，一次扫码可同时保存局域网与备用公网线路。已配对手机从加密连接获取签名直连地址，条件允许时自动升级。设置 → 连接与诊断可查看实际线路、加密状态和耗时，或暂时限定线路。仅有局域网地址时，离家后仍需公网入口。
 - **可选并行路径**：已配对手机可通过[宿主本机的 QUIC 监听器](Server/edge/README.md)直达电脑，也可用认证 UDP、TCP 同时拨出与区域回退。直连 QUIC 需要可达 UDP 端口、可信证书与相应系统能力。自建 [Rendezvous 副本](Server/go/README.md)可用 PostgreSQL 共享租约、签名目录与令牌摘要。
 - **密钥留在设备上**：设备支持时，签名密钥存于 Secure Enclave 或 Android Keystore；设备令牌存于 Keychain 或由 Keystore 包装加密的存储。

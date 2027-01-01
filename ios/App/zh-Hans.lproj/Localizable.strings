@@ -1425,6 +1425,7 @@
 "Active route" = "当前线路";
 "Direct via WSS" = "公网直连";
 "QUIC direct" = "QUIC 直连";
+ "WebRTC direct" = "WebRTC 直连";
 "UDP direct" = "UDP 直连";
 "TCP direct" = "TCP 直连";
 "Regional relay" = "区域中继";

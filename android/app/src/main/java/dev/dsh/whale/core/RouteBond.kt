@@ -121,6 +121,7 @@ internal class RouteBond(
         return queue.trySend { primary.inflightBytes = 0; lanes.remove(primary); tick() }.isSuccess
     }
     fun primaryReceive(raw: String) = receive(primary, raw)
+    fun attach(lane: BondLane) = up(lane)
     fun receive(lane: BondLane, raw: String) {
         if (raw.length <= 10 * 1024 * 1024) queue.trySend { accept(lane, raw) }
     }
@@ -210,6 +211,7 @@ internal class RouteBond(
     private fun laneWeight(lane: BondLane): Long = when (lane.kind) {
         "udp" -> if (lane.lan) -25L else -15L
         "quic" -> -15L
+        "webrtc" -> -20L
         "tcp" -> -10L
         "region" -> 30L
         else -> 45L
@@ -218,7 +220,8 @@ internal class RouteBond(
         val now = now()
         if (standby && except !== primary && primary in lanes && primary.avoid <= now) return primary
         val eligible = lanes.filter { it !== except && (it === primary || it.last != 0L && now - it.last < 25000) &&
-            (it.kind != "udp" || raw.length <= it.datagramLimit) && (it.kind != "tcp" || raw.length <= 65536)
+            (it.kind != "udp" || raw.length <= it.datagramLimit) && (it.kind != "tcp" || raw.length <= 65536) &&
+            (it.kind != "webrtc" || raw.length <= it.datagramLimit)
         }
         val hasHealthyReliable = eligible.any {
             it.kind != "udp" && it.avoid <= now && !it.timing.suspect(now)
@@ -256,7 +259,11 @@ internal class RouteBond(
         val now = now()
         val canExchange = hasReliableSignalingPath(now)
         lanes.removeAll { lane ->
-            if (canExchange && lane.retire != null && lane.timing.suspect(now) && now - lane.last >= 12_000) {
+            if (lane.kind == "webrtc" && now - maxOf(lane.last, lane.born) > 45_000) {
+                lane.inflightBytes = 0
+                lane.retire?.invoke()
+                true
+            } else if (canExchange && lane.retire != null && lane.timing.suspect(now) && now - lane.last >= 12_000) {
                 lane.inflightBytes = 0
                 onDiagnostic(DirectDiagnostic(DirectStatusCode.MAPPING_EXPIRED))
                 lane.retire.invoke()
@@ -353,12 +360,14 @@ internal class RouteBond(
             standby: Boolean,
             directDialer: DirectDialer?,
             allowAuto: Boolean,
+            allowWebRtc: Boolean = false,
         ): Boolean {
             val hasEdges = offer.array("edges").orEmpty().take(3).any { BondEdge.parse(it as? JsonObject, localTest) != null }
             val hasDirect = directDialer != null && DirectTarget.parse(offer.obj("direct"), localTest) != null
             val auto = offer.string("auto")
             val hasAuto = allowAuto && !standby && (auto == "lan" || auto == "all")
-            return hasEdges || hasDirect || hasAuto
+            val hasWebRtc = allowWebRtc && offer["webrtc"]?.toString() == "true"
+            return hasEdges || hasDirect || hasAuto || hasWebRtc
         }
     }
 }

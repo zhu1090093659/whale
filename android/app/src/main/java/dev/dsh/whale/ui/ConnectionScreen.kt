@@ -156,6 +156,7 @@ internal fun RouteDetails(route: ActiveRoute?, mode: RouteMode, onMode: (RouteMo
     route?.let { active ->
         val label = when {
             active.carrier == "quic" -> R.string.connection_route_quic
+            active.carrier == "webrtc" -> R.string.connection_route_webrtc
             active.carrier == "udp" -> R.string.connection_route_udp
             active.carrier == "tcp" -> R.string.connection_route_tcp
             active.carrier == "region" -> R.string.connection_route_edge

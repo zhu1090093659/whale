@@ -125,6 +125,8 @@ dependencies {
         implementation("com.google.android.gms:play-services-tasks:18.2.0")
     }
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Direct media-free ICE/DTLS/SCTP path. WebRTC is only a W1 alternate carrier, never the pairing trust root.
+    implementation("io.github.webrtc-sdk:android:137.7151.05")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 

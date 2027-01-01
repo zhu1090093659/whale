@@ -600,6 +600,7 @@ struct OriginView: View {
       if let tier = route.tier, model.store.link.isLive {
         let name: String = switch route.carrier {
         case "quic": String(localized: "QUIC direct")
+        case "webrtc": String(localized: "WebRTC direct")
         case "udp": String(localized: "UDP direct")
         case "tcp": String(localized: "TCP direct")
         case "region": String(localized: "Regional relay")

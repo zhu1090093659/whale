@@ -8,13 +8,22 @@
 
 [协议 §41.9](./protocol-v1.md)与[架构决定](../.agents/notes/implemented/architecture/2026-12-30-automatic-device-direct.md)只取代下方关于必须部署区域节点或同机 QUIC 监听器才能尝试打洞的限制。默认保留中继，支持空的签名地址目录。使用中继公网码完成配对，保持自动选择，打开会话产生业务流量；诊断显示「UDP 直连」才说明相应消息走了这条路径。无需 `lanBind`、域名、端口映射、额外证书或 `whale-edge`。
 
-- 双端按同网段、原生公网 IPv6、STUN 辅助 IPv4 打洞的顺序尝试，原生 QUIC 仍是独立选项。默认第三方 `stun.cloudflare.com:3478` 可看到源 IP、端口和随机事务标识，不接收设备凭据及消息。宿主设置 `DSH_REMOTE_AUTO_DIRECT=lan` 只允许局域网自动 UDP，`off` 禁用本扩展；修改后需重新加载桥。手机临时选「仅中继」也不会发起自动探测。
+- 双端按同网段、原生公网 IPv6、STUN 辅助 IPv4 打洞的顺序尝试，原生 QUIC 仍是独立选项。默认会并发查询 12 个公开 STUN（Cloudflare、Google、小米、哔哩哔哩、Nextcloud、HITV、斗鱼等）；这些第三方可看到源 IP、端口、时间和随机事务标识，不接收设备凭据及消息。宿主设置 `DSH_REMOTE_AUTO_DIRECT=lan` 只允许局域网自动 UDP，`off` 禁用本扩展；修改后需重新加载桥。手机临时选「仅中继」也不会发起自动探测。
 - Android JVM 与本地 JS 桥通过实际配对链接、设备签名、加密会话和两个独立的端口受限映射验证：无 LAN 提示的公网码、空目录、切断原 WebSocket 后读写、乱序和重复片、超大请求可靠回退、丢确认后单次写入、错误来源与事务拒绝、换网后再探测，以及关闭或限制探测。复跑见下方 `EncryptedRouteInteropTest`，自动用例仅需要 `WHALE_BRIDGE_DIR`，不请求公网。
 - [UDP 活性与恢复](../.agents/notes/implemented/bug-fix/2026-12-31-udp-path-progress-and-recovery.md)：Android 与配套桥的回环测试双向各丢一个小包，核验原路补回相同密文；切断 WebSocket 并屏蔽 UDP 探测应答后，持续 32 秒的业务往返仍保持同一写者，写操作只执行一次。另测同一网络下屏蔽旧映射，先转回可靠路径，再交换新映射恢复直连。初次协商仍需可达的已认证引导连接；只有 UDP 时不能承载超过 65536 字节的完整 `W1` 包。
 - [极速 UDP 打洞、选路与保活稳定性](../.agents/notes/implemented/architecture/2026-12-31-fast-udp-punching-and-connection-stability.md)：双端与 Go 服务端已同步完成保活防假死、非阻塞慢流隔离、高频渐进打洞突发、多 STUN 并发竞速与自建 STUN 优先配置、300s DNS 缓存与 2400ms 分阶段观测、双样本 NAT 分类与短周期对称 NAT 退避、`lan`/`v6`/`wan` 并行探测、W1 UDP AIMD 拥塞控制与在途字节记账、可靠信令路径解耦、省电模式 20s 稳态保活、脱敏结构化直连诊断（双端「连接与诊断」同步中英文显示）、0ms 建连协商与 Happy Eyeballs 400ms 冷启动兜底。Android 全量单测、Debug 构建、Lint 与结构校验已在本机执行；iOS 与 Go 因 Windows 缺工具链未编译未测，真机与公网实网仍未验收。
 - 这不是两层物理 NAT，也不证明实际 STUN 服务、LAN、公网 IPv6、运营商或手机上的可达性。iOS 新增实现和测试在 Windows 仅作语法解析，仍需 Xcode 与物理设备验证。
 - 宿主自有隧道入口（[协议 §41.10](./protocol-v1.md)）：仓外桥在 `autoTunnel` 的隧道实际运行后，把每个当前 HTTPS 入口转为 WSS 的 `host` / tier 1 候选写入同一签名目录；快速隧道模式默认启动 2 个独立入口（`DSH_REMOTE_TUNNEL_COPIES` 可设为 1–3），停止或更换 URL 时以新代次撤回或替换。手工配置的 `trycloudflare.com` 与官方服务域名不由此放行。双端已有的签名候选解析、验签和 `RouteRacer` 路径按真实握手与往返时间选择入口；本次由 `dsh-remote-bridge` 的定向 Vitest 覆盖多入口、代次与域名边界，未用真实 Cloudflare 隧道或真机证明吞吐、阻断与切换。这里轮换有效主机名及其证书匹配的 SNI，不是伪装 SNI、固定边缘 IP 或两端 NAT 打洞。
 - 自动直连丢回执：双端与仓外宿主已把“某个 W1 包等待超时”的故障范围从整条会话收窄到该直连路径；同一条已封存包改走仍可用的主路径并重新计时，不重新发起 RPC。Android `RouteBondStabilityTest` 与宿主 `bond.spec.ts` 已覆盖该路径；真实 VPN、UDP 限速、丢回执后的界面表现仍待物理设备复验，见[决策记录](../.agents/notes/implemented/bug-fix/2026-12-31-udp-loss-keeps-primary-session.md)。
+
+## WebRTC 辅助数据通道（2027-01-01）
+
+[协议 §41.11](./protocol-v1.md)与[决策记录](../.agents/notes/implemented/architecture/2027-01-01-webrtc-auxiliary-data-channel.md)新增 `transport.webrtc.v1`。这是 §41.6 的可选辅助承载：经既有配对 AEAD 交换 SDP，有序可靠 DataChannel 只传输带 HMAC 的 W1 文本，DataChannel open 后还需探测往返确认才参与选路。主 WebSocket、UDP/TCP/QUIC、区域和单 writer 不被先拆除；失败只移除这条 lane。
+
+- **宿主证据**：仓外 `dsh-remote-bridge` 加入 `werift@0.29.5`，`webrtc.spec.ts` 在本机用两个真实 PeerConnection 验证 offer/answer、DataChannel 打开前不注册、130 KB/90 KB 双向分片、文件头/大小/配置边界；定向及全量 Vitest 通过。该回环只用本地候选，不经过公共 STUN、商用运营商或浏览器互通。
+- **Android 证据**：`WebRtcDirect.kt` 使用 `io.github.webrtc-sdk:android:137.7151.05`，经已认证 `transport.bond.v1` 后申请 `transport.webrtc.v1`，open 后把 lane 交给 `RouteBond`；新增 `WebRtcFramingTest`，并已执行 Android Debug 单元测试全量。JVM 测试不加载原生 WebRTC，不能证明收发或 ICE。
+- **iOS 证据与缺口**：新增 stasel WebRTC 137.0.0 的本地 Swift Package 依赖、`WebRtcDirect.swift`、`WebRtcFraming.swift` 和 Swift Testing 用例；当前 Windows 无 Swift/Xcode 工具链，未编译、未链接、未在物理 iPhone 17 验证。XCFramework 嵌入与原生 API 签名仍待 macOS 构建确认。
+- **未验收范围**：Android/iOS ↔ 宿主真实 WebRTC 跨端互通；手机 Wi‑Fi/蜂窝切换；家用路由器和 CGNAT 的对称 NAT；公共 STUN 的可用性、候选类型与选路结果；TURN（客户端尚不下发宿主 TURN 凭据）；丢回执、吞吐、内存与长稳；iOS 扩展工程嵌入。这里只完成源码接入与宿主回环/Android JVM 证据，不把单元测试当作物理网络验收。
 
 ## 宿主直连 QUIC 与共享 Rendezvous
 
