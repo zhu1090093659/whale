@@ -26,3 +26,9 @@ Android 0.1.35（build 60）在 release 构建中开启 R8（`isMinifyEnabled = 
 - 回调触发的关闭改为投递到独立的 IO scope（Android）或 `queue.async`（iOS）执行；意外 DataChannel 的关闭也移出回调线程。
 - `AutomaticDirect.run` 与 `tryBond` 的最外层增加 `Throwable` 边界（继续透传取消），任何可选直连/WebRTC 的未捕获异常都只禁用该辅路，不杀死进程或中继连接。
 - 本地 Android `testDebugUnitTest` 与 `assembleRelease` 再次通过。iOS 改动由跨平台 CI 检查；仍无物理设备。
+
+## Alternatives considered
+
+- **回退并移除 WebRTC/扩展 STUN**：已否决。用户要求保留功能并修复；移除会把问题留给下一位启用者，也失去现有传输辅路。
+- **只在 release 关闭 R8 压缩**：否决。会掩盖 JNI 类名被改写的问题并显著增大包体；保留 WebRTC 所需的包级 keep 规则是对症修复。
+- **忽略初始化 `Throwable` 只依靠 R8 规则**：否决。原生库加载失败、设备 ABI 或厂商 ROM 差异仍可能抛出 `LinkageError`；可选辅路必须自降级而不能崩溃进程。
