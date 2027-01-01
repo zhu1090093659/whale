@@ -22,14 +22,14 @@ import PackageDescription
 // public API instead of the library growing measurement-only exports.
 let package = Package(
   name: "RemoteKit",
-  dependencies: [
-    // Binary M137 WebRTC used only as an optional W1 carrier; all trust stays in the paired AEAD channel.
-    .package(url: "https://github.com/stasel/WebRTC.git", exact: "137.0.0"),
-  ],
   platforms: [.iOS("26.0"), .macOS(.v15)],
   products: [
     .library(name: "RemoteKit", targets: ["RemoteKit"]),
     .executable(name: "RemoteKitBench", targets: ["RemoteKitBench"]),
+  ],
+  dependencies: [
+    // Binary M137 WebRTC used only as an optional W1 carrier; all trust stays in the paired AEAD channel.
+    .package(url: "https://github.com/stasel/WebRTC.git", exact: "137.0.0"),
   ],
   targets: [
     .target(name: "RemoteKit", dependencies: [
