@@ -9,6 +9,7 @@
 # Java/JNI surface by name, so release minification must not rename or remove it.
 # This is required for a release build to initialize WebRTC without crashing.
 -keep class org.webrtc.** { *; }
+-keep class org.jni_zero.** { *; }
 -dontwarn org.webrtc.**
 -keep class * implements org.webrtc.PeerConnection$Observer { *; }
 -keep class * implements org.webrtc.DataChannel$Observer { *; }
