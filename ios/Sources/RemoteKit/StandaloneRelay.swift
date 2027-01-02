@@ -394,7 +394,7 @@ public enum StandaloneRelay {
   ) -> LinkFailure {
     var kind = base.kind
     var tag: StandaloneRelayFailure? = nil
-    if onBoundRelay {
+    if onBoundRelay, let httpStatus {
       switch httpStatus {
       case 400:
         kind = .refused; tag = .routeRequired

@@ -217,7 +217,9 @@ public enum StandaloneTLSVerifier {
       second = intSlice(body, 10, 2) ?? 0
     } else if element.tag == 0x18 {
       let pieces = body.split(separator: ".", omittingEmptySubsequences: false)
-      guard pieces.count <= 2, let main = pieces.first, main.count == 14, isASCIIDigits(String(main)) else { return nil }
+      guard pieces.count <= 2, let digits = pieces.first else { return nil }
+      let main = String(digits)
+      guard main.count == 14, isASCIIDigits(main) else { return nil }
       if pieces.count == 2 {
         let frac = String(pieces[1])
         guard !frac.isEmpty, isASCIIDigits(frac), let parsed = Double("0." + frac) else { return nil }

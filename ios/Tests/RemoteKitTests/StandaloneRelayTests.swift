@@ -876,6 +876,7 @@ struct StandaloneRelayTests {
   @Test func standaloneFailureMappingAndNoOfficialFallback() {
     let origin = URL(string: "wss://relay.example.org:8848")!
     for (status, expected, expectedKind) in [
+      (302, StandaloneRelayFailure.redirectForbidden, LinkFailure.Kind.refused),
       (400, StandaloneRelayFailure.routeRequired, LinkFailure.Kind.refused),
       (404, StandaloneRelayFailure.unknownRoute, LinkFailure.Kind.refused),
       (421, StandaloneRelayFailure.originMismatch, LinkFailure.Kind.unauthorized),
@@ -920,15 +921,17 @@ struct StandaloneRelayTests {
       let sanOctets = tlvOctetString(derTLV(0x30, names))
       let sanExt = derTLV(0x30, derTLV(0x06, [0x55, 0x1D, 0x11]) + sanOctets)
       let extensions = derTLV(0xA3, derTLV(0x30, sanExt))
-      let tbs = derTLV(0x30,
-        derTLV(0xA0, derTLV(0x02, [0x02]))
-          + derTLV(0x02, [0x01])
-          + derTLV(0x30, [])
-          + derTLV(0x30, [])
-          + derTLV(0x30, derTLV(0x17, Array(notBefore.utf8)) + derTLV(0x17, Array(notAfter.utf8)))
-          + derTLV(0x30, [])
-          + spki
-          + extensions)
+      // Four-digit years use GeneralizedTime (0x18); the Go leaf below covers UTCTime.
+      let validity = derTLV(0x18, Array(notBefore.utf8)) + derTLV(0x18, Array(notAfter.utf8))
+      var fields = derTLV(0xA0, derTLV(0x02, [0x02]))
+      fields += derTLV(0x02, [0x01])
+      fields += derTLV(0x30, [])
+      fields += derTLV(0x30, [])
+      fields += derTLV(0x30, validity)
+      fields += derTLV(0x30, [])
+      fields += spki
+      fields += extensions
+      let tbs = derTLV(0x30, fields)
       let cert = derTLV(0x30, tbs + derTLV(0x30, []) + derTLV(0x03, [0x00, 0xAA]))
       let pin = Base64URL.encode(Data(SHA256.hash(data: spki)))
       return (Data(cert), pin)
