@@ -101,6 +101,8 @@ jobs:
       - name: go test -race
         run: go test -race ./...
 
+  # Run package validation and the unsigned device build on separate hosts. Each
+  # lane retries on arm64 only if its own Intel runner was never acquired.
   ios:
     needs: changes
     if: ${{ needs.changes.outputs.ios == 'true' }}
@@ -111,11 +113,12 @@ jobs:
     timeout-minutes: 35
     outputs:
       started: ${{ steps.runner.outputs.started }}
-    defaults:
+    defaults: &ios-defaults
       run:
         working-directory: ios
-    steps:
-      - id: runner
+    steps: &ios-package-steps
+      - &ios-runner
+        id: runner
         name: Record runner environment
         working-directory: .
         run: |
@@ -124,85 +127,66 @@ jobs:
           sw_vers
           xcodebuild -version
           xcrun swift --version
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &ios-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build Swift package and tests on macOS host
         timeout-minutes: 24
-        run: xcrun swift build --build-tests --jobs 2
+        run: xcrun swift build --build-tests --jobs 4
       - name: Swift package tests on macOS host
         timeout-minutes: 6
         run: xcrun swift test --skip-build --no-parallel
-      - name: Resolve Xcode Swift packages into isolated cache
-        run: |
-          for attempt in 1 2 3; do
-            if xcodebuild -project Whale.xcodeproj -scheme Whale \
-              -resolvePackageDependencies \
-              -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
-              -disablePackageRepositoryCache \
-              -onlyUsePackageVersionsFromResolvedFile; then
-              exit 0
-            fi
-            rm -rf "$RUNNER_TEMP/SourcePackages"
-            echo "Swift package resolution attempt $attempt failed; retrying..." >&2
-            sleep $((attempt * 5))
-          done
-          echo "::error::Swift package resolution failed after 3 attempts"
-          exit 1
-      - name: Build Whale.xcodeproj for generic iOS device without signing
-        run: |
-          xcodebuild -project Whale.xcodeproj -scheme Whale -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
-            -disableAutomaticPackageResolution \
-            -onlyUsePackageVersionsFromResolvedFile \
-            build
 
   ios-fallback:
     needs: [changes, ios]
-    # Only retry on the arm64 pool when the primary job never acquired a runner and was cancelled
-    # by the platform (not when the workflow run was manually/concurrency cancelled or a step failed).
     if: ${{ always() && !cancelled() && needs.changes.outputs.ios == 'true' && needs.ios.result == 'cancelled' && needs.ios.outputs.started != 'true' }}
     runs-on: macos-26
     timeout-minutes: 35
-    defaults:
-      run:
-        working-directory: ios
-    steps:
-      - name: Record runner environment
-        working-directory: .
-        run: |
-          uname -m
-          sw_vers
-          xcodebuild -version
-          xcrun swift --version
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build Swift package and tests on macOS host
-        timeout-minutes: 24
-        run: xcrun swift build --build-tests --jobs 2
-      - name: Swift package tests on macOS host
-        timeout-minutes: 6
-        run: xcrun swift test --skip-build --no-parallel
+    defaults: *ios-defaults
+    steps: *ios-package-steps
+
+  ios-device:
+    needs: changes
+    if: ${{ needs.changes.outputs.ios == 'true' }}
+    runs-on: macos-26-intel
+    timeout-minutes: 35
+    outputs:
+      started: ${{ steps.runner.outputs.started }}
+    defaults: *ios-defaults
+    steps: &ios-device-steps
+      - *ios-runner
+      - *ios-checkout
       - name: Resolve Xcode Swift packages into isolated cache
         run: |
           for attempt in 1 2 3; do
+            packages="$RUNNER_TEMP/SourcePackages-$attempt"
             if xcodebuild -project Whale.xcodeproj -scheme Whale \
               -resolvePackageDependencies \
-              -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+              -clonedSourcePackagesDirPath "$packages" \
               -disablePackageRepositoryCache \
               -onlyUsePackageVersionsFromResolvedFile; then
+              echo "SOURCE_PACKAGES=$packages" >> "$GITHUB_ENV"
               exit 0
             fi
-            rm -rf "$RUNNER_TEMP/SourcePackages"
-            echo "Swift package resolution attempt $attempt failed; retrying..." >&2
-            sleep $((attempt * 5))
+            echo "Swift package resolution attempt $attempt failed." >&2
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 5)); fi
           done
           echo "::error::Swift package resolution failed after 3 attempts"
           exit 1
       - name: Build Whale.xcodeproj for generic iOS device without signing
         run: |
           xcodebuild -project Whale.xcodeproj -scheme Whale -sdk iphoneos -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
             -disableAutomaticPackageResolution \
             -onlyUsePackageVersionsFromResolvedFile \
-            build
+            COMPILER_INDEX_STORE_ENABLE=NO build
+
+  ios-device-fallback:
+    needs: [changes, ios-device]
+    if: ${{ always() && !cancelled() && needs.changes.outputs.ios == 'true' && needs.ios-device.result == 'cancelled' && needs.ios-device.outputs.started != 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 35
+    defaults: *ios-defaults
+    steps: *ios-device-steps
 
   network-integration:
     needs: changes
@@ -306,7 +290,7 @@ jobs:
 
   verify:
     name: Verification gate
-    needs: [changes, structure, go, ios, ios-fallback, formal, android, network-integration]
+    needs: [changes, structure, go, ios, ios-fallback, ios-device, ios-device-fallback, formal, android, network-integration]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -321,6 +305,9 @@ jobs:
           IOS_RESULT: ${{ needs.ios.result }}
           IOS_STARTED: ${{ needs.ios.outputs.started }}
           IOS_FALLBACK_RESULT: ${{ needs.ios-fallback.result }}
+          IOS_DEVICE_RESULT: ${{ needs.ios-device.result }}
+          IOS_DEVICE_STARTED: ${{ needs.ios-device.outputs.started }}
+          IOS_DEVICE_FALLBACK_RESULT: ${{ needs.ios-device-fallback.result }}
           FORMAL_SELECTED: ${{ needs.changes.outputs.formal }}
           FORMAL_RESULT: ${{ needs.formal.result }}
           ANDROID_SELECTED: ${{ needs.changes.outputs.android }}
@@ -351,21 +338,17 @@ jobs:
             fi
           }
           check_job go "$GO_SELECTED" "$GO_RESULT"
-          if [ "$IOS_SELECTED" = "true" ]; then
-            if [ "$IOS_RESULT" = "success" ] && [ "$IOS_FALLBACK_RESULT" = "skipped" ]; then
-              :
-            elif [ "$IOS_RESULT" = "cancelled" ] && [ "$IOS_STARTED" != "true" ] && [ "$IOS_FALLBACK_RESULT" = "success" ]; then
-              :
+          check_ios() {
+            local name="$1" result="$2" started="$3" fallback="$4"
+            if [ "$IOS_SELECTED" = "true" ] && [ "$result" = "cancelled" ] && [ "$started" != "true" ]; then
+              check_job "$name-fallback" true "$fallback"
             else
-              echo "ios expected primary=success/fallback=skipped or primary=cancelled(not-started)/fallback=success (selected=true) but got primary=$IOS_RESULT started=${IOS_STARTED:-false} fallback=$IOS_FALLBACK_RESULT"
-              failed=1
+              check_job "$name" "$IOS_SELECTED" "$result"
+              check_job "$name-fallback" false "$fallback"
             fi
-          else
-            if [ "$IOS_RESULT" != "skipped" ] || [ "$IOS_FALLBACK_RESULT" != "skipped" ]; then
-              echo "ios expected primary=skipped/fallback=skipped (selected=false) but got primary=$IOS_RESULT fallback=$IOS_FALLBACK_RESULT"
-              failed=1
-            fi
-          fi
+          }
+          check_ios ios "$IOS_RESULT" "$IOS_STARTED" "$IOS_FALLBACK_RESULT"
+          check_ios ios-device "$IOS_DEVICE_RESULT" "$IOS_DEVICE_STARTED" "$IOS_DEVICE_FALLBACK_RESULT"
           check_job formal "$FORMAL_SELECTED" "$FORMAL_RESULT"
           check_job android "$ANDROID_SELECTED" "$ANDROID_RESULT"
           check_job network-integration "$NETWORK_SELECTED" "$NETWORK_RESULT"

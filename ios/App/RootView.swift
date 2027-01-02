@@ -707,7 +707,8 @@ struct OriginView: View {
     return linkNeedsPairing ? DSBanner.Action(title: "Pair this phone") { showingPairing = true } : nil
   }
   private var customStunFields: some View {
-    VStack(alignment: .leading, spacing: DS.Space.s) {
+    @Bindable var model = model
+    return VStack(alignment: .leading, spacing: DS.Space.s) {
       Text("Custom STUN servers (optional)").font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
       TextField("stun.example.com:3478", text: $model.customStunServersDraft)
         .textInputAutocapitalization(.never).autocorrectionDisabled().font(.system(.footnote, design: .monospaced))
