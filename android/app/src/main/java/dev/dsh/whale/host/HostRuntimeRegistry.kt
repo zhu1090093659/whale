@@ -134,6 +134,9 @@ class HostRuntimeRegistry(
     /** Non-blocking pool transport for a non-active host (or null if it is active / unknown / not pooled). */
     fun poolTransportFor(hostId: String): OpsTransport? = pool.poolTransport(hostId)
 
+    /** True when a non-active host's pool link is about to be retired with an unconfirmed write on it. */
+    fun hasPendingPoolWrites(hostId: String): Boolean = pool.hasPendingWritesFor(hostId)
+
     suspend fun liveTransportForHost(hostId: String, timeoutMs: Long = 0L): OpsTransport? {
         if (hostId == ledger.activeId) {
             val transport = activeTransportProvider()

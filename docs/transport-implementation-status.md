@@ -4,6 +4,15 @@
 
 本文把本仓及仓外宿主参考实现的当前源码状态，与已经执行过的检查、待 GitHub CI 检查、待物理真机与生产验证严格分开。规范契约以 [protocol-v1](./protocol-v1.md) §41、[transport-p2p-v1](./transport-p2p-v1.md) 与 [transport-secure-v1](./transport-secure-v1.md) 为准；单次变更取舍见[架构决策记录](../.agents/notes/implemented/architecture/2026-12-25-p2p-transport-foundation.md)与 [CI 验证决策记录](../.agents/notes/implemented/process/2026-12-25-p2p-ci-verification.md)。
 
+## 个人自建中继（配套源码，未公开发行）
+
+[协议 §46](protocol-v1.md)独立于现有订阅与线路。使用见[本机部署手册](standalone-relay.md)。Go 测试覆盖私有准入、重启、双宿主路由隔离、证书与吊销。
+
+- `TestStandaloneHostInterop`：域名导入证书（仅测试进程信任）和 IP 指纹两种场景。真实 Go 服务与配套 Node 宿主管理器、连接器、入口网关、配对服务经回环 WSS 验证暂存与确认、二维码路由、AEAD、P-256 设备签名配对、凭据重连、调度协商和释放。协议夹具模拟手机；7 万字符分片请求重组后只到达测试业务网关一次。
+- 另一次本机 JVM 联调：用 Android 调试字节码的 `BootstrapToken`、`BridgeClient` 和 OkHttp，在同一域名证书测试环境完成扫码文本解析、受信 TLS、加密配对与重连、分片上行和设备列表查询。另以 Android 证书校验器核对 Go 实际签出的自签证书，正确 IP 和指纹通过，错误 IP 或指纹均拒绝；不等于通过公网 IP 实拨。签名用临时 JVM 密钥，不是 Android Keystore；没有使用真机或系统相机。
+- Android 本机 `testDebugUnitTest` 共 731 项，727 通过、4 项因缺少外部 edge / QUIC 程序跳过。`assembleDebug` 已构建，`lintDebug` 无错误、215 条警告；已查看中英文、深浅色离屏图。上述结果不代表真机。
+- iOS 本机仅做静态复查；需要在 macOS 运行 Swift 测试、构建 App，再验证物理 iPhone 17。六个目标的本地构建不等同于六平台运行验证。公网 ACME、双端实机、系统网络环境变化及提速幅度仍需单独验收。
+
 ## 扫码后自动加密直连（配套工作区版本）
 
 [协议 §41.9](./protocol-v1.md)与[架构决定](../.agents/notes/implemented/architecture/2026-12-30-automatic-device-direct.md)只取代下方关于必须部署区域节点或同机 QUIC 监听器才能尝试打洞的限制。默认保留中继，支持空的签名地址目录。使用中继公网码完成配对，保持自动选择，打开会话产生业务流量；诊断显示「UDP 直连」才说明相应消息走了这条路径。无需 `lanBind`、域名、端口映射、额外证书或 `whale-edge`。

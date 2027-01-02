@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -34,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -50,6 +52,8 @@ import dev.dsh.whale.orchestration.TeamMirrorLink
 import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.ui.account.AccountSettingsRoute
 import dev.dsh.whale.ui.components.NavEntry
+import dev.dsh.whale.ui.components.NoticeBanner
+import dev.dsh.whale.ui.components.NoticeTone
 import dev.dsh.whale.ui.components.NavIcon
 import dev.dsh.whale.ui.components.WhaleBottomBar
 import dev.dsh.whale.ui.components.WhaleIcons
@@ -71,6 +75,7 @@ import dev.dsh.whale.ui.theme.WhaleTheme
 import dev.dsh.whale.ui.update.UpdateSheet
 import dev.dsh.whale.update.UpdateDownloadState
 import dev.dsh.whale.update.UpdateUiState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -188,7 +193,11 @@ fun WhaleAppRoot(
                     return true
                 }
                 else -> {
-                    services.session.handleDeepLink(uri.toString())
+                    val resolved = services.routeExternalDeepLink(uri.toString())
+                    val targetUri = Uri.parse(resolved)
+                    // Unverified targets or refused host switches must never navigate/execute on the current host.
+                    if (targetUri.scheme == "whale" && targetUri.host == "root") return false
+                    services.session.handleDeepLink(resolved)
                     tabName = WhaleTab.SESSIONS.name
                     return false
                 }
@@ -312,6 +321,8 @@ fun WhaleAppRoot(
                             onSwitchOrigin = services::switchOrigin,
                             onUnpaired = services::unpairCurrentHost,
                             pairingHooks = services.pairingAttemptHooks(),
+                            activeHost = hosts.firstOrNull { it.id == activeHostId },
+                            onReturnToPreviousHost = if (services.canReturnToPreviousHost()) ({ services.returnToPreviousHost() }) else null,
                         )
                     }
                     if (showFrameLog) FrameLogDialog(log = services.core.log, onDismiss = { showFrameLog = false })
@@ -368,6 +379,29 @@ fun WhaleAppRoot(
                     showBottomBar = tab !in covered,
                     bottomBar = { WhaleBottomBar(entries, tab.ordinal) { tabName = WhaleTab.entries[it].name } },
                     content = content,
+                )
+            }
+        }
+
+        val switchBlockedRes by services.hostSwitchBlockedNotice.collectAsState()
+        LaunchedEffect(switchBlockedRes) {
+            if (switchBlockedRes != null) {
+                delay(8_000)
+                services.clearHostSwitchBlockedNotice()
+            }
+        }
+        switchBlockedRes?.let { resId ->
+            Box(
+                Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 72.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                NoticeBanner(
+                    text = stringResource(resId),
+                    modifier = Modifier.fillMaxWidth(),
+                    tone = NoticeTone.Warning,
+                    title = stringResource(R.string.host_switch),
+                    dismissDescription = stringResource(R.string.session_dismiss_message),
+                    onDismiss = { services.clearHostSwitchBlockedNotice() },
                 )
             }
         }

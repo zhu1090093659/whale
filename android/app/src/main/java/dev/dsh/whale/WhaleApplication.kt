@@ -3,6 +3,7 @@ package dev.dsh.whale
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Bundle
 import dev.dsh.whale.core.BridgeClient
 import dev.dsh.whale.core.EventLog
@@ -10,6 +11,12 @@ import dev.dsh.whale.core.NetworkEnvironmentKind
 import dev.dsh.whale.core.NetworkGenerationMonitor
 import dev.dsh.whale.core.NsdDiscovery
 import dev.dsh.whale.core.RelaySuffixes
+import dev.dsh.whale.core.StandaloneGroupInspection
+import dev.dsh.whale.core.StandaloneOrigin
+import dev.dsh.whale.core.StandaloneRelayBinding
+import dev.dsh.whale.core.StandaloneSessionState
+import dev.dsh.whale.core.inspectStandaloneGroup
+import dev.dsh.whale.core.standaloneCandidates
 import dev.dsh.whale.core.RouteSelection
 import dev.dsh.whale.core.WireJson
 import dev.dsh.whale.core.arrayOrNull
@@ -31,7 +38,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 
-class CoreContainer(context: Context) {
+class CoreContainer(context: Context, allowLoopbackCandidatesForTesting: Boolean = false) {
     private val appContext = context.applicationContext
     private val preferences = appContext.getSharedPreferences("whale.host.v1", Context.MODE_PRIVATE)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -72,7 +79,16 @@ class CoreContainer(context: Context) {
         (appContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode == true
     }.getOrDefault(false)
 
-    fun updatePairingRoutes(direct: List<String>, relay: String?) {
+    fun updatePairingRoutes(
+        direct: List<String>,
+        relay: String?,
+        standalone: StandaloneRelayBinding? = null,
+        lanOrigin: String? = null,
+    ) {
+        if (standalone != null) {
+            applyStandaloneRoute(standalone, lanOrigin ?: direct.firstOrNull())
+            return
+        }
         val normalizedDirect = direct.mapNotNull { raw ->
             runCatching { BridgeClient.normalizeOrigin(raw) }.getOrNull()
         }.distinct()
@@ -80,15 +96,57 @@ class CoreContainer(context: Context) {
         preferences.edit()
             .putString(KEY_DIRECT_ORIGINS, JsonArray(normalizedDirect.map { JsonPrimitive(it) }).toString())
             .apply { if (normalizedRelay != null) putString(KEY_RELAY_ORIGIN, normalizedRelay) else remove(KEY_RELAY_ORIGIN) }
+            .apply {
+                remove(KEY_STANDALONE_PROVIDER)
+                remove(KEY_STANDALONE_PUBLIC_ORIGIN)
+                remove(KEY_STANDALONE_ROUTE_ID)
+                remove(KEY_STANDALONE_RELAY_PIN)
+            }
             .apply()
     }
 
+    val standaloneState: StandaloneSessionState
+        get() {
+            val p = preferences.getString(KEY_STANDALONE_PROVIDER, null)
+            val o = preferences.getString(KEY_STANDALONE_PUBLIC_ORIGIN, null)
+            val r = preferences.getString(KEY_STANDALONE_ROUTE_ID, null)
+            val pin = preferences.getString(KEY_STANDALONE_RELAY_PIN, null)
+            return when (val group = inspectStandaloneGroup(p, o, r, pin, relayOrigin = o)) {
+                is StandaloneGroupInspection.Absent -> StandaloneSessionState.Disabled
+                is StandaloneGroupInspection.Valid -> StandaloneSessionState.Active(
+                    group.binding,
+                    directOrigins.mapNotNull(StandaloneOrigin::normalizeLanHint).firstOrNull(),
+                )
+                is StandaloneGroupInspection.Invalid -> StandaloneSessionState.Blocked(group.failure)
+            }
+        }
+
+    fun applyStandaloneRoute(binding: StandaloneRelayBinding, lanOrigin: String?) {
+        val checked = binding.validated()
+        writeStandalonePreferences(preferences, checked, lanOrigin)
+        origin = checked.publicOrigin
+    }
+
+    private fun activeStandaloneCredential(): dev.dsh.whale.security.DeviceCredential? {
+        val state = standaloneState as? StandaloneSessionState.Active ?: return null
+        return runCatching {
+            credentials.load(
+                relayProvider = state.binding.relayProvider,
+                publicOrigin = state.binding.publicOrigin,
+                routeId = state.binding.routeId,
+            )
+        }.getOrNull()
+    }
+
     @Synchronized
-    fun snapshotRoutes(): RouteSnapshot = RouteSnapshot(
-        origin = origin,
-        directOrigins = directOrigins,
-        relayOrigin = relayOrigin,
-    )
+    fun snapshotRoutes(): RouteSnapshot {
+        val p = preferences.getString(KEY_STANDALONE_PROVIDER, null)
+        val o = preferences.getString(KEY_STANDALONE_PUBLIC_ORIGIN, null)
+        val r = preferences.getString(KEY_STANDALONE_ROUTE_ID, null)
+        val pin = preferences.getString(KEY_STANDALONE_RELAY_PIN, null)
+        val raw = if (p == null && o == null && r == null && pin == null) null else listOf(p, o, r, pin)
+        return RouteSnapshot(origin, directOrigins, relayOrigin, raw)
+    }
 
     @Synchronized
     fun restoreRoutes(snapshot: RouteSnapshot) {
@@ -99,12 +157,26 @@ class CoreContainer(context: Context) {
         val restoredRelay = snapshot.relayOrigin?.let { raw ->
             runCatching { BridgeClient.normalizeOrigin(raw) }.getOrDefault(raw)
         }
+        val raw = snapshot.rawStandalone
         preferences.edit()
             .putString(KEY_ORIGIN, restoredOrigin)
             .putString(KEY_DIRECT_ORIGINS, JsonArray(restoredDirect.map { JsonPrimitive(it) }).toString())
             .apply {
                 if (restoredRelay != null) putString(KEY_RELAY_ORIGIN, restoredRelay)
                 else remove(KEY_RELAY_ORIGIN)
+            }
+            .apply {
+                if (raw != null && raw.size == 4) {
+                    putOrRemove(KEY_STANDALONE_PROVIDER, raw[0])
+                    putOrRemove(KEY_STANDALONE_PUBLIC_ORIGIN, raw[1])
+                    putOrRemove(KEY_STANDALONE_ROUTE_ID, raw[2])
+                    putOrRemove(KEY_STANDALONE_RELAY_PIN, raw[3])
+                } else {
+                    remove(KEY_STANDALONE_PROVIDER)
+                    remove(KEY_STANDALONE_PUBLIC_ORIGIN)
+                    remove(KEY_STANDALONE_ROUTE_ID)
+                    remove(KEY_STANDALONE_RELAY_PIN)
+                }
             }
             .apply()
     }
@@ -159,21 +231,31 @@ class CoreContainer(context: Context) {
     @Volatile var officialRouteAllowed: () -> Boolean = { true }
     val fcmState = FcmBackend.initialState(appContext)
     val bridge: BridgeClient = BridgeClient(
+        allowLoopbackCandidates = allowLoopbackCandidatesForTesting,
         fcmEnabled = fcmState == FcmAvailability.REQUESTING,
         edgeContext = appContext,
         officialRouteAllowed = { officialRouteAllowed() },
         originProvider = { origin },
-        tokenProvider = { credentials.load()?.deviceToken },
+        tokenProvider = {
+            if (standaloneState is StandaloneSessionState.Disabled) credentials.load()?.deviceToken
+            else activeStandaloneCredential()?.deviceToken
+        },
         log = log,
         scope = scope,
         candidateProvider = {
-            RouteSelection.legacyCandidates(
-                directOrigins = directOrigins,
-                relayOrigin = relayOrigin,
-                fallbackOrigin = origin,
-            )
+            when (val st = standaloneState) {
+                is StandaloneSessionState.Active -> standaloneCandidates(st.binding, st.lanOrigin)
+                is StandaloneSessionState.Blocked -> emptyList()
+                StandaloneSessionState.Disabled -> RouteSelection.legacyCandidates(
+                    directOrigins = directOrigins,
+                    relayOrigin = relayOrigin,
+                    fallbackOrigin = origin,
+                )
+            }
         },
-        credentialProvider = { credentials.load() },
+        credentialProvider = {
+            if (standaloneState is StandaloneSessionState.Disabled) credentials.load() else activeStandaloneCredential()
+        },
         deviceIdentityProvider = { identity },
         secureStore = credentials,
         networkGenerationProvider = { networkMonitor.generation },
@@ -181,7 +263,10 @@ class CoreContainer(context: Context) {
             networkMonitor.currentSnapshot?.networkContextKey ?: "network-context-pending"
         },
         lanContextAvailableProvider = { networkMonitor.currentSnapshot?.lanContextAvailable ?: true },
-        rendezvousBaseUrlProvider = { trustedRendezvousBaseUrl() },
+        rendezvousBaseUrlProvider = {
+            if (standaloneState is StandaloneSessionState.Disabled) trustedRendezvousBaseUrl() else null
+        },
+        standaloneProvider = { standaloneState },
         routeRacer = dev.dsh.whale.core.RouteRacer(
             maxInFlight = 4,
             staggerMs = 100L,
@@ -264,6 +349,42 @@ class CoreContainer(context: Context) {
         private const val KEY_DIRECT_ORIGINS = "directOrigins"
         private const val KEY_RELAY_ORIGIN = "relayOrigin"
         private const val KEY_CUSTOM_STUN_SERVERS = "customStunServers"
+        internal const val KEY_STANDALONE_PROVIDER = "standaloneRelayProvider"
+        internal const val KEY_STANDALONE_PUBLIC_ORIGIN = "standalonePublicOrigin"
+        internal const val KEY_STANDALONE_ROUTE_ID = "standaloneRouteId"
+        internal const val KEY_STANDALONE_RELAY_PIN = "standaloneRelayPin"
+
+        internal fun writeStandalonePreferences(
+            prefs: SharedPreferences,
+            binding: StandaloneRelayBinding?,
+            lanOrigin: String?,
+        ) {
+            val editor = prefs.edit()
+            if (binding != null) {
+                val checked = binding.validated()
+                val cleanLan = StandaloneOrigin.normalizeLanHint(lanOrigin)
+                editor.putString(KEY_STANDALONE_PROVIDER, checked.relayProvider)
+                    .putString(KEY_STANDALONE_PUBLIC_ORIGIN, checked.publicOrigin)
+                    .putString(KEY_STANDALONE_ROUTE_ID, checked.routeId)
+                    .putString(KEY_ORIGIN, checked.publicOrigin)
+                    .putString(KEY_RELAY_ORIGIN, checked.publicOrigin)
+                    .putString(
+                        KEY_DIRECT_ORIGINS,
+                        JsonArray(listOfNotNull(cleanLan).map { JsonPrimitive(it) }).toString(),
+                    )
+                if (checked.relayPin != null) editor.putString(KEY_STANDALONE_RELAY_PIN, checked.relayPin)
+                else editor.remove(KEY_STANDALONE_RELAY_PIN)
+            } else {
+                editor.remove(KEY_STANDALONE_PROVIDER)
+                    .remove(KEY_STANDALONE_PUBLIC_ORIGIN)
+                    .remove(KEY_STANDALONE_ROUTE_ID)
+                    .remove(KEY_STANDALONE_RELAY_PIN)
+            }
+            editor.apply()
+        }
+
+        private fun SharedPreferences.Editor.putOrRemove(key: String, value: String?): SharedPreferences.Editor =
+            if (value != null) putString(key, value) else remove(key)
     }
 }
 

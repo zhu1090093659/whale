@@ -9,6 +9,7 @@ import dev.dsh.whale.core.RelaySuffixes
 import dev.dsh.whale.core.RouteCandidate
 import dev.dsh.whale.security.DeviceCredential
 import java.net.URI
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -19,13 +20,15 @@ data class RouteSnapshot(
     val origin: String,
     val directOrigins: List<String>,
     val relayOrigin: String?,
+    /** Raw [relayProvider, publicOrigin, routeId, relayPin] strings when non-null, for exact rollback. */
+    val rawStandalone: List<String?>? = null,
 ) {
     internal val isPlaceholder: Boolean
         get() = origin == CoreContainer.DEFAULT_ORIGIN && directOrigins.isEmpty() && relayOrigin == null
 }
 
 internal class PairingAddressRequired : Exception()
-internal class PairingLinkUnavailable(val gatewayStatus: Int?) : Exception()
+internal class PairingLinkUnavailable(val gatewayStatus: Int?, val reason: String? = null) : Exception(reason)
 
 /** A local dial deadline is a pairing failure; cancellation by the caller must still propagate. */
 internal suspend fun StateFlow<LinkState>.awaitPairingLink(timeoutMillis: Long): LinkState.Live {
@@ -36,7 +39,8 @@ internal suspend fun StateFlow<LinkState>.awaitPairingLink(timeoutMillis: Long):
             state is LinkState.Live || state is LinkState.Failed
         }
     }
-    return result as? LinkState.Live ?: throw PairingLinkUnavailable(gatewayStatus)
+    val failedReason = (result as? LinkState.Failed)?.reason
+    return result as? LinkState.Live ?: throw PairingLinkUnavailable(gatewayStatus, failedReason)
 }
 
 data class PairingHostSnapshot(
@@ -46,6 +50,8 @@ data class PairingHostSnapshot(
     val selectedSessionId: String?,
     val activeHostId: String?,
     val ledgerHostIds: Set<String> = emptySet(),
+    val ledgerRows: List<PairedHost> = emptyList(),
+    val ledgerTokens: Map<String, String> = emptyMap(),
 )
 
 interface PairingAttemptHooks {
@@ -60,6 +66,36 @@ interface PairingAttemptHooks {
     suspend fun onPaired(outcome: PairingOutcome, relayOrigin: String?)
     fun reconnectAfterPairing()
     fun restore(snapshot: PairingHostSnapshot)
+}
+
+/** Thrown before any route/store mutation when a host switch or pairing is paused by unconfirmed write RPCs. */
+class PendingWritesBlockSwitchException :
+    IllegalStateException("host switch or pairing paused: unconfirmed write operations")
+
+/**
+ * Local ledger commit is the point of no return: once [persistLocal] succeeds, route/credential alignment runs before
+ * cloud vault sync and inside [NonCancellable] so cancelling or failing cloud sync can never roll back the committed
+ * local host or leave hosts.activeId mixed with the previous host's route/credentials.
+ */
+internal suspend fun commitLocalPairingBeforeCloudSync(
+    persistLocal: () -> Unit,
+    alignRouteAndCredentials: () -> Unit,
+    syncCloudVault: suspend () -> Unit,
+    onCloudSyncIssue: (Throwable) -> Unit,
+) {
+    persistLocal()
+    alignRouteAndCredentials()
+    withContext(NonCancellable) {
+        try {
+            syncCloudVault()
+        } catch (cancel: CancellationException) {
+            onCloudSyncIssue(cancel)
+        } catch (error: Exception) {
+            onCloudSyncIssue(error)
+        } finally {
+            alignRouteAndCredentials()
+        }
+    }
 }
 
 /** A manual relay belongs to this one bare ticket; never redirect a QR code or a saved credential. */
@@ -78,6 +114,12 @@ internal fun BootstrapToken.withPrivateRelay(address: String): BootstrapToken? {
 internal enum class AddHostIssue { MISSING_ADDRESS, ALREADY_PAIRED }
 
 internal fun additionalHostIssue(parsed: BootstrapToken, hosts: List<PairedHost>): AddHostIssue? {
+    if (parsed.standalone != null) {
+        // Same triple may be intentionally re-scanned (token refresh / pin rotation); different routes on a shared
+        // origin are distinct hosts and never report ALREADY_PAIRED or collide.
+        if (parsed.publicOrigin == null || parsed.routeId == null) return AddHostIssue.MISSING_ADDRESS
+        return null
+    }
     val origin = parsed.origin ?: return AddHostIssue.MISSING_ADDRESS
     if (hosts.any { HostMatch.sameHost(it, origin, parsed.relayOrigin, null) }) return AddHostIssue.ALREADY_PAIRED
     return null
@@ -90,7 +132,7 @@ suspend fun runPairingAttempt(
     hooks: PairingAttemptHooks,
 ) {
     val snapshot = hooks.snapshot()
-    val changesRoute = parsed.origin != null || parsed.candidates.isNotEmpty() || parsed.relayOrigin != null
+    val changesRoute = parsed.origin != null || parsed.candidates.isNotEmpty() || parsed.relayOrigin != null || parsed.standalone != null
     if (!changesRoute && hooks.isLivePaired()) {
         throw IllegalStateException(alreadyPairedMessage)
     }

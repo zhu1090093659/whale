@@ -33,6 +33,11 @@ import dev.dsh.whale.core.PairingOutcome
 import dev.dsh.whale.core.PairingService
 import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.core.RouteSelection
+import dev.dsh.whale.core.StandaloneGroupInspection
+import dev.dsh.whale.core.StandaloneOrigin
+import dev.dsh.whale.core.StandaloneRelayBinding
+import dev.dsh.whale.core.StandaloneSessionState
+import dev.dsh.whale.core.standaloneCandidates
 import dev.dsh.whale.core.array
 import dev.dsh.whale.core.bool
 import dev.dsh.whale.core.obj
@@ -86,9 +91,13 @@ class AndroidServices(
     private val appContext = context.applicationContext
     private val prefs = SharedPreferencesKeyValuePrefs(appContext.getSharedPreferences("whale.domain.v1", Context.MODE_PRIVATE))
     private val cipher = AndroidKeystoreCipher()
+    val hosts = HostLedger(prefs, EncryptedHostSecretVault(prefs, cipher), PrefsPairingOriginStore(prefs))
 
-    private var hostStoreOrigin: String = core.origin
-    @Volatile private var hostStores = createHostStores()
+    private var hostStoreOrigin: String = hosts.active?.configuredOrigin() ?: core.origin
+    private var hostStoreStandalone: StandaloneRelayBinding? = hosts.active?.standaloneBindingOrNull()
+    @Volatile private var hostStores = createHostStores(hostStoreOrigin)
+    @Volatile private var previousActiveHostId: String? = null
+    private var pairingStartPreviousActiveId: String? = null
     val board: BoardStore get() = hostStores.board
     val squads: SquadsStore get() = hostStores.squads
     val session: SessionStore get() = hostStores.session
@@ -102,8 +111,6 @@ class AndroidServices(
         vault = AccountStore.defaultVault(appContext),
         log = core.log,
     )
-    val hosts = HostLedger(prefs, EncryptedHostSecretVault(prefs, cipher), PrefsPairingOriginStore(prefs))
-
     val fcmPush = FcmPushRegistrar(
         core.fcmState, appContext.packageName, core.scope, core.log,
         hosts = { hosts.hosts }, activeId = { hosts.activeId }, transportFor = ::transportForHost,
@@ -134,6 +141,8 @@ class AndroidServices(
     private val legacyCredentials = PairingHandshakeVault()
     private val legacyOrigins = PrefsPairingOriginStore(prefs)
 
+    internal var pairingVaultSaveForTest: (suspend (PairingEntry) -> Unit)? = null
+
     val pairingVault = PairingVault(
         transport = DynamicAccountVaultTransport(account),
         keys = EncryptedVaultKeyStore(prefs, cipher),
@@ -160,14 +169,20 @@ class AndroidServices(
     private fun currentTrustedHostIdentity(): String? =
         core.bridge.activeHostIdentity.value ?: runCatching { core.credentials.load()?.hostIdentity }.getOrNull()
 
-    private fun hostStoreCacheKey(storeOrigin: String): String {
+    private fun hostStoreCacheKey(storeOrigin: String, standalone: StandaloneRelayBinding?): String {
+        if (standalone != null) {
+            return "standalone|${standalone.publicOrigin}|${standalone.routeId}"
+        }
         val hostIdentity = currentTrustedHostIdentity()
         if (!hostIdentity.isNullOrBlank()) return "host:$hostIdentity"
         return runCatching { BridgeClient.normalizeOrigin(storeOrigin) }.getOrDefault(storeOrigin)
     }
 
-    private fun createHostStores(storeOrigin: String = hostStoreOrigin): HostStores {
-        val storeCacheKey = hostStoreCacheKey(storeOrigin)
+    private fun createHostStores(
+        storeOrigin: String = hostStoreOrigin,
+        standalone: StandaloneRelayBinding? = hostStoreStandalone,
+    ): HostStores {
+        val storeCacheKey = hostStoreCacheKey(storeOrigin, standalone)
         val sessionStore = SessionStore.create(
             appContext, core.bridge, core.scope, core.log,
             storageNamespace = hostStorageKey(storeCacheKey),
@@ -181,10 +196,9 @@ class AndroidServices(
     }
 
     private fun createPoolBridgeClient(host: PairedHost): BridgeClient {
-        val normalizedOrigin = BridgeClient.normalizeOrigin(host.origin)
-        val relay = host.relayOrigin?.let { raw -> runCatching { BridgeClient.normalizeOrigin(raw) }.getOrNull() }
+        fun currentRow(): PairedHost = hosts.host(host.id) ?: host
         return BridgeClient(
-            originProvider = { normalizedOrigin },
+            originProvider = { BridgeClient.normalizeOrigin(currentRow().configuredOrigin()) },
             edgeContext = appContext,
             fcmEnabled = fcmPush.enabled,
             officialRouteAllowed = { hosts.officialRouteAllowed(host.id) },
@@ -192,22 +206,35 @@ class AndroidServices(
             log = core.log,
             scope = core.scope,
             candidateProvider = {
-                RouteSelection.legacyCandidates(
-                    directOrigins = listOf(normalizedOrigin),
-                    relayOrigin = relay,
-                    fallbackOrigin = normalizedOrigin,
-                )
-            },
-            credentialProvider = {
-                hosts.token(host.id)?.let { currentToken ->
-                    DeviceCredential(
-                        deviceToken = currentToken,
-                        deviceId = host.deviceId.ifEmpty { "unknown" },
-                        signerKind = core.identity.kind.wireName,
-                        origin = normalizedOrigin,
+                val row = currentRow()
+                val binding = row.standaloneBindingOrNull()
+                if (binding != null) {
+                    standaloneCandidates(binding, row.standaloneLanOrigin())
+                } else {
+                    RouteSelection.legacyCandidates(
+                        directOrigins = listOf(row.origin),
+                        relayOrigin = row.relayOrigin,
+                        fallbackOrigin = row.origin,
                     )
                 }
             },
+            credentialProvider = {
+                val row = currentRow()
+                hosts.token(row.id)?.let { currentToken ->
+                    DeviceCredential(
+                        deviceToken = currentToken,
+                        deviceId = row.deviceId.ifEmpty { "unknown" },
+                        signerKind = core.identity.kind.wireName,
+                        origin = row.standaloneBindingOrNull()?.publicOrigin
+                            ?: BridgeClient.normalizeOrigin(row.origin),
+                        relayProvider = row.relayProvider,
+                        publicOrigin = row.publicOrigin,
+                        routeId = row.routeId,
+                        relayPin = row.relayPin,
+                    )
+                }
+            },
+            standaloneProvider = { currentRow().standaloneSessionState() },
             deviceIdentityProvider = { core.identity },
             secureStore = core.credentials,
             networkGenerationProvider = { core.networkMonitor.generation },
@@ -216,7 +243,11 @@ class AndroidServices(
             },
             lanContextAvailableProvider = { core.networkMonitor.currentSnapshot?.lanContextAvailable ?: true },
             discoveredCandidatesProvider = null,
-            rendezvousBaseUrlProvider = { poolRendezvousBaseUrl(relay) },
+            rendezvousBaseUrlProvider = {
+                val row = currentRow()
+                if (row.standaloneInspection() is StandaloneGroupInspection.Absent) poolRendezvousBaseUrl(row.relayOrigin)
+                else null
+            },
             routeRacer = dev.dsh.whale.core.RouteRacer(
                 maxInFlight = 4,
                 staggerMs = 100L,
@@ -256,7 +287,7 @@ class AndroidServices(
 
     private fun startHostStores() {
         val current = hostStores
-        current.session.adoptStoredCredential(CredentialStoreVault(core.credentials))
+        current.session.adoptStoredCredential(CredentialStoreVault(core.credentials, { core.origin }))
         current.session.start()
         current.agents.start(core.scope, core.bridge.link)
         hostJobs += core.scope.launch {
@@ -270,11 +301,28 @@ class AndroidServices(
     }
 
     @Synchronized
-    private fun rebuildHostStores(origin: String) {
-        val normalized = BridgeClient.normalizeOrigin(origin)
+    private fun rebuildHostStores(origin: String, standalone: StandaloneRelayBinding? = null) {
         stopHostStores()
-        core.setExplicitRoute(normalized)
-        startNewHostStores(normalized)
+        if (standalone != null) {
+            core.applyStandaloneRoute(standalone, hosts.active?.standaloneLanOrigin())
+        } else {
+            core.setExplicitRoute(origin)
+        }
+        startNewHostStores(core.origin, standalone)
+    }
+
+    private fun applyLedgerRouteToCore(host: PairedHost) {
+        val standalone = host.standaloneBindingOrNull()
+        if (standalone != null) {
+            core.applyStandaloneRoute(standalone, host.standaloneLanOrigin())
+        } else {
+            core.updatePairingRoutes(
+                listOfNotNull(host.origin.takeIf { it != host.relayOrigin }),
+                host.relayOrigin,
+                null,
+            )
+            core.origin = host.origin
+        }
     }
 
     private fun stopHostStores() {
@@ -289,9 +337,10 @@ class AndroidServices(
         liveServiceKey = ""
     }
 
-    private fun startNewHostStores(storeOrigin: String) {
+    private fun startNewHostStores(storeOrigin: String, standalone: StandaloneRelayBinding? = hostStoreStandalone) {
         hostStoreOrigin = storeOrigin
-        hostStores = createHostStores(storeOrigin)
+        hostStoreStandalone = standalone
+        hostStores = createHostStores(storeOrigin, standalone)
         hostRevision.value += 1
         lastWidgetSnapshot = null
         liveServiceKey = ""
@@ -307,22 +356,37 @@ class AndroidServices(
         selectedSessionId = hostStores.session.state.value.selectedSessionId,
         activeHostId = hosts.active?.id,
         ledgerHostIds = hosts.hosts.map { it.id }.toSet(),
+        ledgerRows = hosts.hosts,
+        ledgerTokens = hosts.hosts.mapNotNull { h -> hosts.token(h.id)?.let { t -> h.id to t } }.toMap(),
     )
 
     @Synchronized
     fun beginPairingRoute(parsed: BootstrapToken) {
+        pairingStartPreviousActiveId = hosts.activeId
+        val binding = parsed.standalone
+        if (binding != null) {
+            stopHostStores()
+            val lan = parsed.directOrigins.mapNotNull(StandaloneOrigin::normalizeLanHint).firstOrNull()
+            core.applyStandaloneRoute(binding, lan)
+            core.credentials.clear()
+            startNewHostStores(core.origin, binding)
+            // PairingAttempt installed the bootstrap secret; standalone BridgeClient forces AEAD on every path.
+            core.bridge.start()
+            return
+        }
         val targetOrigin = parsed.origin?.let { BridgeClient.normalizeOrigin(it) }
         val updateRoutes = parsed.candidates.isNotEmpty() || parsed.relayOrigin != null || targetOrigin != null
         val nextDirect = if (updateRoutes) parsed.directOrigins else core.directOrigins
         val nextRelay = if (updateRoutes) parsed.relayOrigin else core.relayOrigin
         val nextOrigin = targetOrigin ?: core.origin
-        val routesChanged = nextOrigin != core.origin || nextDirect != core.directOrigins || nextRelay != core.relayOrigin
+        val routesChanged = nextOrigin != core.origin || nextDirect != core.directOrigins || nextRelay != core.relayOrigin ||
+            core.standaloneState !is StandaloneSessionState.Disabled
         if (routesChanged) {
             stopHostStores()
-            if (updateRoutes) core.updatePairingRoutes(nextDirect, nextRelay)
+            if (updateRoutes) core.updatePairingRoutes(nextDirect, nextRelay, null)
             if (targetOrigin != null) core.origin = targetOrigin
             core.credentials.clear()
-            startNewHostStores(core.origin)
+            startNewHostStores(core.origin, null)
             // PairingAttempt installed the bootstrap secret. This is the explicit, unpaired dial.
             core.bridge.start()
         } else {
@@ -349,14 +413,19 @@ class AndroidServices(
             core.credentials.clear()
         }
         runCatching {
-            val addedIds = hosts.hosts.map { it.id }.toSet() - snapshot.ledgerHostIds
-            for (id in addedIds) hosts.forget(id)
-            val activeId = snapshot.activeHostId
-            if (activeId != null && hosts.hosts.any { it.id == activeId }) {
-                hosts.setActive(activeId)
+            if (snapshot.ledgerRows.isNotEmpty() || snapshot.ledgerHostIds.isEmpty()) {
+                hosts.restoreSnapshot(snapshot.ledgerRows, snapshot.activeHostId, snapshot.ledgerTokens)
+            } else {
+                val addedIds = hosts.hosts.map { it.id }.toSet() - snapshot.ledgerHostIds
+                for (id in addedIds) hosts.forget(id)
+                val activeId = snapshot.activeHostId
+                if (activeId != null && hosts.hosts.any { it.id == activeId }) {
+                    hosts.setActive(activeId)
+                }
             }
+            if (hosts.active != null) credentialBinder.apply(hosts)
         }
-        startNewHostStores(snapshot.storeOrigin)
+        startNewHostStores(snapshot.storeOrigin, hosts.active?.standaloneBindingOrNull())
         val selected = snapshot.selectedSessionId
         if (selected != null) {
             val restoredSession = hostStores.session
@@ -382,18 +451,44 @@ class AndroidServices(
         override suspend fun pair(rawToken: String): PairingOutcome =
             PairingService.pair(core.bridge, rawToken, core.identity, core.log)
         override fun persistPairedCredential(outcome: PairingOutcome) {
-            core.credentials.save(DeviceCredential(outcome.deviceToken, outcome.deviceId, outcome.signerKind.wireName, core.origin))
+            val binding = (core.standaloneState as? StandaloneSessionState.Active)?.binding
+            core.credentials.save(
+                DeviceCredential(
+                    outcome.deviceToken,
+                    outcome.deviceId,
+                    outcome.signerKind.wireName,
+                    binding?.publicOrigin ?: core.origin,
+                    hostPublicKey = outcome.hostPublicKey,
+                    hostIdentity = outcome.hostIdentity,
+                    relayProvider = binding?.relayProvider,
+                    publicOrigin = binding?.publicOrigin,
+                    routeId = binding?.routeId,
+                    relayPin = binding?.relayPin,
+                ),
+            )
         }
         override suspend fun onPaired(outcome: PairingOutcome, relayOrigin: String?) =
             this@AndroidServices.rememberPairing(outcome, relayOrigin)
-        override fun reconnectAfterPairing() =
-            hostStores.session.adoptStoredCredential(CredentialStoreVault(core.credentials), reconnect = true)
+        override fun reconnectAfterPairing() {
+            hosts.active?.let { applyLedgerRouteToCore(it) }
+            credentialBinder.apply(hosts)
+            hostRuntime.afterActiveHostSwitch()
+            hostStores.session.adoptStoredCredential(
+                CredentialStoreVault(core.credentials, { core.origin }),
+                reconnect = true,
+            )
+        }
         override fun restore(snapshot: PairingHostSnapshot) = restorePairingSnapshot(snapshot)
     }
 
     @Synchronized
     fun switchOrigin(raw: String) {
         val normalized = BridgeClient.normalizeOrigin(raw)
+        val activeGroup = hosts.active?.standaloneInspection()
+        if (activeGroup != null && activeGroup !is StandaloneGroupInspection.Absent) {
+            val allowed = activeGroup is StandaloneGroupInspection.Valid && normalized == activeGroup.binding.publicOrigin
+            if (!allowed) throw IllegalArgumentException(appContext.getString(R.string.standalone_origin_edit_blocked))
+        }
         if (normalized == core.origin) {
             if (core.credentials.load() != null) core.bridge.restart()
             return
@@ -413,6 +508,15 @@ class AndroidServices(
         if (started) return
         started = true
         core.officialRouteAllowed = { hosts.officialRouteAllowed(hosts.activeId) }
+        val activeAtBoot = hosts.active
+        if (activeAtBoot != null) {
+            hostRuntime.beforeActiveHostSwitch(activeAtBoot.id)
+            applyLedgerRouteToCore(activeAtBoot)
+            credentialBinder.apply(hosts)
+            hostStoreOrigin = core.origin
+            hostStoreStandalone = activeAtBoot.standaloneBindingOrNull()
+            hostStores = createHostStores(hostStoreOrigin, hostStoreStandalone)
+        }
         startHostStores()
         hostRuntime.start()
         if (fcmPush.enabled) startCloudPush()
@@ -513,56 +617,149 @@ class AndroidServices(
     }
 
     suspend fun rememberPairing(outcome: PairingOutcome, relayOrigin: String?) {
-        val existing = hosts.hosts.firstOrNull { HostMatch.sameHost(it, core.origin, relayOrigin, outcome.deviceId) }
+        val standaloneState = core.standaloneState as? StandaloneSessionState.Active
+        val standalone = standaloneState?.binding
+        val priorActiveId = hosts.activeId
+        val lanHint = standaloneState?.lanOrigin
+        val existing = if (standalone != null) {
+            hosts.hosts.firstOrNull { HostMatch.sameStandaloneBinding(it, standalone) }
+        } else {
+            hosts.hosts.firstOrNull {
+                it.standaloneInspection() is StandaloneGroupInspection.Absent &&
+                    HostMatch.sameHost(it, core.origin, relayOrigin, outcome.deviceId)
+            }
+        }
+        if (standalone != null) {
+            val storedPins = listOfNotNull(
+                runCatching { core.credentials.loadPin(standalone.publicOrigin, outcome.deviceId, outcome.hostIdentity)?.hostIdentity }.getOrNull(),
+                existing?.deviceId?.let { devId ->
+                    runCatching { core.credentials.loadPin(standalone.publicOrigin, devId, null)?.hostIdentity }.getOrNull()
+                },
+            )
+            val conflict = HostMatch.standaloneIdentityConflictForPairing(
+                existing = existing,
+                newDeviceId = outcome.deviceId,
+                resultHostIdentity = outcome.hostIdentity,
+                storedPinHostIdentities = storedPins,
+                liveHostIdentity = core.bridge.activeHostIdentity.value,
+            )
+            if (conflict != null) throw dev.dsh.whale.core.StandaloneBindingException(conflict)
+        }
         val now = System.currentTimeMillis() / 1000
         val host = PairedHost(
             id = existing?.id ?: PairedHost.mintId(),
-            alias = existing?.alias ?: PairedHost.defaultAlias(core.origin),
-            origin = core.origin,
-            relayOrigin = relayOrigin ?: core.relayOrigin,
+            alias = existing?.alias ?: PairedHost.defaultAlias(standalone?.publicOrigin ?: core.origin),
+            origin = standalone?.let { lanHint ?: it.publicOrigin } ?: core.origin,
+            relayOrigin = standalone?.publicOrigin ?: (relayOrigin ?: core.relayOrigin),
             deviceId = outcome.deviceId,
             pairedAtEpochSeconds = existing?.pairedAtEpochSeconds ?: now,
             lastUsedAtEpochSeconds = now,
             lastSessionId = existing?.lastSessionId,
             vaultHostId = existing?.vaultHostId?.ifEmpty { null } ?: PairedHost.mintVaultHostId(),
+            relayProvider = standalone?.relayProvider,
+            publicOrigin = standalone?.publicOrigin,
+            routeId = standalone?.routeId,
+            relayPin = standalone?.relayPin,
         )
-        hosts.add(host, outcome.deviceToken)
-        try {
-            pairingVault.save(PairingEntry(host.vaultHostId, core.origin, outcome.deviceToken, outcome.deviceId, host.relayOrigin, host.alias, now))
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            core.log.write("VAULT", "multi-host vault save failed: ${error.javaClass.simpleName}")
-        }
+        val entry = PairingEntry(
+            host.vaultHostId, host.origin, outcome.deviceToken, outcome.deviceId, host.relayOrigin, host.alias, now,
+            relayProvider = host.relayProvider, publicOrigin = host.publicOrigin,
+            routeId = host.routeId, relayPin = host.relayPin,
+        )
+        commitLocalPairingBeforeCloudSync(
+            persistLocal = {
+                hosts.add(host, outcome.deviceToken)
+                previousActiveHostId = priorActiveId?.takeIf { it != host.id }
+            },
+            alignRouteAndCredentials = {
+                applyLedgerRouteToCore(host)
+                credentialBinder.apply(hosts)
+            },
+            syncCloudVault = {
+                val hook = pairingVaultSaveForTest
+                if (hook != null) hook(entry) else pairingVault.save(entry)
+            },
+            onCloudSyncIssue = { issue ->
+                core.log.write("VAULT", "multi-host vault sync incomplete after local commit: ${issue.javaClass.simpleName}")
+            },
+        )
+    }
+
+    private val _hostSwitchBlockedNotice = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
+    /** String resource explaining why a host switch/pairing pre-check was paused; null when there is nothing to show. */
+    val hostSwitchBlockedNotice: kotlinx.coroutines.flow.StateFlow<Int?> get() = _hostSwitchBlockedNotice
+
+    fun clearHostSwitchBlockedNotice() {
+        _hostSwitchBlockedNotice.value = null
+    }
+
+    private fun pendingWriteBlockNoticeRes(targetId: String?): Int? = when {
+        core.bridge.hasPendingWrites() -> R.string.host_switch_pending_writes
+        targetId != null && hostRuntime.hasPendingPoolWrites(targetId) -> R.string.host_switch_target_pending_writes
+        else -> null
+    }
+
+    private fun refuseSwitchForPendingWrites(resId: Int): Boolean {
+        _hostSwitchBlockedNotice.value = resId
+        core.log.write("HOST", "host switch paused by unconfirmed writes")
+        return false
     }
 
     private fun preparePairing(parsed: BootstrapToken) {
-        val origin = parsed.origin ?: core.origin
-        val relay = if (parsed.origin == null) core.relayOrigin else parsed.relayOrigin
-        hosts.checkPairing(origin, relay)
+        pendingWriteBlockNoticeRes(null)?.let { resId ->
+            refuseSwitchForPendingWrites(resId)
+            throw PendingWritesBlockSwitchException()
+        }
+        parsed.standalone?.validated()
+        val origin = if (parsed.standalone != null) parsed.standalone.publicOrigin else (parsed.origin ?: core.origin)
+        val relay = if (parsed.standalone != null) parsed.standalone.publicOrigin
+            else if (parsed.origin == null) core.relayOrigin else parsed.relayOrigin
+        hosts.checkPairingOrigins(origin, relay, parsed.candidates.map { it.origin })
     }
 
     @Synchronized
-    fun selectHost(id: String) {
-        if (hosts.host(id) == null) return
-        if (id != hosts.activeId) hostRuntime.beforeActiveHostSwitch(id)
-        hosts.setActive(id)
-        val targetHost = hosts.active
-        val origin = credentialBinder.apply(hosts) ?: return
-        if (targetHost != null) {
-            core.updatePairingRoutes(emptyList(), targetHost.relayOrigin)
+    fun selectHost(id: String): Boolean {
+        val targetHost = hosts.host(id) ?: return false
+        pendingWriteBlockNoticeRes(id)?.let { resId -> return refuseSwitchForPendingWrites(resId) }
+        return performSelectHost(targetHost)
+    }
+
+    /** Switches ledger, core route, per-host credential and stores together; callers handle guard decisions. */
+    private fun performSelectHost(targetHost: PairedHost): Boolean {
+        val id = targetHost.id
+        val previousId = hosts.activeId
+        if (id != previousId) {
+            hostRuntime.beforeActiveHostSwitch(id)
+            if (previousId != null) previousActiveHostId = previousId
         }
-        rebuildHostStores(origin)
+        hosts.setActive(id)
+        applyLedgerRouteToCore(targetHost)
+        val origin = credentialBinder.apply(hosts) ?: BridgeClient.normalizeOrigin(targetHost.configuredOrigin())
+        rebuildHostStores(origin, targetHost.standaloneBindingOrNull())
         hostRuntime.afterActiveHostSwitch()
         hostRuntime.updateActiveSessionState(hostStores.session.state.value)
         core.pushSync.syncAllPairedHostsSoon()
         fcmPush.invalidate(id)
+        return hosts.activeId == id
+    }
+
+    fun canReturnToPreviousHost(): Boolean =
+        previousActiveHostId?.let { id -> id != hosts.activeId && hosts.host(id) != null } == true
+
+    @Synchronized
+    fun returnToPreviousHost(): Boolean {
+        val targetId = previousActiveHostId?.takeIf { hosts.host(it) != null && it != hosts.activeId } ?: return false
+        val fromId = hosts.activeId
+        if (!selectHost(targetId)) return false
+        previousActiveHostId = fromId
+        return true
     }
 
     @Synchronized
     fun unpairCurrentHost() {
         val active = hosts.active
-        if (active != null && HostMatch.sameHost(active, core.origin, active.relayOrigin, null)) {
+        if (active != null) {
+            if (previousActiveHostId == active.id) previousActiveHostId = null
             hosts.forget(active.id)
             hostRuntime.hostForgotten(active.id)
             core.pushSync.hostForgotten(active.id)
@@ -570,7 +767,14 @@ class AndroidServices(
         }
         core.credentials.clear()
         val next = hosts.active
-        if (next != null) selectHost(next.id) else rebuildHostStores(core.origin)
+        if (next != null) {
+            // Explicit user unpair already removed the previous host; finish transition without re-blocking it.
+            performSelectHost(next)
+        } else {
+            stopHostStores()
+            core.updatePairingRoutes(emptyList(), null, null)
+            startNewHostStores(core.origin, null)
+        }
         hostRuntime.afterActiveHostSwitch()
     }
 
@@ -647,6 +851,10 @@ class AndroidServices(
             return "whale://root"
         }
         if (resolution.shouldSwitchHost) selectHost(resolution.hostId)
+        if (hosts.activeId != resolution.hostId) {
+            core.log.write("DEEP", "deep link not delivered: active host does not match verified target")
+            return "whale://root"
+        }
         hosts.recordLanding(resolution.sessionId, resolution.hostId)
         if (resolution.questionKey != null) {
             return "whale://answer?session=" + HostDeepLinks.percentEncode(resolution.sessionId) +
@@ -666,6 +874,7 @@ class AndroidServices(
         val rawUrl = HostDeepLinks.sessionUrl(sessionId, hostId = hostId, approvalId = approvalId, questionKey = questionKey)
             ?: return false
         val target = routeExternalDeepLink(rawUrl)
+        if (hosts.activeId != hostId || Uri.parse(target).let { it.scheme == "whale" && it.host == "root" }) return false
         session.handleDeepLink(target)
         return true
     }

@@ -11,15 +11,19 @@ public struct BridgeConfiguration: Sendable, Equatable {
   public var hostPublicKey: String?
   public var hostIdentity: String?
   public var customStunServers: [StunEndpoint]
+  public var standalone: StandaloneRelayBinding?
+  public var bindingBlocked: Bool
   public init(
     origin: URL, token: String? = nil, lanOrigin: URL? = nil, dialTimeout: Duration = .seconds(8), pinnedOrigin: Bool = false,
     deviceID: String? = nil, hostPublicKey: String? = nil, hostIdentity: String? = nil,
-    customStunServers: [StunEndpoint] = []
+    customStunServers: [StunEndpoint] = [],
+    standalone: StandaloneRelayBinding? = nil, bindingBlocked: Bool = false
   ) {
     self.origin = origin; self.token = token; self.lanOrigin = lanOrigin; self.dialTimeout = dialTimeout
     self.pinnedOrigin = pinnedOrigin
     self.deviceID = deviceID; self.hostPublicKey = hostPublicKey; self.hostIdentity = hostIdentity
     self.customStunServers = customStunServers
+    self.standalone = standalone; self.bindingBlocked = bindingBlocked
   }
   public var socketURL: URL { origin.appending(path: ProtocolV1.wsPath) }
 }
@@ -135,6 +139,7 @@ public actor BridgeClient {
   }
   private nonisolated static func monotonicSeconds(_ nanos: UInt64) -> Double { Double(nanos) / 1_000_000_000 }
   private let configuration: BridgeConfiguration
+  private let configurationBindingBlocked: Bool
   private let log: EventLog
   private let policy: ReconnectPolicy
   private let requestTimeout: Duration
@@ -207,9 +212,13 @@ public actor BridgeClient {
   private var dialRelayFailure: RelayFailure?
   private var socketFailure: (any Error)?
   private var connectionFailure: BridgeRequestFailure?
+  private var lastEmittedLinkFailure: LinkFailure?
   private var pairingBootstrapToken: String?
   private var aeadSession: BridgeAeadSession?
   private var framePackets = FramePacketAssembler()
+  private var uplinkScheduler = RelayUplinkScheduler()
+  private var uplinkContinuations: [UUID: CheckedContinuation<Void, any Error>] = [:]
+  private var activeUplinkPumpID: UUID?
   private var aeadFailure: (any Error)?
   private var aeadConfirmSent = false
   private var declaredCapabilities: Set<String> = []
@@ -362,10 +371,27 @@ public actor BridgeClient {
     self.routeBook = routeBook
     self.routeRaceConfig = routeRaceConfig
     self.routeRacer = RouteRacer(config: routeRaceConfig)
-    let base = OriginFailover(relay: configuration.origin, lan: configuration.lanOrigin, pinned: configuration.pinnedOrigin)
+    let standaloneLAN: URL? = {
+      guard configuration.standalone != nil, let lan = configuration.lanOrigin,
+            let canonical = StandaloneRelay.normalizeLANHint(lan.absoluteString) else { return nil }
+      return URL(string: canonical)
+    }()
+    let base = configuration.standalone != nil
+      ? OriginFailover(relay: configuration.origin, lan: standaloneLAN, pinned: false)
+      : OriginFailover(relay: configuration.origin, lan: configuration.lanOrigin, pinned: configuration.pinnedOrigin)
+    let bindingMismatch = configuration.standalone.map {
+      StandaloneRelay.publicOrigin(of: configuration.origin) != $0.publicOrigin
+    } ?? false
+    self.configurationBindingBlocked = configuration.bindingBlocked || bindingMismatch
     self.basePair = base; self.adoptedAnnouncement = nil; self.walk = FailoverWalk(base)
     self.session = sessionFactory(); self.transport = transport
     transport?.setCloseHandler { [weak self] task, close in await self?.peerClosed(task: task, close: close) }
+    if let binding = configuration.standalone, !self.configurationBindingBlocked {
+      transport?.setStandaloneTLS(StandaloneTLSContext(binding: binding))
+    } else {
+      transport?.setStandaloneTLS(nil)
+    }
+    transport?.setForbidRedirects(configuration.standalone != nil || self.configurationBindingBlocked)
   }
   func sessionIdentity() -> ObjectIdentifier { ObjectIdentifier(session) }
   static func makeSession() -> URLSession { makeSession(transport: nil) }
@@ -383,13 +409,18 @@ public actor BridgeClient {
     }
   }
   public func draftHostKey() -> String {
-    pinnedHostIdentityForRouting() ?? configuration.origin.absoluteString
+    if let binding = configuration.standalone {
+      return "standalone:\(binding.publicOrigin)#\(binding.routeId)"
+    }
+    return pinnedHostIdentityForRouting() ?? configuration.origin.absoluteString
   }
   public func state() -> LinkState { currentState }
   public func hostCapabilities() -> Set<String> { declaredCapabilities }
   public func hasWrittenPrompt() -> Bool { sessionPromptWritten }
   public func hasPendingBusinessWrite() -> Bool { !pendingBusinessWriteIDs.isEmpty }
   public func currentConnectionOrigin() -> URL? { activeOrigin }
+  public func observedHostIdentity() -> String? { activeHostIdentity ?? learnedHostIdentity }
+  public func lastLinkFailure() -> LinkFailure? { lastEmittedLinkFailure }
   func currentWriterGeneration() -> UInt64 { activeWriterGeneration }
   func pendingBusinessWriteCount() -> Int { pendingBusinessWriteIDs.count }
   func queuedImageCount() -> Int { imageWaiters.count }
@@ -412,7 +443,16 @@ public actor BridgeClient {
       encrypted: live && (aeadSession?.ready == true || isSecureActive(generation: connectionGeneration)),
       handshakeMs: routeHandshakeMs, roundTripMs: routeRoundTripMs,
       carrier: bond?.lastKind.rawValue ?? "websocket",
-      directCandidates: learnedCandidates.filter { ($0.expiresAt ?? .max) > currentTimeMs() }.count,
+      directCandidates: learnedCandidates.filter { candidate in
+        guard (candidate.expiresAt ?? .max) > currentTimeMs() else { return false }
+        if let binding = configuration.standalone {
+          return candidate.tier != .relay
+            && StandaloneRelay.allowsStandaloneCandidate(
+              candidate, binding: binding,
+              pinnedHostIdentity: pinnedHostIdentityForRouting(), nowMs: currentTimeMs())
+        }
+        return true
+      }.count,
       directDiagnostic: live ? directDiagnostic : nil)
   }
 
@@ -438,6 +478,10 @@ public actor BridgeClient {
   }
 
   private func allowedFallback() -> OriginFailover.Target? {
+    if let binding = configuration.standalone, pairingBootstrapToken != nil {
+      // Initial personal-relay pairing always handshakes through the bound standalone WSS origin.
+      return OriginFailover.Target(role: .relay, origin: binding.originURL)
+    }
     let planned = OriginFailover.Target(role: walk.role, origin: walk.origin ?? configuration.origin)
     if routeMode == .automatic {
       if planned.role == .lan, let snapshot = networkSnapshot, !snapshot.hasLANInterface,
@@ -489,6 +533,15 @@ public actor BridgeClient {
   }
   public func start() {
     guard runLoop == nil else { return }
+    if configurationBindingBlocked {
+      let failure = LinkFailure(
+        kind: .refused, detail: "personal relay binding incomplete or mismatched",
+        standaloneFailure: .bindingIncomplete)
+      log.write("LINK", "standalone binding blocked; no socket opened")
+      emit(.linkFailure(failure))
+      gaveUp = true; setState(.failed(failure.summary)); runLoop = nil
+      return
+    }
     stopped = false; skipBackoffArmed = false; gaveUp = false; consecutiveFailures = 0
     waitingForGateway = false
     walk.beginEpoch(); startedAtNanos = MonotonicClock.now()
@@ -531,16 +584,36 @@ public actor BridgeClient {
     components.user = nil; components.password = nil
     return components.url ?? origin.appending(path: ProtocolV1.wsPath)
   }
-  nonisolated static func makeDialRequest(origin: URL, token: String?, useAead: Bool, dialTimeout: Duration) throws -> URLRequest {
+  nonisolated static func makeDialRequest(
+    origin: URL, token: String?, useAead: Bool, dialTimeout: Duration,
+    routeId: String? = nil, forceAEAD: Bool = false
+  ) throws -> URLRequest {
     if origin.scheme?.lowercased() == "ws", isPublicAEADOrigin(origin) {
       throw BridgeClientError.aeadFailed("cleartext ws is only allowed for loopback, LAN or .local hosts")
     }
+    if forceAEAD, !useAead {
+      throw BridgeClientError.aeadFailed("standalone sessions require AEAD on every path")
+    }
     var request = URLRequest(url: cleanSocketURL(origin: origin))
+    request.httpMethod = "GET"
     request.timeoutInterval = dialTimeout.seconds
     if !useAead, let token, !token.isEmpty {
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     }
+    if let routeId {
+      guard StandaloneRelay.isValidRouteId(routeId), origin.scheme?.lowercased() == "wss" else {
+        throw BridgeClientError.aeadFailed("invalid standalone route header scope")
+      }
+      request.setValue(routeId, forHTTPHeaderField: StandaloneRelay.routeHeaderField)
+    }
     return request
+  }
+  nonisolated static func standaloneRouteHeader(
+    origin: URL, role: BridgeAddressRole, tier: RouteTier? = nil, configuration: BridgeConfiguration
+  ) -> String? {
+    guard let binding = configuration.standalone, !configuration.bindingBlocked else { return nil }
+    if let tier, tier != .relay { return nil }
+    return StandaloneRelay.routeHeaderValue(origin: origin, role: role, binding: binding)
   }
   nonisolated static func aeadSecret(pairingBootstrapToken: String?, deviceToken: String?) throws -> String {
     if let raw = pairingBootstrapToken {
@@ -553,6 +626,12 @@ public actor BridgeClient {
     throw BridgeAeadError.pairingRequired
   }
   public func setLANAddress(_ url: URL?) {
+    if configuration.standalone != nil {
+      let lan = url.flatMap { StandaloneRelay.normalizeLANHint($0.absoluteString) }.flatMap(URL.init(string:))
+      basePair = OriginFailover(relay: configuration.origin, lan: lan, pinned: false)
+      signalRouteRace()
+      return
+    }
     basePair = OriginFailover(relay: configuration.origin, lan: url, pinned: basePair.pinned)
     // RK-05: defer walk rebuild to rearmWalkIfNeeded() at epoch start.
     log.write("LINK", "lan address " + (url?.absoluteString ?? "cleared"))
@@ -560,6 +639,7 @@ public actor BridgeClient {
     signalRouteRace()
   }
   public func adoptAnnouncement(_ announcement: RelayAnnouncement?, record: Bool = false) {
+    guard configuration.standalone == nil, !configurationBindingBlocked else { return }
     if let announcement, !RelayAnnouncement.namesSameHost(configuration.origin, announcement.origin) {
       log.write("LINK", "rendezvous \(announcement.origin.absoluteString) names another host than \(configuration.origin.absoluteString); not adopted")
       return
@@ -678,7 +758,7 @@ public actor BridgeClient {
       pending[id] = c
       pendingGenerations[id] = generation
       if businessWrite { pendingBusinessWriteIDs.insert(id) }
-      Task { await self.transmit(text, id: id, method: method, socket: currentSocket, generation: generation, writerLease: writerLease) }
+      Task { await self.transmit(text, id: id, method: method, socket: currentSocket, generation: generation, writerLease: writerLease, payload: payload) }
     }
     switch outcome {
     case .success(let answer): return answer
@@ -722,7 +802,7 @@ public actor BridgeClient {
   public func sessionAttachmentPath(sessionID: String, path: String) async throws -> JSONValue {
     try await request(ProtocolV1.Method.sessionAttachmentPath, payload: ToolImageReply.request(sessionID: sessionID, path: path))
   }
-  private func transmit(_ text: String, id: Int, method: String, socket expectedSocket: any BridgeSocket, generation: UInt64, writerLease: UInt64) async {
+  private func transmit(_ text: String, id: Int, method: String, socket expectedSocket: any BridgeSocket, generation: UInt64, writerLease: UInt64, payload: JSONValue = .object([:])) async {
     let preAuth = Self.isPreAuthMethod(method)
     guard pending[id] != nil, socket === expectedSocket, connectionGeneration == generation,
           writerLease == activeWriterGeneration, activeWriterCatalogCurrent,
@@ -740,7 +820,11 @@ public actor BridgeClient {
       } else {
         guard negotiatingSecure?.generation != generation,
               method != ProtocolV1.Method.transportRendezvous else { fail(id: id, with: .notConnected); return }
-        try await sendInnerText(text, on: expectedSocket)
+        if isUplinkScheduleActive(for: generation) {
+          try await sendScheduledText(text, method: method, payload: payload, socket: expectedSocket, generation: generation)
+        } else {
+          try await sendInnerText(text, on: expectedSocket)
+        }
         // CE-18 (RK-04): abort if settled/failed while socket.send was suspended.
         guard pending[id] != nil else { return }
         sentFrames[id] = SentFrame(bytes: text.utf8.count, writtenAtNanos: MonotonicClock.now())
@@ -855,7 +939,21 @@ public actor BridgeClient {
     let socketError = socketFailure; socketFailure = nil
     teardownSocket()
     guard !stopped, !Task.isCancelled else { return false }
-    let failure = LinkFailure.classify(error, httpStatus: status, origin: origin, socketError: socketError, relayFailure: relayFailure)
+    let classified = LinkFailure.classify(error, httpStatus: status, origin: origin, socketError: socketError, relayFailure: relayFailure)
+    let failure: LinkFailure
+    if let binding = configuration.standalone {
+      let onBoundRelay = role == .relay && StandaloneRelay.publicOrigin(of: origin) == binding.publicOrigin
+      failure = StandaloneRelay.normalizedLinkFailure(
+        classified, httpStatus: status, onBoundRelay: onBoundRelay, hasPin: binding.pin != nil)
+    } else {
+      failure = classified
+    }
+    if configuration.standalone != nil, !failure.kind.isAddressFault {
+      emit(.linkFailure(failure))
+      log.write("LINK", "standalone link stopped on non-address failure (\(failure.kind.rawValue)); no other relay or route guessed")
+      setState(.failed(failure.summary)); gaveUp = true; runLoop = nil
+      return false
+    }
     let forced = skipBackoffArmed; skipBackoffArmed = false
     if !forced {
       emit(.linkFailure(failure))
@@ -899,10 +997,12 @@ public actor BridgeClient {
     activeHostIdentity = nil
     clearSecureSessionState()
     clientHelloCapabilities = []; helloSecureMaterial = nil
-    connectionFailure = nil; aeadFailure = nil; aeadSession = nil; aeadConfirmSent = false
+    connectionFailure = nil; lastEmittedLinkFailure = nil; aeadFailure = nil; aeadSession = nil; aeadConfirmSent = false
     let useAead = useSealedTransport(origin, hasSecret: pairingBootstrapToken != nil || token?.isEmpty == false)
     let urlRequest = try Self.makeDialRequest(
-      origin: origin, token: token, useAead: useAead, dialTimeout: configuration.dialTimeout)
+      origin: origin, token: token, useAead: useAead, dialTimeout: configuration.dialTimeout,
+      routeId: Self.standaloneRouteHeader(origin: origin, role: role, configuration: configuration),
+      forceAEAD: configuration.standalone != nil)
     let secret = useAead
       ? try Self.aeadSecret(pairingBootstrapToken: pairingBootstrapToken, deviceToken: token)
       : nil
@@ -978,7 +1078,7 @@ public actor BridgeClient {
       if let activeRouteCandidate {
         recordRouteSuccess(
           candidate: activeRouteCandidate, rttMs: Int64(MonotonicClock.milliseconds(since: dialStartedAt)),
-          secureRequired: securePinnedForPair, secureActive: isSecureActive(generation: generation))
+          secureRequired: configuration.standalone != nil ? false : securePinnedForPair, secureActive: isSecureActive(generation: generation))
       }
       await adoptRelayAnnouncement(from: reply, paired: paired)
       offerRelayGrant(paired: paired, hostServes: declaredCapabilities)
@@ -1036,10 +1136,22 @@ public actor BridgeClient {
 
   private func matchingHostRecord() -> PairedHost? {
     guard secureOptions.autoDiscoverPairing || injectedHostLedger != nil else { return nil }
+    let ledger = defaultHostLedger
+    if let binding = configuration.standalone {
+      let candidates = ledger.hosts.filter { HostMatch.sameStandaloneBinding($0, binding) }
+      let wantedDevice = configuration.deviceID ?? secureOptions.deviceID
+      if let wantedDevice, !wantedDevice.isEmpty, wantedDevice != "unknown",
+         let exact = candidates.first(where: { $0.deviceID == wantedDevice }) {
+        return exact
+      }
+      if let active = ledger.active, candidates.contains(where: { $0.id == active.id }) { return active }
+      return candidates.first
+    }
+    if configurationBindingBlocked { return nil }
     let wanted = Set([configuration.origin.absoluteString, configuration.lanOrigin?.absoluteString].compactMap { Self.normalizedOrigin($0) })
     guard !wanted.isEmpty else { return nil }
-    let ledger = defaultHostLedger
     let matches = ledger.hosts.filter { host in
+      if host.hasRelayBindingMetadata { return false }
       if let deviceID = configuration.deviceID, !deviceID.isEmpty, deviceID != "unknown",
          !host.deviceID.isEmpty, host.deviceID != deviceID { return false }
       if let lan = configuration.lanOrigin {
@@ -1118,6 +1230,7 @@ public actor BridgeClient {
   }
 
   private func useSealedTransport(_ origin: URL, hasSecret: Bool) -> Bool {
+    if configuration.standalone != nil { return true }
     if Self.isPublicAEADOrigin(origin) { return true }
     guard hasSecret, let host = origin.host(percentEncoded: false)?.lowercased(),
           host != "localhost", IPAddressInfo.parseAddress(host: host)?.isLoopback != true else { return false }
@@ -1130,6 +1243,9 @@ public actor BridgeClient {
     var caps = ProtocolV1.clientCapabilities + [TransportCapabilityName.p2pV1, ProtocolV1.transportRoutesCapability,
                                                 ProtocolV1.Method.transportBond, ProtocolV1.directQUICCapability,
                                                 ProtocolV1.webRtcCapability, ProtocolV1.framePacketCapability]
+    if configuration.standalone != nil, !caps.contains(ProtocolV1.relayScheduleCapability) {
+      caps.append(ProtocolV1.relayScheduleCapability)
+    }
     if relay, !configuration.pinnedOrigin, !basePair.pinned { caps.append(ProtocolV1.autoDirectCapability) }
     return SecureHelloOffer(payload: ProtocolV1.helloPayload(capabilities: caps), capabilities: Set(caps), material: nil)
   }
@@ -1479,6 +1595,7 @@ public actor BridgeClient {
   }
 
   private func clearSecureSessionState() {
+    failAllScheduledContinuations(BridgeRequestFailure.disconnected(method: "connection"))
     webRtc?.close(); webRtc = nil
     bond?.stop(); bond = nil; bondPump?.cancel(); bondPump = nil
     bondNegotiatingGeneration = nil
@@ -1629,13 +1746,19 @@ public actor BridgeClient {
     return try await task.value
   }
 
-  private func sendProtocolText(_ text: String, socket expected: any BridgeSocket, generation: UInt64) async throws {
+  private func sendProtocolText(
+    _ text: String, method: String = "ping", socket expected: any BridgeSocket, generation: UInt64
+  ) async throws {
     if secureCodec != nil, secureCodecGeneration == generation {
       _ = try await sendSecureText(text, socket: expected, generation: generation)
       return
     }
     guard negotiatingSecure?.generation != generation else { throw BridgeClientError.disconnected }
-    try await sendInnerText(text, on: expected)
+    if isUplinkScheduleActive(for: generation) {
+      try await sendScheduledText(text, method: method, payload: .object([:]), socket: expected, generation: generation)
+    } else {
+      try await sendInnerText(text, on: expected)
+    }
   }
 
   // MARK: - Relay rendezvous & grant
@@ -1649,14 +1772,14 @@ public actor BridgeClient {
     guard let announcement else { return "none, the relay this client was built with" }
     return announcement.origin.absoluteString + (announcement.secondary.map { " (second candidate \($0.absoluteString))" } ?? " (no second candidate)")
   }
-  private var pair: OriginFailover { adoptedAnnouncement.map(basePair.following) ?? basePair }
+  private var pair: OriginFailover { configuration.standalone != nil ? basePair : (adoptedAnnouncement.map(basePair.following) ?? basePair) }
   private func rearmWalkIfNeeded() {
     guard walk.isAtEpochStart, walk.pair != pair else { return }
     walk = FailoverWalk(pair)
     log.write("LINK", "dialling the host's rendezvous " + Self.describe(adoptedAnnouncement))
   }
   private func adoptRelayAnnouncement(from reply: JSONValue, paired: Bool) async {
-    guard paired else { return }
+    guard configuration.standalone == nil, !configurationBindingBlocked, paired else { return }
     guard let announced = Self.relayAnnouncement(in: reply) else { adoptAnnouncement(nil, record: true); return }
     guard await relayTier.follows() else { return }
     adoptAnnouncement(announced, record: true)
@@ -1669,8 +1792,9 @@ public actor BridgeClient {
   }
   nonisolated static func relayGrantPayload(_ grant: String) -> JSONValue { .object(["grant": .string(grant)]) }
   private func offerRelayGrant(paired: Bool, hostServes capabilities: Set<String>) {
+    guard configuration.standalone == nil, !configurationBindingBlocked else { return }
     Task { [weak self] in
-      guard let self else { return }
+      guard let self, configuration.standalone == nil else { return }
       let tier = self.relayTier
       switch await BridgeClient.relayGrantVerdict(paired: paired, capabilities: capabilities, grant: { await tier.grant() }) {
       case .send(let value): await self.writeRelayGrant(value)
@@ -1705,7 +1829,7 @@ public actor BridgeClient {
       networkMonitor = monitor
       monitor.start()
     }
-    if socketFactory == nil, bonjourDiscovery == nil {
+    if socketFactory == nil, bonjourDiscovery == nil, configuration.standalone == nil {
       let pinned = pinnedHostIdentityForRouting()
       let discovery = BonjourDiscovery(
         pinnedHostIdentity: pinned,
@@ -1720,7 +1844,7 @@ public actor BridgeClient {
       bonjourDiscovery = discovery
       discovery.start()
     }
-    if rendezvousLoopTask == nil {
+    if rendezvousLoopTask == nil, configuration.standalone == nil {
       rendezvousLoopTask = Task { [weak self] in
         guard let self else { return }
         await self.runRendezvousLoop()
@@ -1885,6 +2009,15 @@ public actor BridgeClient {
       if !isLANCandidateEligible(candidate) { return false }
       if candidate.requiresP2PCapability, let peerCaps, !peerCaps.contains(TransportCapabilityName.p2pV1) {
         return false
+      }
+      if let binding = configuration.standalone {
+        if pairingBootstrapToken != nil {
+          guard candidate.tier == .relay, candidate.role == .relay,
+                StandaloneRelay.publicOrigin(of: candidate.origin) == binding.publicOrigin else { return false }
+        } else {
+          guard StandaloneRelay.allowsStandaloneCandidate(
+            candidate, binding: binding, pinnedHostIdentity: pinned, nowMs: nowMs) else { return false }
+        }
       }
       return true
     }
@@ -2138,6 +2271,7 @@ public actor BridgeClient {
 
   private func runColdRouteRaceIfUseful() async -> ColdRaceOutcome {
     guard !stopped, !configuration.pinnedOrigin, let token, !token.isEmpty else { return .fallbackToWalk }
+    if configuration.standalone != nil, pairingBootstrapToken != nil { return .fallbackToWalk }
     var directPool = coldRaceCandidates()
     guard !directPool.isEmpty else { return .fallbackToWalk }
     cleanupUncommittedProbes()
@@ -2462,6 +2596,7 @@ public actor BridgeClient {
     var client: RendezvousClient?
     var clientBaseURL: URL?
     while !stopped, !Task.isCancelled {
+      if configuration.standalone != nil || configurationBindingBlocked { return }
       let now = currentTimeMs()
       if now < nextRendezvousFetchAtMs {
         let sleepMs = min(30_000, max(500, nextRendezvousFetchAtMs - now))
@@ -2705,7 +2840,9 @@ public actor BridgeClient {
     }
     let useAead = useSealedTransport(candidate.origin, hasSecret: !token.isEmpty)
     guard let urlRequest = try? Self.makeDialRequest(
-      origin: candidate.origin, token: token, useAead: useAead, dialTimeout: configuration.dialTimeout)
+      origin: candidate.origin, token: token, useAead: useAead, dialTimeout: configuration.dialTimeout,
+      routeId: Self.standaloneRouteHeader(origin: candidate.origin, role: candidate.role, tier: candidate.tier, configuration: configuration),
+      forceAEAD: configuration.standalone != nil)
     else { return failure(.address) }
     let probeAead = useAead ? BridgeAeadSession(secret: BridgeAeadSession.tokenHash(token)) : nil
     let task: any BridgeSocket
@@ -2793,7 +2930,7 @@ public actor BridgeClient {
       || (candidate.expectedHostIdentity.flatMap {
         defaultTrustStore.load(deviceID: offer.material?.deviceID ?? secureOptions.deviceID, hostIdentity: $0)?.securePinned
       } ?? false)
-    let secureRequired = securePinned
+    let secureRequired = configuration.standalone != nil ? false : securePinned
     let secureIntersection = offer.material != nil
       && offer.capabilities.contains(ProtocolV1.secureSessionCapability)
       && capabilities.contains(SecureSessionSpec.capability)
@@ -2913,6 +3050,12 @@ public actor BridgeClient {
     rttMs: Int64 = 0
   ) -> SupervisedSocket? {
     guard isCold || pending.isEmpty, allowsRoute(target), target.isLegacyHint || probed.catalogEpoch == catalogEpoch else {
+      closeProbedConnection(probed)
+      return nil
+    }
+    if let binding = configuration.standalone,
+       !StandaloneRelay.allowsStandaloneCandidate(
+         target, binding: binding, pinnedHostIdentity: pinnedHostIdentityForRouting(), nowMs: currentTimeMs()) {
       closeProbedConnection(probed)
       return nil
     }
@@ -3148,6 +3291,11 @@ public actor BridgeClient {
   }
   private func sendInnerText(_ text: String, on target: any BridgeSocket) async throws {
     guard self.socket === target else { throw BridgeRequestFailure.disconnected(method: "send") }
+    try await sendSealedFrameNow(text, on: target)
+  }
+  // One complete inner JSON frame (either original text or one pkt piece) sealed and numbered now.
+  private func sendSealedFrameNow(_ text: String, on target: any BridgeSocket) async throws {
+    guard self.socket === target else { throw BridgeRequestFailure.disconnected(method: "send") }
     if let aeadSession {
       guard aeadSession.ready else { throw BridgeAeadError.handshakeFailed("inner send before AEAD ready") }
       let sealed = try aeadSession.sealInner(text)
@@ -3173,6 +3321,74 @@ public actor BridgeClient {
       return
     }
     try await target.send(.string(text))
+  }
+  private func isUplinkScheduleActive(for generation: UInt64) -> Bool {
+    configuration.standalone != nil && !configurationBindingBlocked
+      && generation == connectionGeneration
+      && aeadSession?.ready == true
+      && clientHelloCapabilities.contains(ProtocolV1.framePacketCapability)
+      && clientHelloCapabilities.contains(ProtocolV1.relayScheduleCapability)
+      && declaredCapabilities.contains(ProtocolV1.framePacketCapability)
+      && declaredCapabilities.contains(ProtocolV1.relayScheduleCapability)
+  }
+  private func sendScheduledText(
+    _ text: String, method: String, payload: JSONValue,
+    socket expected: any BridgeSocket, generation: UInt64
+  ) async throws {
+    guard isUplinkScheduleActive(for: generation), socket === expected else {
+      throw BridgeRequestFailure.disconnected(method: method)
+    }
+    let ticketID = UUID()
+    do {
+      try uplinkScheduler.enqueue(
+        ticketID: ticketID, text: text, method: method, payload: payload,
+        isBusinessWrite: Self.isBusinessWrite(method))
+    } catch {
+      throw BridgeRequestFailure.notConnected
+    }
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+      uplinkContinuations[ticketID] = continuation
+      if activeUplinkPumpID == nil {
+        let runID = UUID()
+        activeUplinkPumpID = runID
+        Task { [weak self] in
+          await self?.drainScheduledUplink(socket: expected, generation: generation, runID: runID)
+        }
+      }
+    }
+  }
+  private func drainScheduledUplink(socket expected: any BridgeSocket, generation: UInt64, runID: UUID) async {
+    while activeUplinkPumpID == runID, !Task.isCancelled {
+      guard generation == connectionGeneration, socket === expected,
+            isUplinkScheduleActive(for: generation) else {
+        failAllScheduledContinuations(
+          BridgeRequestFailure.disconnected(method: "scheduled uplink"), expectedPumpID: runID)
+        return
+      }
+      guard let next = uplinkScheduler.next() else {
+        if activeUplinkPumpID == runID { activeUplinkPumpID = nil }
+        return
+      }
+      do {
+        try await sendSealedFrameNow(next.text, on: expected)
+      } catch {
+        failAllScheduledContinuations(error, expectedPumpID: runID)
+        expected.cancel(with: .goingAway, reason: nil)
+        return
+      }
+      guard activeUplinkPumpID == runID, generation == connectionGeneration else { return }
+      if next.finishedItem, let continuation = uplinkContinuations.removeValue(forKey: next.ticketID) {
+        continuation.resume()
+      }
+    }
+  }
+  private func failAllScheduledContinuations(_ error: any Error, expectedPumpID: UUID? = nil) {
+    if let expectedPumpID, activeUplinkPumpID != expectedPumpID { return }
+    activeUplinkPumpID = nil
+    uplinkScheduler.reset()
+    let held = Array(uplinkContinuations.values)
+    uplinkContinuations.removeAll()
+    for continuation in held { continuation.resume(throwing: error) }
   }
   private func failAead(_ error: BridgeAeadError, on socket: any BridgeSocket) {
     aeadFailure = error
@@ -3331,6 +3547,7 @@ public actor BridgeClient {
     if becameLive { liveHandler?(Date()) }
   }
   private func emit(_ signal: BridgeSignal) {
+    if case .linkFailure(let failure) = signal { lastEmittedLinkFailure = failure }
     for continuation in signalsContinuations.values { continuation.yield(signal) }
   }
   private func clearSignals(id: UInt64) {

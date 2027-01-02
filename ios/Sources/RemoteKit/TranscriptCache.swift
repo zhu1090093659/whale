@@ -159,6 +159,20 @@ public final class TranscriptCache: @unchecked Sendable {
       ?? URL(fileURLWithPath: NSTemporaryDirectory())
     return base.appendingPathComponent("dsh-remote/transcripts-v7.sqlite")
   }
+
+  // One SQLite file per saved host so two hosts behind one shared origin never share rows.
+  public static func forHost(_ hostID: String?) -> TranscriptCache? {
+    guard let hostID, !hostID.isEmpty else { return makeDefault() }
+    let safe = String(hostID.unicodeScalars.map { scalar -> Character in
+      switch scalar.value {
+      case 48...57, 65...90, 97...122, 45, 95: return Character(scalar)
+      default: return "_"
+      }
+    }.prefix(64))
+    let url = defaultURL().deletingLastPathComponent()
+      .appendingPathComponent("transcripts-\(safe.isEmpty ? "default" : safe).sqlite")
+    return try? TranscriptCache(path: url)
+  }
   public func load(sessionID: String) throws -> CachedTranscript? {
     try withLock {
       let statement = try cachedStatement(&loadStmt, sql: """

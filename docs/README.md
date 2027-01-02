@@ -22,6 +22,7 @@
 | 理解系统怎么分层、数据怎么走 | [ARCHITECTURE.md](ARCHITECTURE.md) | [android-architecture.md](android-architecture.md) |
 | 实现或修改一个协议方法 | [protocol-v1.md](protocol-v1.md) | [contract-dsh-api.md](contract-dsh-api.md) |
 | 部署账号或中继服务 | [Server/README.md](../Server/README.md) | [Server/go/README.md](../Server/go/README.md) |
+| 运行个人自建中继 | [安装、邀请与故障排查](standalone-relay.md) | [实施方案](plan-standalone-relay.md) · [验证边界](transport-implementation-status.md) |
 | 发布新版本（iOS / Android / 双端迭代） | [release-process.md](release-process.md) | [android/README.md 的 Releases 一节](../android/README.md#releases) |
 | 准备 App Store 提交 | [app-review-notes.md](app-review-notes.md) | [asc-manual-checklist.md](asc-manual-checklist.md) |
 | 知道某个设计为什么这样定 | [.agents/notes/](../.agents/notes/README.md) | 下方的历史记录 |

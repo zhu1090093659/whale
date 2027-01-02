@@ -4,7 +4,9 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QrScannerTest {
@@ -25,5 +27,17 @@ class QrScannerTest {
             assertNull(decodeQrPlane(plane, side, side, stride, step))
         }
         assertNull(decodeQrPlane(ByteBuffer.allocate(10000), 100, 100, 100, 1))
+    }
+
+    @Test fun malformedStandaloneCodesAreDispatchedForErrorUiWhileUnrelatedQrIgnored() {
+        val route = dev.dsh.whale.core.StandaloneRelay.encodeBase64Url(ByteArray(16) { it.toByte() })
+        assertTrue(shouldDispatchScannedQr("wss://host.example/ios/v1#token=test-ticket"))
+        assertTrue(shouldDispatchScannedQr("wss://host.example/ios/v1#token=t&relay=standalone-v2&route=$route"))
+        assertTrue(shouldDispatchScannedQr("wss://host.example/ios/v1#token=t&route=$route"))
+        assertTrue(shouldDispatchScannedQr("wss://host.example/ios/v1#token=t&relay=standalone-v1"))
+        assertFalse(shouldDispatchScannedQr("https://example.com/"))
+        assertFalse(shouldDispatchScannedQr("hello world random"))
+        assertFalse(shouldDispatchScannedQr("   "))
+        assertFalse(shouldDispatchScannedQr("token=" + "x".repeat(20_000)))
     }
 }

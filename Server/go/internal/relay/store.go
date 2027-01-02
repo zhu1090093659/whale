@@ -66,6 +66,14 @@ func OpenLeases(path string) (*LeaseStore, error) {
 	if err != nil {
 		return nil, err
 	}
+	var private int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='standalone'").Scan(&private); err != nil || private != 0 {
+		_ = db.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("个人实例不能作为托管中继数据库，请改用 --standalone 和专属目录")
+	}
 	if _, err := db.Exec(leaseSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("prepare relay_leases: %w", err)

@@ -61,6 +61,7 @@ import androidx.core.content.ContextCompat
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import dev.dsh.whale.CoreContainer
 import dev.dsh.whale.R
 import dev.dsh.whale.account.AccountAPI
 import dev.dsh.whale.account.AccountSessionGate
@@ -160,6 +161,8 @@ internal fun AccountVaultSection(
             var limited = false
             val added = withContext(Dispatchers.IO) { ledger.adoptMissing(report.entries) { limited = true } }
             if (limited) vaultError = context.getString(R.string.account_ui_err_host_quota)
+            val conflicts = dev.dsh.whale.account.HostMatch.vaultIdentityConflicts(report.entries, ledger.hosts)
+            if (conflicts.isNotEmpty()) vaultError = context.getString(R.string.standalone_err_vault_identity_conflict)
             if (added > 0) {
                 ledgerVersion++
                 if (!hadActive) {
@@ -201,6 +204,9 @@ internal fun AccountVaultSection(
             var limited = false
             val added = withContext(Dispatchers.IO) { ledger.adoptMissing(report.entries) { limited = true } }
             if (limited) vaultError = context.getString(R.string.account_ui_err_host_quota)
+            if (dev.dsh.whale.account.HostMatch.vaultIdentityConflicts(report.entries, ledger.hosts).isNotEmpty()) {
+                vaultError = context.getString(R.string.standalone_err_vault_identity_conflict)
+            }
             ledgerVersion++
             if (!hadActive && added > 0) {
                 val active = withContext(Dispatchers.IO) { syncActiveHostCredentials(context, ledger) }
@@ -379,8 +385,9 @@ internal fun AccountVaultSection(
                         )
                     }
                     report?.entries?.forEach { entry ->
-                        val matchingLocal = localHosts.firstOrNull { it.vaultHostId == entry.hostId && entry.hostId.isNotEmpty() }
-                            ?: localHosts.firstOrNull { it.origin == entry.origin }
+                        val matchingLocal = localHosts.firstOrNull {
+                            dev.dsh.whale.account.HostMatch.matchesVaultEntry(it, entry)
+                        }
                         val isActive = matchingLocal != null && matchingLocal.id == activeLocalId
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -417,20 +424,40 @@ internal fun AccountVaultSection(
                                             launchVault(onError = { e -> vaultError = resolveAccountError(context, e) }) {
                                                 vaultActionBusy = true
                                                 try {
+                                                    val conflict = withContext(Dispatchers.IO) {
+                                                        ledger.hosts.any {
+                                                            dev.dsh.whale.account.HostMatch.standaloneVaultIdentityConflict(it, entry)
+                                                        }
+                                                    }
+                                                    if (conflict) {
+                                                        vaultError = context.getString(R.string.standalone_err_vault_identity_conflict)
+                                                        return@launchVault
+                                                    }
                                                     withContext(Dispatchers.IO) { ledger.adoptMissing(listOf(entry)) { throw HostQuotaException() } }
                                                     val local = withContext(Dispatchers.IO) {
-                                                        ledger.hosts.firstOrNull { h -> h.vaultHostId == entry.hostId && entry.hostId.isNotEmpty() }
-                                                            ?: ledger.hosts.firstOrNull { h -> h.origin == entry.origin }
+                                                        ledger.hosts.firstOrNull { h ->
+                                                            dev.dsh.whale.account.HostMatch.matchesVaultEntry(h, entry)
+                                                        }
                                                     }
                                                     if (local == null) {
                                                         throw IllegalStateException(context.getString(R.string.account_ui_host_store_failed))
                                                     }
-                                                    val active = withContext(Dispatchers.IO) {
-                                                        ledger.setActive(local.id)
-                                                        syncActiveHostCredentials(context, ledger)
+                                                    // Let AndroidServices switch ledger + route + credentials + stores together
+                                                    // before claiming success; never pre-set activeId behind its switch guard.
+                                                    val switched = if (onHostChanged != null) {
+                                                        onHostChanged.invoke(local)
+                                                        ledger.activeId == local.id
+                                                    } else {
+                                                        withContext(Dispatchers.IO) {
+                                                            ledger.setActive(local.id)
+                                                            syncActiveHostCredentials(context, ledger)
+                                                        } != null
                                                     }
                                                     ledgerVersion++
-                                                    if (active != null) onHostChanged?.invoke(active)
+                                                    if (!switched) {
+                                                        vaultError = context.getString(R.string.host_switch_pending_writes)
+                                                        return@launchVault
+                                                    }
                                                     vaultNotice = context.getString(R.string.account_ui_switched_to_host_format, local.alias)
                                                 } finally {
                                                     vaultActionBusy = false
@@ -799,13 +826,14 @@ private fun VaultImportDialog(
                         ) {
                             key(scanGeneration) {
                                 QrScanner(
-                                    onToken = { scanned -> startImport(scanned.token.token) },
+                                    onToken = { scanned -> startImport(scanned.raw) },
                                     onError = { message ->
                                         dialogScope.launch {
                                             if (scanError != message) scanError = message
                                         }
                                     },
                                     modifier = Modifier.fillMaxSize(),
+                                    rawOnly = true,
                                 )
                             }
                         }
@@ -895,16 +923,34 @@ private fun buildDefaultHostLedger(context: Context): HostLedger {
 
 private fun syncActiveHostCredentials(context: Context, ledger: HostLedger): PairedHost? {
     val active = ledger.active
+    val hostPrefs = context.getSharedPreferences("whale.host.v1", Context.MODE_PRIVATE)
     if (active == null) {
         CredentialStore(context).clear()
+        CoreContainer.writeStandalonePreferences(hostPrefs, null, null)
         return null
+    }
+    val standaloneBinding = active.standaloneBindingOrNull()
+    CoreContainer.writeStandalonePreferences(hostPrefs, standaloneBinding, active.standaloneLanOrigin())
+    if (standaloneBinding == null) {
+        hostPrefs.edit().putString("origin", active.origin).apply()
     }
     val token = ledger.token(active.id)
     if (token.isNullOrBlank()) return active
+    if (active.standaloneSessionState() is dev.dsh.whale.core.StandaloneSessionState.Blocked) {
+        CredentialStore(context).clear()
+        return active
+    }
     CredentialStore(context).save(
-        DeviceCredential(token, active.deviceId.ifEmpty { "unknown" }, "android-keystore", active.origin),
+        DeviceCredential(
+            token,
+            active.deviceId.ifEmpty { "unknown" },
+            "android-keystore",
+            standaloneBinding?.publicOrigin ?: active.origin,
+            relayProvider = active.relayProvider,
+            publicOrigin = active.publicOrigin,
+            routeId = active.routeId,
+            relayPin = active.relayPin,
+        ),
     )
-    context.getSharedPreferences("whale.host.v1", Context.MODE_PRIVATE).edit()
-        .putString("origin", active.origin).apply()
     return active
 }

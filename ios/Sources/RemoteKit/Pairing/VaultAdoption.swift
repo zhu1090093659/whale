@@ -26,7 +26,26 @@ public struct VaultAdoption: Sendable, Equatable {
   // MARK: - Which of the account's hosts this phone is missing
   public static func missing(_ entries: [PairingEntry], local hosts: [PairedHost]) -> [PairingEntry] {
     let held = Set(hosts.map(\.vaultHostID))
-    return entries.filter { !held.contains($0.hostID) }
+    let localRoutes = Set(hosts.compactMap { host -> String? in
+      guard let binding = host.standaloneBinding else { return nil }
+      return "\(binding.publicOrigin)|\(binding.routeId)"
+    })
+    var seenRoutes = localRoutes
+    var result: [PairingEntry] = []
+    for entry in entries {
+      if held.contains(entry.hostID) { continue }
+      if case .valid(let binding) = entry.relayGroup {
+        let key = "\(binding.publicOrigin)|\(binding.routeId)"
+        // Same route already on this phone: never merge a different device identity from the
+        // vault and never create a duplicate route row. Conflicting vault rows stay untouched.
+        if seenRoutes.contains(key) || HostMatch.standaloneVaultEntryConflict(entry: entry, local: hosts) {
+          continue
+        }
+        seenRoutes.insert(key)
+      }
+      result.append(entry)
+    }
+    return result
   }
   public var sentence: String {
     let saved = vaultAddress?.absoluteString ?? "no address"

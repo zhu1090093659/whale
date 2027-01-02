@@ -3519,3 +3519,25 @@ Android 使用 Firebase HTTP v1 的 **data-only** 消息，不使用会由系统
 - 新桥在分页前把 `tool/ptc-dispatch-start` / `tool/ptc-dispatch` 中的 `todo_write`、`read`、`read_image`、`edit`、`write`、`apply_patch` 转为既有 `tool/call` / `tool/result`，以 `subCallId` 配对，保留原 `seq` 和时间戳。会话订阅发同形 `tool-call` / `tool-result` 增量。只投影待办的 `content/status` 或 `file_path`；不转发子调用原始输出、命令或脚本。
 - 请求开启后，`tool-result.meta?` 可含 `path`、`operation`、`diffs:[{path,oldText,newText}]`。`oldText` 可为 `null`。参数和差异各受 256 KiB 限制；超限不发送截断的差异集。仅确认新建的 `write` 才能把内容当作整份新增。
 - 底部计划取当前回合最后成功的整表，空表清空，失败或未结束的请求不覆盖。文件按当前会话已载入记录里的路径或附件 ID 区分；增删为已收到的成功操作片段之和，行号相对片段，不是工作树相对 Git 的净变更。旧桥、历史尚未加载或没有差异的结果不保证完整，不根据脚本源码或工具标题猜测变更。
+
+## 46. 个人自建中继 `standalone-v1`（独立扩展）
+
+本节只适用于管理员和宿主都显式选择的个人实例。默认启动、§37 的 Host 寻址、授权和原有自建入口不变。独立入口不是业务身份；仍按公网执行设备配对、AEAD 和单一写入者约束。
+
+### 46.1 身份、邀请与租约
+
+- `publicOrigin` 为规范 `wss://host[:port]`，最多 300 个 ASCII 字节。小写 DNS（至少两段，国际化域名用 A-label）或规范 IP，IPv6 带方括号，省略 443；禁止 userinfo、路径、查询、fragment、通配、回环、未指定地址、区域标识和官方 `dsh-market.com`、`relay.chatwithai.icu` 及其子域。显式端口限 1–65535。服务按此核对所有 HTTP authority，不信任转发头。
+- 本机交互领取一行 JSON（最多 2 KiB）：`{"relay":"standalone-v1","publicOrigin":"wss://relay.example.org:8848","instanceId":"<32位小写hex>","invite":"<43位base64url>","expiresAt":<Unix秒>,"pin":"<可选的43位base64url>"}`。`pin` 没有时省略。实例 ID 为本机随机生成的 P-256 身份公钥 DER SubjectPublicKeyInfo 的 SHA-256 前 16 字节（小写十六进制），不是管理凭据或证书信任锚；邀请、宿主独立生成的租约 `secret` 均为 32 随机字节、无填充 base64url。邀请 600 秒有效，服务器仅保存摘要，一次消费，可本机作废。宿主在发出秘密前核对地址、证书、过期时间及无凭据 HTTPS `GET /healthz` 的 `{ok:true,relay:"standalone-v1",instanceId,publicOrigin}`；所有请求和升级禁止重定向。
+- 宿主先将新的 `id`（`[a-z0-9]{16}`）、`secret`、预期实例、入口及信任约束存入当前配置专属的受保护待绑定记录，不保存邀请。HTTPS `PUT /v1/relay/claim` 仅接收 JSON `{instanceId,id,secret,invite?}`；首领必须带邀请，服务在同一事务校验容量、消费邀请、写入租约和路由。响应丢失时用同一身份不带邀请续认，已存在同一租约不得再消费邀请。`grant` 即使为空也拒绝。
+- 成功 200：`{mode:"bridge",instanceId,publicOrigin,routeId,expiresAt,bridge:{endpoint:"wss://<同一authority>/__relay/connector",instance:id,credential:"lease-secret"}}`。`routeId` 是 16 随机字节无填充 base64url，语法 `[A-Za-z0-9_-]{22}`。核对全部身份、路由、地址与到期时间（Unix 秒）；有效期 24 小时，建议每 6 小时续租，过期停止转发但保留归属和容量。按原桥协议 `GET /__relay/connector?id=<id>`，仅以 `Authorization: Bearer <secret>` 附挂。
+- HTTPS `POST /v1/relay/release` 仅 `{instanceId,id,secret}`，成功 `{ok:true}`。释放或本地吊销永久作废原 id、凭据及路由，关闭该租约的全部连接，不波及其他路由。重启、退出、临时断线都不是释放。错误体 `{error,retryAfterMs?}`：400 `invalid-params` / `route-required` 要求检查格式或升级，403 `auth-failed` / `invite-invalid` / `lease-stale` 核对身份或授权，404 `unknown-id` / `unknown-route` 重新导入或扫码，409 `capacity` / `instance-mismatch` 停止并核对配置，421 `origin-mismatch` 停止发送凭据，429 `rate-limited` 退避，502 `connector-offline` 检查宿主；不可切到官方。
+
+### 46.2 配对、选路和 TLS
+
+- 宿主确认已附挂且用户确认切换后才展示 `wss://relay.example.org:8848/ios/v1#token=<一次性值>&relay=standalone-v1&route=<routeId>`。可追加 `&pin=<指纹>` 和 §41 的 `&lan=<编码后的私网提示>`；均只在本地解析。token 非空，最长 1024 字节。拒绝重复字段、查询参数、未知版本、孤立 route/pin 或缺少路由，不能按老格式重试。手机展示目的入口及路由供确认，密钥、管理邀请不入码。
+- 系统信任路径按 TLS 标准校验；IP 要求 IP SAN。仅 IP 专用自签模式允许 `pin`，为实例 P-256 证书公钥 DER SubjectPublicKeyInfo 的 SHA-256 无填充 base64url；管理员本机带外传给宿主，宿主原样随码传手机。只在该 IP、端口的专用连接中，核对证书有效期、IP SAN、指纹并以该证书为受限信任锚；不从未认证响应学习，不全局放宽校验。续签复用原密钥，换钥须重新导入并扫码。不支持时明确拒绝并提示使用系统可信证书。
+- 账本与保险库可选字段 `relayProvider:"standalone-v1"`、`publicOrigin`、`routeId`、`relayPin?`。缺省整组按旧逻辑；残缺/未知组不得降级。绑定前以提供方、入口、路由区分，之后核验宿主身份；同入口不同路由不共享凭据。仅向精确绑定的 WSS origin 发 `GET /ios/v1`，移除查询和 fragment，单一 `X-Whale-Route: <routeId>`；禁止重定向，直连及官方不带此头。中继消费该头；无默认路由。只允许本宿主认证直连和该自建入口，禁用付费公告、Grant 和官方备用，所有路径强制 AEAD。
+
+### 46.3 协商式交互调度
+
+仅独立会话双方在 `hello.cap` / `hello.r.capabilities` 同时声明 `frame.packet.v1` 和 `relay.schedule.v1` 后启用。此时 §41.12 的 `pkt` 也可上行（上行只用 `raw`），字段顺序以 `{"t":"pkt","v":1,` 开头，id 为 8–32 个 base64url 字符；保持原重组上限和错误隔离。只允许**无因果依赖**的任务在片间交错：心跳控制、交互、实时输出、历史附件、后台同步，有界轮转防止饥饿。业务写入和同一有序事件序列不得重排。先调度再封包编号，重传只用原密文。未协商走旧路径；关闭扩展不换提供方。Go 按流与字节限额公平写入，不读取业务、不改变商业队列。

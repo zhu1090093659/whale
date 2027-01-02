@@ -5,7 +5,8 @@ final class IntentRuntime {
   static let shared = IntentRuntime()
   static let connectBudget: Double = 8
   static let questionSettle: Double = 0.6
-  private let descriptor: ConnectionDescriptor
+  private let injectedDescriptor: ConnectionDescriptor?
+  private var descriptor: ConnectionDescriptor { injectedDescriptor ?? ConnectionDescriptor.current() }
   private let log: EventLog
   private let secrets: SecretStore
   private var store: SessionStore?
@@ -15,7 +16,7 @@ final class IntentRuntime {
     log: EventLog = EventLog(fileStem: "dsh-remote-intents"),
     secrets: SecretStore = SecretStore(service: SecretStore.appService)
   ) {
-    self.descriptor = descriptor ?? ConnectionDescriptor.current()
+    self.injectedDescriptor = descriptor
     self.log = log
     self.secrets = secrets
   }
@@ -217,11 +218,23 @@ final class IntentRuntime {
     return try await dial(action: action, at: target, host: host)
   }
   private func dial(action: String, at target: ConnectionDescriptor, host: PairedHost?) async throws -> SessionStore {
-    let vault = host.map { HostCredentialVault(hostID: $0.id, secrets: secrets) }
-      ?? HostCredentialVault(hostID: nil, secrets: secrets)
+    guard !target.bindingBlocked else {
+      throw ShortcutFailure.needsTheApp(sentence: String(localized: "This personal relay binding is incomplete. Scan a fresh code in the Whale app before running this shortcut."))
+    }
+    let credentialHostID = host?.id ?? target.credentialHostID
+    let vault = HostCredentialVault(hostID: credentialHostID, secrets: secrets)
     if let locked = lockedBeforeFirstUnlock(vault) { throw locked }
-    let client = BridgeClient(configuration: BridgeConfiguration(origin: target.origin, lanOrigin: target.lan, pinnedOrigin: target.pinned), log: log)
-    let credential: (any DeviceCredentialVault)? = host == nil ? nil : vault
+    let ledgerHost = credentialHostID.flatMap { HostLedger(secrets: secrets).host(id: $0) }
+    let client = BridgeClient(
+      configuration: BridgeConfiguration(
+        origin: target.origin, lanOrigin: target.lan, pinnedOrigin: target.pinned,
+        deviceID: ledgerHost?.deviceID, hostPublicKey: ledgerHost?.hostPublicKey,
+        hostIdentity: ledgerHost?.hostIdentity,
+        standalone: target.standalone, bindingBlocked: target.bindingBlocked),
+      log: log,
+      relayTier: .inert,
+      secureOptions: ledgerHost.map(SecureBridgeOptions.forHost))
+    let credential: (any DeviceCredentialVault)? = vault
     let store = SessionStore(
       client: client,
       log: log,
@@ -305,9 +318,7 @@ final class IntentRuntime {
     throw notOnAnyMac
   }
   private static func descriptor(for host: PairedHost) -> ConnectionDescriptor? {
-    guard let stored = ConnectionDescriptor.normalise(host.origin) else { return nil }
-    let pair = OriginFailover.standard(stored: stored, relay: host.relayOrigin.flatMap(ConnectionDescriptor.normalise))
-    return ConnectionDescriptor(origin: pair.relay, lan: pair.lan)
+    ConnectionDescriptor.make(for: host)
   }
   private func settleQuestions(_ store: SessionStore) async {
     guard store.questions.isEmpty else { return }

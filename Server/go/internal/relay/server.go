@@ -175,6 +175,8 @@ func (s *Server) handleDownstream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, errorCodeConnectorOffline)
 		return
 	}
+	// This extension is scoped to standalone; managed routing remains Host-only.
+	r.Header.Del("X-Whale-Route")
 	s.serveDownstreamSocket(w, r, inst)
 }
 

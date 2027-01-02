@@ -78,12 +78,35 @@ public struct BootstrapToken: Sendable, Equatable {
   public let token: String
   public let origin: URL?
   public let relayOrigin: URL?
-  public init(token: String, origin: URL? = nil, relayOrigin: URL? = nil) {
+  public let relayProvider: String?
+  public let publicOrigin: String?
+  public let routeId: String?
+  public let relayPin: String?
+  public let lanOrigin: URL?
+  public init(
+    token: String, origin: URL? = nil, relayOrigin: URL? = nil,
+    relayProvider: String? = nil, publicOrigin: String? = nil,
+    routeId: String? = nil, relayPin: String? = nil, lanOrigin: URL? = nil
+  ) {
     self.token = token; self.origin = origin; self.relayOrigin = relayOrigin
+    self.relayProvider = relayProvider; self.publicOrigin = publicOrigin
+    self.routeId = routeId; self.relayPin = relayPin; self.lanOrigin = lanOrigin
+  }
+  public var standaloneBinding: StandaloneRelayBinding? {
+    guard relayProvider == StandaloneRelay.provider,
+          let publicOrigin, let routeId else { return nil }
+    return StandaloneRelayBinding(
+      provider: relayProvider!, publicOrigin: publicOrigin,
+      routeId: routeId, pin: relayPin, lanHint: lanOrigin?.absoluteString)
   }
   public static func parse(_ raw: String) -> BootstrapToken? {
     let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return nil }
+    switch classifyPairingInput(text) {
+    case .standalone(let parsed): return parsed
+    case .invalidStandalone: return nil
+    case .other: break
+    }
     if let object = JSONValue.parse(text), let token = object["token"]?.stringValue, !token.isEmpty {
       let dial = object["url"]?.stringValue.flatMap(origin(of:))
       let relay = object["origin"]?.stringValue.flatMap(origin(of:))
@@ -117,7 +140,9 @@ public struct BootstrapToken: Sendable, Equatable {
       }
       return nil
     }
-    guard !text.contains(where: \.isWhitespace) else { return nil }
+    // Never treat a malformed scheme:// URL or JSON-looking blob as a bare token.
+    guard !text.contains("://"), !text.hasPrefix("{"), !text.hasPrefix("["),
+          !text.contains(where: \.isWhitespace) else { return nil }
     return BootstrapToken(token: text)
   }
   private static func origin(of text: String) -> URL? {

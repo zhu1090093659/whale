@@ -23,14 +23,26 @@ public struct PairingEntry: Sendable, Equatable {
   public let hostPublicKey: String?
   public let hostIdentity: String?
   public let securePinned: Bool
+  public let relayProvider: String?
+  public let publicOrigin: String?
+  public let routeId: String?
+  public let relayPin: String?
   public init(
     hostID: String, origin: URL, relayOrigin: URL? = nil, token: String, deviceID: String,
     alias: String? = nil, savedAt: Date, hostPublicKey: String? = nil, hostIdentity: String? = nil,
-    securePinned: Bool = false
+    securePinned: Bool = false, relayProvider: String? = nil,
+    publicOrigin: String? = nil, routeId: String? = nil, relayPin: String? = nil
   ) {
     self.hostID = hostID; self.origin = origin; self.relayOrigin = relayOrigin; self.token = token
     self.deviceID = deviceID; self.alias = alias; self.savedAt = savedAt
     self.hostPublicKey = hostPublicKey; self.hostIdentity = hostIdentity; self.securePinned = securePinned
+    self.relayProvider = relayProvider; self.publicOrigin = publicOrigin
+    self.routeId = routeId; self.relayPin = relayPin
+  }
+  public var relayGroup: StandaloneBindingGroup {
+    StandaloneRelay.bindingGroup(
+      provider: relayProvider, publicOrigin: publicOrigin,
+      routeId: routeId, pin: relayPin)
   }
 }
 
@@ -200,7 +212,18 @@ public actor PairingVault {
     let trimmed = entry.token.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { throw PairingVaultError.malformedRecord("empty device token") }
     guard Self.isServableHostID(entry.hostID) else { throw PairingVaultError.invalidHostID(entry.hostID) }
-    let sealed = try sealPayload(VaultPayload(hostId: entry.hostID, origin: entry.origin.absoluteString, relayOrigin: entry.relayOrigin?.absoluteString, alias: entry.alias, deviceToken: trimmed, deviceId: entry.deviceID, savedAt: Int64(entry.savedAt.timeIntervalSince1970), hostPublicKey: entry.hostPublicKey, hostIdentity: entry.hostIdentity, securePinned: entry.securePinned))
+    // A partial or unknown standalone group is never rewritten as a legacy vault row.
+    guard entry.relayGroup != .invalid else {
+      throw PairingVaultError.malformedRecord("incomplete relay binding")
+    }
+    let sealed = try sealPayload(VaultPayload(
+      hostId: entry.hostID, origin: entry.origin.absoluteString,
+      relayOrigin: entry.relayOrigin?.absoluteString, alias: entry.alias,
+      deviceToken: trimmed, deviceId: entry.deviceID,
+      savedAt: Int64(entry.savedAt.timeIntervalSince1970),
+      hostPublicKey: entry.hostPublicKey, hostIdentity: entry.hostIdentity,
+      securePinned: entry.securePinned, relayProvider: entry.relayProvider,
+      publicOrigin: entry.publicOrigin, routeId: entry.routeId, relayPin: entry.relayPin))
     try await transport.uploadVault(hostID: entry.hostID, ciphertext: sealed.ciphertext.base64EncodedString(), nonce: sealed.nonce.base64EncodedString(), keyID: sealed.keyID)
   }
 
@@ -266,7 +289,9 @@ public actor PairingVault {
       hostID: record.hostID, origin: origin, relayOrigin: p.relayOrigin.flatMap(URL.init(string:)),
       token: p.deviceToken, deviceID: p.deviceId, alias: p.alias.flatMap { $0.isEmpty ? nil : $0 },
       savedAt: Date(timeIntervalSince1970: TimeInterval(p.savedAt)),
-      hostPublicKey: p.hostPublicKey, hostIdentity: p.hostIdentity, securePinned: p.securePinned)
+      hostPublicKey: p.hostPublicKey, hostIdentity: p.hostIdentity, securePinned: p.securePinned,
+      relayProvider: p.relayProvider, publicOrigin: p.publicOrigin,
+      routeId: p.routeId, relayPin: p.relayPin)
   }
 
   static func isServableHostID(_ hostID: String) -> Bool {
@@ -296,14 +321,21 @@ private struct VaultPayload: Codable {
   let savedAt: Int64
   let hostPublicKey, hostIdentity: String?
   let securePinned: Bool
-  private enum CodingKeys: String, CodingKey { case hostId, origin, relayOrigin, alias, deviceToken, deviceId, savedAt, hostPublicKey, hostIdentity, securePinned }
+  let relayProvider, publicOrigin, routeId, relayPin: String?
+  private enum CodingKeys: String, CodingKey {
+    case hostId, origin, relayOrigin, alias, deviceToken, deviceId, savedAt, hostPublicKey, hostIdentity, securePinned
+    case relayProvider, publicOrigin, routeId, relayPin
+  }
   init(
     hostId: String, origin: String, relayOrigin: String?, alias: String?, deviceToken: String, deviceId: String, savedAt: Int64,
-    hostPublicKey: String? = nil, hostIdentity: String? = nil, securePinned: Bool = false
+    hostPublicKey: String? = nil, hostIdentity: String? = nil, securePinned: Bool = false,
+    relayProvider: String? = nil, publicOrigin: String? = nil, routeId: String? = nil, relayPin: String? = nil
   ) {
     self.hostId = hostId; self.origin = origin; self.relayOrigin = relayOrigin; self.alias = alias
     self.deviceToken = deviceToken; self.deviceId = deviceId; self.savedAt = savedAt
     self.hostPublicKey = hostPublicKey; self.hostIdentity = hostIdentity; self.securePinned = securePinned
+    self.relayProvider = relayProvider; self.publicOrigin = publicOrigin
+    self.routeId = routeId; self.relayPin = relayPin
   }
   init(from decoder: any Decoder) throws {
     let box = try decoder.container(keyedBy: CodingKeys.self)
@@ -317,6 +349,10 @@ private struct VaultPayload: Codable {
     hostPublicKey = try box.decodeIfPresent(String.self, forKey: .hostPublicKey)
     hostIdentity = try box.decodeIfPresent(String.self, forKey: .hostIdentity)
     securePinned = try box.decodeIfPresent(Bool.self, forKey: .securePinned) ?? false
+    relayProvider = try box.decodeIfPresent(String.self, forKey: .relayProvider)
+    publicOrigin = try box.decodeIfPresent(String.self, forKey: .publicOrigin)
+    routeId = try box.decodeIfPresent(String.self, forKey: .routeId)
+    relayPin = try box.decodeIfPresent(String.self, forKey: .relayPin)
   }
   func encode(to encoder: any Encoder) throws {
     var box = encoder.container(keyedBy: CodingKeys.self)
@@ -330,6 +366,10 @@ private struct VaultPayload: Codable {
     try box.encodeIfPresent(hostPublicKey, forKey: .hostPublicKey)
     try box.encodeIfPresent(hostIdentity, forKey: .hostIdentity)
     if securePinned { try box.encode(true, forKey: .securePinned) }
+    try box.encodeIfPresent(relayProvider, forKey: .relayProvider)
+    try box.encodeIfPresent(publicOrigin, forKey: .publicOrigin)
+    try box.encodeIfPresent(routeId, forKey: .routeId)
+    try box.encodeIfPresent(relayPin, forKey: .relayPin)
   }
 }
 

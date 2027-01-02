@@ -148,7 +148,7 @@ object RouteSelection {
         val host = uri?.host?.removePrefix("[")?.removeSuffix("]")?.lowercase() ?: candidate.origin.lowercase()
         val port = uri?.port?.takeIf { it > 0 } ?: if (scheme == "wss") 443 else 80
         val formattedHost = if (host.contains(':')) "[$host]" else host
-        return "$scheme://$formattedHost:$port|${candidate.transport.wire}|${candidate.carrier.wire}|${candidate.candidateType.wire}"
+        return "$scheme://$formattedHost:$port|${candidate.transport.wire}|${candidate.carrier.wire}|${candidate.candidateType.wire}|${candidate.relayProvider.orEmpty()}|${candidate.routeId.orEmpty()}"
     }
 
     private fun conflictSignature(candidate: RouteCandidate): String = listOf(
@@ -159,5 +159,7 @@ object RouteSelection {
         candidate.tcpMode?.wire.orEmpty(),
         candidate.tier.toString(),
         endpointKey(candidate),
+        candidate.relayProvider.orEmpty(),
+        candidate.routeId.orEmpty(),
     ).joinToString("|")
 }

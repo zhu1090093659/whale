@@ -72,6 +72,7 @@ type connectorSocket struct {
 	conn    *websocket.Conn
 	writeMu sync.Mutex
 	closed  bool
+	private *privateWrites
 }
 
 func newConnectorSocket(id string, conn *websocket.Conn) *connectorSocket {
@@ -88,6 +89,11 @@ func (c *connectorSocket) send(frame controlFrame) error {
 
 // sendChunk zero-copy writes 5-byte stack header + raw payload via NextWriter.
 func (c *connectorSocket) sendChunk(kind byte, id uint32, payload []byte) error {
+	if c.private != nil {
+		// One synchronous sender per stream: a ready stream occupies exactly one FIFO turn.
+		<-c.private.enqueue()
+		defer c.private.leave()
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.closed {
@@ -134,6 +140,11 @@ func (c *connectorSocket) ping() error {
 }
 
 func (c *connectorSocket) close(code int, reason string) {
+	if c.private != nil {
+		// Revocation must interrupt even an in-flight write to a stalled connector.
+		_ = c.conn.Close()
+		return
+	}
 	c.writeMu.Lock()
 	alreadyClosed := c.closed
 	c.closed = true
@@ -170,6 +181,10 @@ func (b *bridge) setQuota(id string, quota LeaseQuota) { b.quotas.set(id, quota)
 func (b *bridge) instanceFor(id string) *instance {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.instanceLocked(id)
+}
+
+func (b *bridge) instanceLocked(id string) *instance {
 	if existing, ok := b.instances[id]; ok {
 		return existing
 	}
@@ -194,16 +209,16 @@ type instance struct {
 	streams    map[uint32]stream
 }
 
-func (i *instance) attach(sock *connectorSocket) *connectorSocket {
+// Install under the same lock order as cleanupIfIdle. No network I/O under either lock.
+func (b *bridge) install(sock *connectorSocket) (*instance, *connectorSocket) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i := b.instanceLocked(sock.id)
 	i.mu.Lock()
+	defer i.mu.Unlock()
 	prev := i.connector
 	i.connector = sock
-	i.mu.Unlock()
-	if prev != nil && prev != sock {
-		i.failOwnedBy(prev, "connector-replaced")
-		prev.close(websocket.CloseNormalClosure, "replaced")
-	}
-	return prev
+	return i, prev
 }
 
 func (i *instance) detach(sock *connectorSocket) bool {
@@ -278,9 +293,21 @@ func (i *instance) failOwnedBy(owner *connectorSocket, reason string) {
 }
 
 func (b *bridge) serveConnector(sock *connectorSocket) {
-	inst := b.instanceFor(sock.id)
-	replaced := inst.attach(sock) != nil
-	b.log.Info("connector attached", "instance", sock.id, "replaced", replaced)
+	inst, prev := b.install(sock)
+	b.runConnector(inst, sock, prev)
+}
+
+func (b *bridge) runConnector(inst *instance, sock, prev *connectorSocket) {
+	replaced := prev != nil
+	if replaced {
+		inst.failOwnedBy(prev, "connector-replaced")
+		prev.close(websocket.CloseNormalClosure, "replaced")
+	}
+	if sock.private != nil {
+		b.log.Info("宿主反向连接已附挂", "instance", sock.id, "replaced", replaced)
+	} else {
+		b.log.Info("connector attached", "instance", sock.id, "replaced", replaced)
+	}
 	defer b.detach(inst, sock)
 	sock.conn.SetReadLimit(maxFrameBytes)
 	_ = sock.conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
@@ -304,9 +331,9 @@ func (b *bridge) serveConnector(sock *connectorSocket) {
 		}
 	}()
 	for {
-		mt, payload, err := sock.conn.ReadMessage()
+		mt, payload, err := sock.read(sock.conn, maxFrameBytes)
 		if err != nil {
-			if inst.current() == sock && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+			if sock.private == nil && inst.current() == sock && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 				b.log.Warn("connector read failed", "instance", sock.id, "detail", err.Error())
 			}
 			return
@@ -317,12 +344,17 @@ func (b *bridge) serveConnector(sock *connectorSocket) {
 		} else if mt == websocket.BinaryMessage {
 			b.onPayload(inst, sock, payload)
 		}
+		sock.readDone(payload)
 	}
 }
 
 func (b *bridge) detach(inst *instance, sock *connectorSocket) {
 	if inst.detach(sock) {
-		b.log.Info("connector detached", "instance", sock.id)
+		if sock.private != nil {
+			b.log.Info("宿主反向连接已断开", "instance", sock.id)
+		} else {
+			b.log.Info("connector detached", "instance", sock.id)
+		}
 	}
 	b.cleanupIfIdle(inst)
 }
@@ -363,6 +395,10 @@ func (b *bridge) onControl(inst *instance, sock *connectorSocket, raw []byte) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		b.log.Warn("unparsable control frame", "instance", sock.id, "bytes", len(raw))
 		return
+	}
+	if sock.private != nil {
+		f.Message = ""
+		f.Reason = truncateUTF8(f.Reason, maxCloseReasonBytes)
 	}
 	held := inst.get(f.ID, sock)
 	switch f.T {
@@ -417,7 +453,9 @@ func (b *bridge) onControl(inst *instance, sock *connectorSocket, raw []byte) {
 			t.finish(err)
 		}
 	default:
-		b.log.Warn("unknown control frame", "instance", sock.id, "verb", f.T)
+		if sock.private == nil {
+			b.log.Warn("unknown control frame", "instance", sock.id, "verb", f.T)
+		}
 	}
 }
 

@@ -94,6 +94,7 @@ struct SettingsView: View {
       model.connectionSheetRequest = false
       showingConnection = true
     }
+    .hostSwitchRefusalAlert(model)
     #if DEBUG
       .sheet(isPresented: $showingLog) { LogView() }
       .onAppear {

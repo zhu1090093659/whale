@@ -41,6 +41,7 @@ import kotlinx.serialization.json.JsonObject
 interface HostPoolLink {
     val transport: OpsTransport
     val credentialStamp: String get() = ""
+    val hasPendingWrites: Boolean get() = false
     fun start()
     fun stop()
 }
@@ -50,6 +51,7 @@ class BridgeClientPoolLink(
     override val credentialStamp: String = "",
 ) : HostPoolLink {
     override val transport: OpsTransport = BridgeClientOpsTransport(client)
+    override val hasPendingWrites: Boolean get() = client.hasPendingWrites()
     override fun start() = client.start()
     override fun stop() = client.stop()
 }
@@ -203,6 +205,10 @@ class HostAggregationStore(
         val entry = synchronized(lock) { entries.remove(hostId) }
         if (entry != null) retireEntry(entry)
         _summaries.value = _summaries.value - hostId
+    }
+
+    fun hasPendingWritesFor(hostId: String): Boolean = synchronized(lock) {
+        entries[hostId]?.link?.hasPendingWrites == true
     }
 
     /** Retires target pool socket before main socket connects so there is never two sockets to one host. */

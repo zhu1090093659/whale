@@ -12,14 +12,18 @@ public struct HostRosterProbe: Sendable {
   ) { self.secrets = secrets; self.log = log; self.budget = budget }
   @MainActor
   public func answer(for host: PairedHost, session: String) async -> SessionHome.Answer {
-    guard let stored = HostMatch.dialable(host.origin) else {
+    if host.standaloneGroup == .invalid {
+      log.write("HOST", "probe of \(host.id) skipped: relay binding incomplete")
+      return .unreachable
+    }
+    guard HostMatch.dialable(host.origin) != nil || host.standaloneBinding != nil else {
       log.write("HOST", "probe of \(host.id) skipped: this phone cannot dial \(host.origin)")
       return .unreachable
     }
-    let relay = host.relayOrigin.flatMap(HostMatch.dialable)
-    let pair = OriginFailover.standard(stored: stored, relay: relay)
     let client = BridgeClient(
-      configuration: BridgeConfiguration(origin: pair.relay, lanOrigin: pair.lan), log: log)
+      configuration: BridgeConfiguration.forHost(host), log: log,
+      relayTier: .inert,
+      secureOptions: SecureBridgeOptions.forHost(host))
     let store = SessionStore(
       client: client,
       log: log,

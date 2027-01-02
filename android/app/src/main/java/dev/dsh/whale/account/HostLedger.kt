@@ -34,6 +34,10 @@ data class PairedHost(
     val lastUsedAtEpochSeconds: Long,
     val lastSessionId: String? = null,
     val vaultHostId: String = "",
+    val relayProvider: String? = null,
+    val publicOrigin: String? = null,
+    val routeId: String? = null,
+    val relayPin: String? = null,
 ) {
     /** A chosen alias wins; prefer a host-reported name to an automatically generated relay address. */
     fun displayName(hostTag: String?): String {
@@ -52,7 +56,32 @@ data class PairedHost(
         put("lastUsedAt", lastUsedAtEpochSeconds)
         lastSessionId?.let { put("lastSessionId", it) }
         put("vaultHostId", vaultHostId)
+        relayProvider?.let { put("relayProvider", it) }
+        publicOrigin?.let { put("publicOrigin", it) }
+        routeId?.let { put("routeId", it) }
+        relayPin?.let { put("relayPin", it) }
     }
+
+    fun standaloneInspection(): dev.dsh.whale.core.StandaloneGroupInspection =
+        dev.dsh.whale.core.inspectStandaloneGroup(
+            relayProvider, publicOrigin, routeId, relayPin, origin = origin, relayOrigin = relayOrigin,
+        )
+
+    fun standaloneSessionState(): dev.dsh.whale.core.StandaloneSessionState = when (val state = standaloneInspection()) {
+        is dev.dsh.whale.core.StandaloneGroupInspection.Absent -> dev.dsh.whale.core.StandaloneSessionState.Disabled
+        is dev.dsh.whale.core.StandaloneGroupInspection.Valid ->
+            dev.dsh.whale.core.StandaloneSessionState.Active(state.binding, state.lanOrigin)
+        is dev.dsh.whale.core.StandaloneGroupInspection.Invalid -> dev.dsh.whale.core.StandaloneSessionState.Blocked(state.failure)
+    }
+
+    fun standaloneBindingOrNull(): dev.dsh.whale.core.StandaloneRelayBinding? =
+        (standaloneInspection() as? dev.dsh.whale.core.StandaloneGroupInspection.Valid)?.binding
+
+    fun standaloneLanOrigin(): String? =
+        (standaloneInspection() as? dev.dsh.whale.core.StandaloneGroupInspection.Valid)?.lanOrigin
+
+    /** Canonical configured relay entry for standalone hosts. */
+    fun configuredOrigin(): String = standaloneBindingOrNull()?.publicOrigin ?: origin
 
     companion object {
         fun mintId(): String = String.format(Locale.US, "h-%08x", Random.nextInt())
@@ -78,6 +107,10 @@ data class PairedHost(
             lastUsedAtEpochSeconds = obj.long("lastUsedAt") ?: 0L,
             lastSessionId = obj.string("lastSessionId"),
             vaultHostId = obj.string("vaultHostId") ?: "",
+            relayProvider = obj.string("relayProvider"),
+            publicOrigin = obj.string("publicOrigin"),
+            routeId = obj.string("routeId"),
+            relayPin = obj.string("relayPin"),
         )
     }
 }
@@ -88,7 +121,8 @@ object HostQuota {
     fun usesOfficial(origin: String?, relay: String?): Boolean =
         RelaySuffixes.isOfficialOrigin(origin) || RelaySuffixes.isOfficialOrigin(relay)
 
-    fun usesOfficial(host: PairedHost): Boolean = usesOfficial(host.origin, host.relayOrigin)
+    fun usesOfficial(host: PairedHost): Boolean =
+        usesOfficial(host.origin, host.relayOrigin) || RelaySuffixes.isOfficialOrigin(host.publicOrigin)
 
     fun check(rows: List<PairedHost>, replacingId: String?, origin: String?, relay: String?) {
         if (!usesOfficial(origin, relay)) return
@@ -141,6 +175,10 @@ class HostLedger(
         if (bearer.isEmpty()) throw HostLedgerException.EmptyToken
         val id = host.id.trim()
         if (id.isEmpty()) throw HostLedgerException.EmptyId
+        val group = host.standaloneInspection()
+        if (group is dev.dsh.whale.core.StandaloneGroupInspection.Invalid) {
+            throw dev.dsh.whale.core.StandaloneBindingException(group.failure)
+        }
         val rows = stored()
         HostQuota.check(rows, id, host.origin, host.relayOrigin)
         val wanted = host.alias.trim().ifEmpty { PairedHost.defaultAlias(host.origin) }
@@ -169,8 +207,25 @@ class HostLedger(
     /** Keep old records, but never dial more than two official hosts. Insertion order survives selection. */
     @Synchronized
     fun officialRouteAllowed(id: String?): Boolean {
-        val reserved = stored().filter(HostQuota::usesOfficial).take(HostQuota.OFFICIAL_LIMIT)
+        val rows = stored()
+        val target = rows.firstOrNull { it.id == id }
+        if (target != null && target.standaloneSessionState() is dev.dsh.whale.core.StandaloneSessionState.Blocked) return false
+        val reserved = rows.filter(HostQuota::usesOfficial).take(HostQuota.OFFICIAL_LIMIT)
         return reserved.size < HostQuota.OFFICIAL_LIMIT || reserved.any { it.id == id }
+    }
+
+    /** Quota gate covering every origin a candidate set could actually dial. */
+    fun checkPairingOrigins(origin: String?, relay: String?, candidateOrigins: List<String> = emptyList()) {
+        val official = (listOfNotNull(origin, relay) + candidateOrigins).firstOrNull { RelaySuffixes.isOfficialOrigin(it) }
+            ?: return
+        val rows = stored()
+        val held = rows.firstOrNull { row ->
+            HostQuota.usesOfficial(row) && (
+                HostMatch.sameHost(row, origin, relay, null) ||
+                    candidateOrigins.any { candidate -> HostMatch.sameHost(row, candidate, null, null) }
+                )
+        }
+        HostQuota.check(rows, held?.id, official, origin)
     }
 
     @Synchronized
@@ -213,6 +268,33 @@ class HostLedger(
         if (wasActive) {
             val next = ordered(remaining).firstOrNull()
             if (next != null) makeActive(next.id, next.origin) else prefs.remove(ACTIVE_ID_KEY)
+        }
+        bumpRevision()
+    }
+
+    /** Exact rollback for a failed pairing attempt, including in-place token updates of an existing route. */
+    @Synchronized
+    fun restoreSnapshot(rows: List<PairedHost>, activeId: String?, tokens: Map<String, String>) {
+        val previous = stored()
+        val keepIds = rows.map { it.id }.toSet()
+        for (old in previous) {
+            if (old.id !in keepIds) {
+                secrets.removeString(tokenAccount(old.id))
+                secrets.removeString(deviceIdAccount(old.id))
+                removeHostTag(old.id)
+            }
+        }
+        for (row in rows) {
+            tokens[row.id]?.takeIf { it.isNotBlank() }?.let { secrets.storeString(it, tokenAccount(row.id)) }
+            if (row.deviceId.isNotEmpty()) secrets.storeString(row.deviceId, deviceIdAccount(row.id))
+        }
+        persist(rows)
+        val targetActive = activeId?.takeIf { it in keepIds }
+        if (targetActive != null) {
+            prefs.putString(ACTIVE_ID_KEY, targetActive)
+            rows.firstOrNull { it.id == targetActive }?.let { origins.storeOrigin(it.origin) }
+        } else {
+            prefs.remove(ACTIVE_ID_KEY)
         }
         bumpRevision()
     }
@@ -301,6 +383,10 @@ class HostLedger(
                 pairedAtEpochSeconds = entry.savedAtEpochSeconds,
                 lastUsedAtEpochSeconds = entry.savedAtEpochSeconds,
                 vaultHostId = entry.hostId,
+                relayProvider = entry.relayProvider,
+                publicOrigin = entry.publicOrigin,
+                routeId = entry.routeId,
+                relayPin = entry.relayPin,
             )
             val trimmedToken = entry.token.trim()
             if (trimmedToken.isEmpty()) continue
@@ -309,6 +395,8 @@ class HostLedger(
             } catch (_: HostQuotaException) {
                 onLimit()
                 continue // Later entries may be self-hosted. Never delete or replace the cloud copy.
+            } catch (_: dev.dsh.whale.core.StandaloneBindingException) {
+                continue // Never downgrade a malformed standalone group to legacy.
             }
             val addedId = hosts.firstOrNull { it.vaultHostId == entry.hostId }?.id
             if (firstAddedId == null) firstAddedId = addedId
@@ -387,7 +475,13 @@ class BridgeCredentialBinder(
             credentials.clear()
             return null
         }
-        val normalizedOrigin = BridgeClient.normalizeOrigin(active.origin)
+        if (active.standaloneSessionState() is dev.dsh.whale.core.StandaloneSessionState.Blocked) {
+            credentials.clear()
+            return runCatching { BridgeClient.normalizeOrigin(active.configuredOrigin()) }.getOrDefault(active.origin)
+        }
+        val normalizedOrigin = BridgeClient.normalizeOrigin(
+            active.standaloneBindingOrNull()?.publicOrigin ?: active.origin,
+        )
         val signer = signerKindProvider().ifBlank { DeviceIdentity().kind.wireName }
         credentials.save(
             DeviceCredential(
@@ -395,6 +489,10 @@ class BridgeCredentialBinder(
                 deviceId = active.deviceId.ifEmpty { "unknown" },
                 signerKind = signer,
                 origin = normalizedOrigin,
+                relayProvider = active.relayProvider,
+                publicOrigin = active.publicOrigin,
+                routeId = active.routeId,
+                relayPin = active.relayPin,
             ),
         )
         return normalizedOrigin
@@ -416,8 +514,84 @@ object HostMatch {
             RelayAnnouncement.hostIdIn(a) == RelayAnnouncement.hostIdIn(b)
     }
 
-    fun sameHost(host: PairedHost, address: String?, relay: String?, deviceId: String?): Boolean {
+    fun hasValidDeviceId(deviceId: String?): Boolean = !deviceId.isNullOrBlank() && deviceId != "unknown"
+
+    /**
+     * §5.2 identity guard for standalone pairing before writing ledger/credentials:
+     * - pair.finish deviceId must be present and not "unknown";
+     * - if an existing row on the exact triple already has a valid deviceId, the new deviceId must equal it
+     *   (never overwrite token/session/notifications merely because provider+origin+route matched);
+     * - all known host identity pins (result, stored pins, live verified hello identity) must agree.
+     */
+    fun standaloneIdentityConflictForPairing(
+        existing: PairedHost?,
+        newDeviceId: String?,
+        resultHostIdentity: String? = null,
+        storedPinHostIdentities: List<String?> = emptyList(),
+        liveHostIdentity: String? = null,
+    ): dev.dsh.whale.core.StandaloneFailureInfo? {
+        val conflict = dev.dsh.whale.core.StandaloneFailureInfo(
+            dev.dsh.whale.core.StandaloneErrorCode.IDENTITY_CONFLICT,
+        )
+        if (!hasValidDeviceId(newDeviceId)) return conflict
+        if (existing != null && hasValidDeviceId(existing.deviceId) && existing.deviceId != newDeviceId) return conflict
+        val identities = (listOf(resultHostIdentity, liveHostIdentity) + storedPinHostIdentities)
+            .filter { !it.isNullOrBlank() }
+            .toSet()
+        if (identities.size > 1) return conflict
+        return null
+    }
+
+    /** Same vault slot or same route triple whose saved device identity disagrees with the incoming entry. */
+    fun standaloneVaultIdentityConflict(host: PairedHost, entry: PairingEntry): Boolean {
+        val entryGroup = entry.standaloneInspection()
+        val hostHasStandaloneFields = host.relayProvider != null || host.publicOrigin != null ||
+            host.routeId != null || host.relayPin != null
+        if (entryGroup is dev.dsh.whale.core.StandaloneGroupInspection.Absent && !hostHasStandaloneFields) return false
+        val entryValid = entryGroup as? dev.dsh.whale.core.StandaloneGroupInspection.Valid
+        val hostBinding = host.standaloneBindingOrNull()
+        val sameTriple = entryValid != null && hostBinding != null && hostBinding.matchesDestination(entryValid.binding)
+        val sameVaultSlot = entry.hostId.isNotEmpty() && host.vaultHostId == entry.hostId
+        if (!sameTriple && !sameVaultSlot) return false
+        if (!hasValidDeviceId(entry.deviceId)) return true
+        return hasValidDeviceId(host.deviceId) && host.deviceId != entry.deviceId
+    }
+
+    fun vaultIdentityConflicts(entries: List<PairingEntry>, local: List<PairedHost>): List<PairingEntry> =
+        entries.filter { entry -> local.any { host -> standaloneVaultIdentityConflict(host, entry) } }
+
+    fun sameStandaloneBinding(host: PairedHost, binding: dev.dsh.whale.core.StandaloneRelayBinding): Boolean {
+        val local = host.standaloneBindingOrNull() ?: return false
+        return local.matchesDestination(binding)
+    }
+
+    fun matchesVaultEntry(host: PairedHost, entry: PairingEntry): Boolean {
+        val entryGroup = entry.standaloneInspection()
+        val hostHasStandaloneFields = host.relayProvider != null || host.publicOrigin != null ||
+            host.routeId != null || host.relayPin != null
+        if (entryGroup !is dev.dsh.whale.core.StandaloneGroupInspection.Absent || hostHasStandaloneFields) {
+            val entryValid = entryGroup as? dev.dsh.whale.core.StandaloneGroupInspection.Valid
+            val hostBinding = host.standaloneBindingOrNull()
+            return entryValid != null && hostBinding != null && hostBinding.matchesDestination(entryValid.binding) &&
+                !standaloneVaultIdentityConflict(host, entry)
+        }
+        if (entry.hostId.isNotEmpty() && host.vaultHostId == entry.hostId) return true
+        return host.origin == entry.origin
+    }
+
+    fun sameHost(
+        host: PairedHost,
+        address: String?,
+        relay: String?,
+        deviceId: String?,
+        standalone: dev.dsh.whale.core.StandaloneRelayBinding? = null,
+    ): Boolean {
+        if (standalone != null) return sameStandaloneBinding(host, standalone)
         if (!deviceId.isNullOrEmpty() && deviceId != "unknown" && deviceId == host.deviceId) return true
+        // Standalone hosts (including incomplete groups) never merge by bare origin/domain equality.
+        if (host.relayProvider != null || host.publicOrigin != null || host.routeId != null || host.relayPin != null) {
+            return false
+        }
         val heldRelay = dialable(host.relayOrigin)
         val candidateRelay = dialable(relay)
         val stored = dialable(host.origin) ?: return false

@@ -107,6 +107,32 @@ internal class FramePacketAssembler {
 internal object FramePacketEncoder {
     private val random = SecureRandom()
 
+    /** Raw-only uplink fragmentation (§46.3). Each piece is sealed independently after scheduling. */
+    fun fragmentRawUplink(text: String): List<String> {
+        if (!text.startsWith("{") || text.startsWith("{\"t\":\"pkt\",\"v\":1,")) {
+            throw FramePacketException("only non-packet JSON objects may be packetized")
+        }
+        if (text.toByteArray(Charsets.UTF_8).size > ProtocolV1.MAX_FRAME_BYTES) {
+            throw FramePacketException("packetized frame exceeds protocol byte limit")
+        }
+        val parts = ArrayList<String>()
+        var start = 0
+        while (start < text.length) {
+            var end = minOf(text.length, start + FramePacketAssembler.CHUNK_CHARS)
+            if (end < text.length && Character.isHighSurrogate(text[end - 1]) && Character.isLowSurrogate(text[end])) end--
+            if (end <= start) throw FramePacketException("packet boundary made no progress")
+            parts += text.substring(start, end); start = end
+        }
+        if (parts.size !in 1..FramePacketAssembler.MAX_CHUNKS) throw FramePacketException("frame needs too many packets")
+        val id = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(8).also(random::nextBytes))
+        return parts.mapIndexed { index, part ->
+            buildJsonObject {
+                put("t", "pkt"); put("v", 1); put("e", "raw"); put("id", id)
+                put("i", index); put("n", parts.size); put("d", part)
+            }.toString()
+        }
+    }
+
     /** Used by protocol probes and tests; production clients currently receive packets only. */
     fun encode(text: String, compress: Boolean = true): List<String> {
         val source = text.toByteArray(Charsets.UTF_8)

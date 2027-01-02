@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +22,7 @@ import {
   evaluateIosReadiness,
   parseWorktreePorcelain,
   parseCliArgs,
+  relayTargets,
 } from "./release.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -92,6 +94,10 @@ test("scanSnapshotFileList 拦截证据目录、密钥、.env 与 Firebase 配�
     "secrets/AuthKey_ABC.p8",
     "release.p12",
     "key.pem",
+    "relay/identity.key",
+    "standalone.sqlite-journal",
+    "private/standalone-acme/relay.example.org",
+    "relay/.initializing-123",
     "android/app/release.keystore",
     ".env",
     "Server/.env.production",
@@ -346,6 +352,32 @@ test("parseWorktreePorcelain 解析多工作树与 detached", () => {
   assert.equal(wts[1].path, "/Users/zcl/code/whale-dev");
   assert.equal(wts[1].branch, "refs/heads/dev");
   assert.equal(wts[2].branch, null);
+});
+
+// 没有 Xcode 的打包机也要能检查随源码交付的公开证书向量。
+test("个人中继 iOS 证书夹具必须可解析、匹配 IP 和独立计算的 SPKI 指纹", () => {
+  const source = fs.readFileSync(path.join(root, "ios/Tests/RemoteKitTests/StandaloneRelayTests.swift"), "utf8");
+  const der = /let derBase64\s*=\s*"([A-Za-z0-9+/]+=*)"/.exec(source)?.[1];
+  const pin = /let expectedPin\s*=\s*"([A-Za-z0-9_-]{43})"/.exec(source)?.[1];
+  assert.ok(der && pin, "需写入实际 DER 和指纹，不得遗留插值占位符");
+  const cert = new X509Certificate(Buffer.from(der, "base64"));
+  assert.equal(cert.checkIP("203.0.113.10"), "203.0.113.10");
+  assert.equal(cert.ca, false);
+  assert.equal(cert.publicKey.asymmetricKeyDetails.namedCurve, "prime256v1");
+  assert.ok(cert.verify(cert.publicKey));
+  const spki = cert.publicKey.export({ type: "spki", format: "der" });
+  assert.equal(createHash("sha256").update(spki).digest("base64url"), pin);
+});
+
+test("中继候选包覆盖六种不同架构，只允许本地打包", () => {
+  assert.equal(parseCliArgs(["relay-package"]).sub, "relay-package");
+  assert.throws(() => parseCliArgs(["relay-package", "--push"]), /不支持参数/);
+  const names = relayTargets().map(t => t.file);
+  assert.deepEqual(names, [
+    "whale-relay-linux-amd64", "whale-relay-linux-arm64",
+    "whale-relay-windows-amd64.exe", "whale-relay-windows-arm64.exe",
+    "whale-relay-darwin-amd64", "whale-relay-darwin-arm64",
+  ]);
 });
 
 test("parseCliArgs 严格白名单拒绝拼错或跨子命令参数", () => {

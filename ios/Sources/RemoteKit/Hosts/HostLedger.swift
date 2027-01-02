@@ -13,11 +13,15 @@ extension SecretStore: HostSecretVault {
 
 public enum HostLedgerError: Error, Sendable, Equatable, LocalizedError {
   case emptyToken, emptyID
+  case invalidDeviceID
+  case credentialRollbackFailed
   case unknownHost(String)
   public var errorDescription: String? {
     switch self {
     case .emptyToken: return "This pairing came back without a token."
     case .emptyID: return "This host has no local id to keep its credential under."
+    case .invalidDeviceID: return "This pairing came back without a confirmed device identity."
+    case .credentialRollbackFailed: return "A credential write failed and the previous credential could not be fully restored. The host record and active host were not changed."
     case .unknownHost: return "That host is no longer saved on this phone."
     }
   }
@@ -88,7 +92,7 @@ public struct HostLedger: Sendable {
     defaults.set(data, forKey: Self.hostTagsKey)
   }
   // MARK: - The four things the app does to the list
-  public func add(_ host: PairedHost, token: String) throws {
+  public func add(_ host: PairedHost, token: String, activate: Bool = true) throws {
     let bearer = token.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !bearer.isEmpty else { throw HostLedgerError.emptyToken }
     let id = host.id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -107,8 +111,71 @@ public struct HostLedger: Sendable {
       rows[index] = record
     } else { rows.append(record) }
     persist(rows)
-    makeActive(id, origin: record.origin)
+    if activate { makeActive(id, origin: record.origin) }
   }
+
+  // Standalone-only incremental commit. Unlike add(_:token:), writes device identity before token,
+  // compensates both Keychain items back to their exact prior values if either write fails, never
+  // persists row metadata on failure, and leaves activeID unchanged unless makeActive is true so
+  // callers can switch stores before flipping activeID.
+  public func addStandalone(_ host: PairedHost, token: String, makeActive: Bool = false) throws {
+    let bearer = token.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !bearer.isEmpty else { throw HostLedgerError.emptyToken }
+    let id = host.id.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !id.isEmpty else { throw HostLedgerError.emptyID }
+    let device = host.deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !device.isEmpty, device != "unknown" else { throw HostLedgerError.invalidDeviceID }
+    guard case .valid = host.standaloneGroup else { throw StandaloneRelayError.incompleteBinding }
+
+    var record = host
+    record.id = id
+    record.deviceID = device
+    let tokenKey = Self.tokenAccount(id)
+    let deviceKey = Self.deviceIDAccount(id)
+
+    let priorToken = try secrets.loadString(account: tokenKey)
+    let priorDevice = try secrets.loadString(account: deviceKey)
+
+    var deviceWritten = false
+    var tokenWritten = false
+    do {
+      try secrets.storeString(device, account: deviceKey)
+      deviceWritten = true
+      try secrets.storeString(bearer, account: tokenKey)
+      tokenWritten = true
+    } catch {
+      let original = error
+      var rollbackFailed = false
+      if tokenWritten {
+        do {
+          if let priorToken { try secrets.storeString(priorToken, account: tokenKey) }
+          else { try secrets.removeString(account: tokenKey) }
+        } catch { rollbackFailed = true }
+      }
+      if deviceWritten {
+        do {
+          if let priorDevice { try secrets.storeString(priorDevice, account: deviceKey) }
+          else { try secrets.removeString(account: deviceKey) }
+        } catch { rollbackFailed = true }
+      }
+      if rollbackFailed { throw HostLedgerError.credentialRollbackFailed }
+      throw original
+    }
+
+    var rows = stored
+    let wanted = record.alias.trimmingCharacters(in: .whitespacesAndNewlines)
+    record.alias = Self.uniqueAlias(
+      wanted.isEmpty ? PairedHost.defaultAlias(forOrigin: record.origin) : wanted,
+      among: rows, excluding: id)
+    if let index = rows.firstIndex(where: { $0.id == id }) {
+      rows[index] = record
+    } else {
+      rows.append(record)
+    }
+    persist(rows)
+    if makeActive { self.makeActive(id, origin: record.origin) }
+  }
+
   public func setActive(_ id: String) throws {
     var rows = stored
     guard let index = rows.firstIndex(where: { $0.id == id }) else { throw HostLedgerError.unknownHost(id) }
@@ -121,6 +188,8 @@ public struct HostLedger: Sendable {
     guard !clean.isEmpty else { return }
     var rows = stored
     guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+    // Standalone bindings change only by re-importing/scanning a confirmed binding, never by a bare URL.
+    guard !rows[index].hasRelayBindingMetadata else { return }
     rows[index].origin = clean
     if let relay = rows[index].relayOrigin.flatMap(OriginFailover.normaliseOrigin),
        let next = OriginFailover.normaliseOrigin(clean),
@@ -227,7 +296,8 @@ public struct HostLedger: Sendable {
   }
   private func makeActive(_ id: String, origin: String) {
     defaults.set(id, forKey: Self.activeIDKey)
-    origins.storeOrigin(origin)
+    let mirror = stored.first(where: { $0.id == id })?.configuredRelayOriginString ?? origin
+    origins.storeOrigin(mirror)
   }
   private static func ordered(_ hosts: [PairedHost]) -> [PairedHost] {
     hosts.sorted { left, right in

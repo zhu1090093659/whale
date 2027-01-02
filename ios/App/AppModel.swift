@@ -43,6 +43,9 @@ final class AppModel {
     let id = UUID()
   }
   private var rebuildGeneration = 0
+  @ObservationIgnored private var pairingAttemptGeneration: UInt64 = 0
+  @ObservationIgnored private var lastPairingCommitError: (any Error)?
+  var hostSwitchNotice: String?
   var lastHostSwitch: HostSwitch?
   var showRosterRequest = false
   var shareNotice: AppNotice?
@@ -112,7 +115,10 @@ final class AppModel {
       secrets: secrets,
       credentialVault: HostCredentialVault(hostID: plan.credentialHostID, secrets: secrets),
       launchCache: cache,
-      customStunServers: parseCustomStunServers(storedCustomStun)
+      customStunServers: parseCustomStunServers(storedCustomStun),
+      standalone: plan.standalone,
+      bindingBlocked: plan.bindingBlocked,
+      cacheHostID: hosts.activeID
     )
     store = wired.sessions
     board = wired.board
@@ -278,7 +284,7 @@ final class AppModel {
       await adoptHostsFromAccount()
       guard case .restored(let snapshot) = await vaultBridge.adopt() else { return }
       let target: PairedHost? = OriginFailover.hostMatchingVaultOrigin(snapshot.origin, in: ledger.hosts)
-        ?? (ledger.hosts.count == 1 ? ledger.hosts.first(where: { $0.vaultHostID.isEmpty }) : nil)
+        ?? (ledger.hosts.count == 1 ? ledger.hosts.first(where: { $0.vaultHostID.isEmpty && !$0.hasRelayBindingMetadata }) : nil)
       if let target {
         do {
           try HostCredentialVault(hostID: target.id, secrets: secrets)
@@ -324,6 +330,10 @@ final class AppModel {
     }
     let deviceID = (try? vault.loadDeviceID()) ?? nil
     guard !host.vaultHostID.isEmpty else {
+      guard !host.hasRelayBindingMetadata else {
+        log.write("VAULT", "personal relay pairing without a vault id was not written to the legacy vault slot")
+        return
+      }
       await vaultBridge.remember(origin: relayOrigin, token: token, deviceID: deviceID ?? "")
       return
     }
@@ -339,7 +349,11 @@ final class AppModel {
         token: token,
         deviceID: deviceID ?? "",
         alias: host.alias,
-        savedAt: Date()))
+        savedAt: Date(),
+        relayProvider: host.relayProvider,
+        publicOrigin: host.publicOrigin,
+        routeId: host.routeId,
+        relayPin: host.relayPin))
       log.write("VAULT", "pairing sealed and uploaded for \(host.alias)")
     } catch {
       log.write("VAULT", "pairing for \(host.alias) not saved to the account: "
@@ -359,17 +373,19 @@ final class AppModel {
     }
   }
   private func adoptStoredRendezvous() async {
-    guard account.followsRelayAnnouncement, let announcement = rendezvousForThisHost() else { return }
+    guard account.followsRelayAnnouncement, activeHost?.hasRelayBindingMetadata != true, let announcement = rendezvousForThisHost() else { return }
     await bridge.adoptAnnouncement(announcement)
     log.write("APP", "host rendezvous \(announcement.origin.absoluteString) from the ledger; "
       + "the next connection epoch dials it")
   }
   private func rendezvousForThisHost() -> RelayAnnouncement? {
-    guard let announcement = OriginLedger.announcement(),
+    guard activeHost?.hasRelayBindingMetadata != true,
+          let announcement = OriginLedger.announcement(),
           RelayAnnouncement.namesSameHost(pair.relay, announcement.origin) else { return nil }
     return announcement
   }
   private func relayRelaunchIfCold() async {
+    guard activeHost?.hasRelayBindingMetadata != true else { return }
     let plan = RelayRelaunchSwitch(
       signedIn: account.isSignedIn,
       tier: account.entitlement?.tier,
@@ -425,6 +441,21 @@ final class AppModel {
   }
   func clearOriginError() { originError = nil }
   func applyOrigin() async {
+    if let active = ledger.active, active.hasRelayBindingMetadata {
+      let trimmedStun = customStunServersDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+      customStunServersDraft = trimmedStun
+      UserDefaults.standard.set(trimmedStun, forKey: Self.customStunServersKey)
+      originDraft = active.standaloneBinding?.publicOrigin ?? active.publicOrigin ?? originDraft
+      originError = nil
+      guard let binding = active.standaloneBinding else { return }
+      activeOrigin = binding.originURL
+      lanOrigin = active.standaloneLANOrigin
+      relayOrigin = binding.originURL
+      let client = bridge
+      Task { await client.updateCustomStunServers(parseCustomStunServers(trimmedStun)) }
+      store.reconnect(reason: "personal relay settings")
+      return
+    }
     guard let url = Self.normalise(originDraft) else {
       originError = String(
         localized: "That address can't be used. Enter one like wss://<id>.dsh-market.com or ws://localhost:19395.")
@@ -457,7 +488,7 @@ final class AppModel {
         credentialVault: HostCredentialVault(hostID: active.id, secrets: secrets),
         cache: cacheRoot?.forHost(active.id),
         generation: rebuildGeneration,
-        reason: "active host origin updated")
+        reason: "active host origin updated", cacheHostID: active.id)
       return
     }
     let pair = Self.pair(stored: url, relay: nil)
@@ -504,45 +535,186 @@ final class AppModel {
     ledger.rename(id, to: alias)
     ledgerWrote()
   }
-  func switchHost(to id: String, landing: HostSwitchLanding = .remembered) async {
-    await move(to: id, leaving: ledger.active, landing: landing)
+  private struct StandaloneCommitRequest: Sendable {
+    let host: PairedHost
+    let token: String
+    let replacingID: String?
+    let attemptGeneration: UInt64
+    let startingActiveID: String?
   }
-  private func move(to id: String, leaving: PairedHost?, landing: HostSwitchLanding = .remembered) async {
-    guard let target = ledger.host(id: id) else {
+  private struct LeavingStandaloneLegacyCommit: Sendable {
+    let host: PairedHost
+    let token: String
+    let replacingID: String?
+    let attemptGeneration: UInt64
+    let startingActiveID: String?
+  }
+
+  private static var standalonePendingWriteSentence: String {
+    String(localized: "Messages on this host are still waiting for confirmation. Stay on this host until they are confirmed, then switch hosts or pair again.")
+  }
+  private static var standaloneContextChangedSentence: String {
+    String(localized: "The active host or another pairing changed while this code was being checked. Nothing on this phone was overwritten; scan the code again to pair.")
+  }
+
+  @discardableResult
+  func switchHost(to id: String, landing: HostSwitchLanding = .remembered) async -> Bool {
+    pairingAttemptGeneration &+= 1
+    return await move(to: id, leaving: ledger.active, landing: landing)
+  }
+  @discardableResult
+  private func move(
+    to id: String,
+    leaving: PairedHost?,
+    landing: HostSwitchLanding = .remembered,
+    forceFreshClient: Bool = false,
+    standaloneCommit: StandaloneCommitRequest? = nil,
+    localRowCommit: LeavingStandaloneLegacyCommit? = nil
+  ) async -> Bool {
+    guard let initialTarget = ledger.host(id: id) ?? standaloneCommit?.host ?? localRowCommit?.host else {
       log.write("HOST", "switch to \(id) ignored: this phone holds no such host")
-      return
+      lastPairingCommitError = HostPairingError.standalone(.incompleteBinding)
+      return false
     }
+    lastPairingCommitError = nil
+    var target = initialTarget
+    let activeAtEntry = ledger.activeID
+    let requestGeneration = pairingAttemptGeneration
+    let touchesStandalone = StandaloneRelay.switchNeedsPendingWriteClearance(from: leaving, to: target)
+
+    // First pending-write check runs BEFORE any pool side effects (prepareForSwitch / removeHost).
+    if touchesStandalone, await bridge.hasPendingBusinessWrite() {
+      let sentence = Self.standalonePendingWriteSentence
+      if standaloneCommit == nil, localRowCommit == nil { hostSwitchNotice = sentence }
+      lastPairingCommitError = HostPairingError.refused(sentence)
+      log.write("HOST", "switch to \(id) refused before pool prep: unconfirmed business writes on current host")
+      return false
+    }
+    guard ledger.activeID == activeAtEntry, pairingAttemptGeneration == requestGeneration, !Task.isCancelled else {
+      if Task.isCancelled { lastPairingCommitError = CancellationError() }
+      else { lastPairingCommitError = HostPairingError.refused(Self.standaloneContextChangedSentence) }
+      log.write("HOST", "switch to \(id) dropped after early write check: context or generation changed")
+      return false
+    }
+
+    // Pool preparation runs while activeID and business stores still point to the outgoing host.
+    let handedClient: BridgeClient?
+    if forceFreshClient {
+      await hostAggregation?.removeHost(id)
+      handedClient = nil
+    } else {
+      handedClient = await hostAggregation?.prepareForSwitch(
+        targetActiveID: id, outgoingHost: leaving?.id == id ? nil : leaving, hosts: hosts)
+    }
+
+    guard ledger.activeID == activeAtEntry, pairingAttemptGeneration == requestGeneration, !Task.isCancelled else {
+      if let handedClient { Task { await handedClient.stop() } }
+      if Task.isCancelled { lastPairingCommitError = CancellationError() }
+      else { lastPairingCommitError = HostPairingError.refused(Self.standaloneContextChangedSentence) }
+      log.write("HOST", "switch to \(id) dropped: context changed or cancelled during pool preparation")
+      return false
+    }
+
+    // Pre-commit pending-write recheck; immediately after its await we re-verify generation and activeID.
+    if touchesStandalone, await bridge.hasPendingBusinessWrite() {
+      if let handedClient { Task { await handedClient.stop() } }
+      let sentence = Self.standalonePendingWriteSentence
+      if standaloneCommit == nil, localRowCommit == nil { hostSwitchNotice = sentence }
+      lastPairingCommitError = HostPairingError.refused(sentence)
+      log.write("HOST", "switch to \(id) refused at commit gate: unconfirmed business writes on current host")
+      return false
+    }
+
     rebuildGeneration &+= 1
     let generation = rebuildGeneration
-    if leaving?.id != id { rememberLandingOfActiveHost() }
-    let handedClient = await hostAggregation?.prepareForSwitch(
-      targetActiveID: id, outgoingHost: leaving?.id == id ? nil : leaving, hosts: hosts)
     do {
+      // From here to rebuildStores assigning new stores below there is zero await: activeID and
+      // business stores never diverge for a cloud upload or another MainActor turn.
+      try Task.checkCancellation()
+      guard pairingAttemptGeneration == requestGeneration, ledger.activeID == activeAtEntry else {
+        throw HostPairingError.refused(Self.standaloneContextChangedSentence)
+      }
+      if let commit = localRowCommit {
+        guard pairingAttemptGeneration == commit.attemptGeneration,
+              StandaloneRelay.pairingCommitContextValid(
+                attemptGeneration: commit.attemptGeneration, currentGeneration: pairingAttemptGeneration,
+                startingActiveID: commit.startingActiveID, currentActiveID: ledger.activeID),
+              commit.host.id != commit.startingActiveID else {
+          throw HostPairingError.refused(Self.standaloneContextChangedSentence)
+        }
+        let freshRowAtID = ledger.host(id: commit.host.id)
+        guard freshRowAtID?.id == commit.replacingID else { throw StandaloneRelayError.identityConflict }
+        try ledger.add(commit.host, token: commit.token, activate: false)
+        target = ledger.host(id: id) ?? commit.host
+      }
+      if let commit = standaloneCommit {
+        guard let binding = commit.host.standaloneBinding else { throw StandaloneRelayError.incompleteBinding }
+        guard StandaloneRelay.pairingCommitContextValid(
+          attemptGeneration: commit.attemptGeneration, currentGeneration: pairingAttemptGeneration,
+          startingActiveID: commit.startingActiveID, currentActiveID: ledger.activeID) else {
+          throw HostPairingError.refused(Self.standaloneContextChangedSentence)
+        }
+        // Identity and quota decisions use the latest persisted ledger inside this synchronous block.
+        let freshMatches = ledger.hosts.filter { HostMatch.sameStandaloneBinding($0, binding) }
+        let freshExisting = freshMatches.count == 1 ? freshMatches[0] : nil
+        guard freshMatches.count <= 1, freshExisting?.id == commit.replacingID else {
+          throw StandaloneRelayError.identityConflict
+        }
+        if let freshExisting,
+           HostMatch.standaloneIdentityConflict(
+             existing: freshExisting, newDeviceID: commit.host.deviceID,
+             newHostPublicKey: commit.host.hostPublicKey, newHostIdentity: commit.host.hostIdentity) {
+          log.write("HOST", "standalone pairing commit refused: latest ledger identity conflicts")
+          throw StandaloneRelayError.identityConflict
+        }
+        try requireRoomForStandalone(binding: binding)
+        try ledger.addStandalone(commit.host, token: commit.token, makeActive: false)
+        target = ledger.host(id: id) ?? commit.host
+      }
       try ledger.setActive(id)
       ledgerWrote()
+      if let leaving, leaving.id != id { ledger.recordLanding(sessionID: store.selectedSessionID, for: leaving.id) }
     } catch {
       if let handedClient { Task { await handedClient.stop() } }
-      log.write("HOST", "switch to \(target.alias) failed: \(Self.sentence(for: error))")
-      return
+      lastPairingCommitError = error
+      if standaloneCommit == nil, localRowCommit == nil, let error = error as? StandaloneRelayError { hostSwitchNotice = error.errorDescription }
+      log.write("HOST", "switch to \(target.alias) aborted before active commit: \(Self.sentence(for: error))")
+      return false
     }
     OriginLedger.setRelay(target.relayOrigin.flatMap(Self.normalise))
     let pair = Self.pair(for: target)
     relayOrigin = pair.relay
     lanOrigin = pair.lan
-    activeOrigin = Self.normalise(target.origin) ?? activeOrigin
-    originDraft = activeOrigin.absoluteString
+    if let binding = target.standaloneBinding {
+      OriginLedger.setRelay(binding.originURL)
+      relayOrigin = binding.originURL
+      lanOrigin = target.standaloneLANOrigin
+      activeOrigin = binding.originURL
+      originDraft = binding.publicOrigin
+    } else {
+      activeOrigin = Self.normalise(target.origin) ?? pair.relay
+      originDraft = activeOrigin.absoluteString
+    }
     log.write("HOST", "switched to \(target.alias) (\(target.id)) at \(target.origin);"
       + " the socket is rebuilt on it"
       + (target.relayOrigin.map { ", relay \($0)" } ?? ", no relay of its own"))
+    if forceFreshClient {
+      // Never leave an old main socket authenticated with the previous token alive in background.
+      let outgoingMainClient = bridge
+      Task { await outgoingMainClient.stop() }
+    }
     await rebuildStores(
       pair: pair,
       credentialVault: HostCredentialVault(hostID: id, secrets: secrets),
       cache: cacheRoot?.forHost(id),
       generation: generation,
       reason: "host switched",
-      reusingClient: handedClient)
+      reusingClient: forceFreshClient ? nil : handedClient,
+      standalone: target.standaloneBinding,
+      bindingBlocked: target.standaloneGroup.isInvalid,
+      cacheHostID: id)
     wirePushMultiHost()
-    guard generation == rebuildGeneration else { return }
+    guard generation == rebuildGeneration, ledger.activeID == id else { return false }
     showRosterRequest = true
     if leaving?.id != id { lastHostSwitch = HostSwitch(from: leaving?.alias, to: target.alias) }
     switch landing {
@@ -557,11 +729,27 @@ final class AppModel {
       log.write("HOST", "landing on \(session): the session this entry named")
     case .none: log.write("HOST", "no landing from the switch: the caller names the page itself")
     }
+    return true
   }
   func pairHost(origin: String, token: String, relayOrigin: String?) async throws {
+    pairingAttemptGeneration &+= 1
+    let attemptGeneration = pairingAttemptGeneration
+    let startingActiveID = ledger.activeID
+    let leavingStandalone = ledger.active?.hasRelayBindingMetadata == true
     guard let address = Self.normalise(origin) else { throw HostPairingError.unusableOrigin(origin) }
     let relay = relayOrigin.flatMap(Self.normalise)
     try requireRoomForOneMoreHost(at: address, relay: relay)
+    if leavingStandalone {
+      // Leaving a standalone binding for a legacy/official code: verify no pending business write and
+      // unchanged initiating context BEFORE the pairing handshake opens.
+      if await bridge.hasPendingBusinessWrite() {
+        throw HostPairingError.refused(Self.standalonePendingWriteSentence)
+      }
+      try Task.checkCancellation()
+      guard pairingAttemptGeneration == attemptGeneration, ledger.activeID == startingActiveID else {
+        throw HostPairingError.refused(Self.standaloneContextChangedSentence)
+      }
+    }
     let pair = OriginFailover.standard(
       stored: address,
       relay: relay,
@@ -586,6 +774,7 @@ final class AppModel {
       Task { await client.setPairingBootstrapToken(nil) }
     }
     guard await linkIsLive(probe, within: 25) else {
+      try Task.checkCancellation()
       if let failure = probe.linkFailure, failure.gatewayStatus != nil {
         throw HostPairingError.refused(failure.sentence)
       }
@@ -601,7 +790,6 @@ final class AppModel {
     probe.stop()
     try requireRoomForOneMoreHost(at: address, relay: relay)
     let previous = ledger.active
-    rememberLandingOfActiveHost()
     let known = ledger.hosts.first { HostMatch.sameHost($0, as: address, relay: relay, deviceID: deviceID) }
     let host = PairedHost(
       id: known?.id ?? PairedHost.mintID(),
@@ -613,6 +801,37 @@ final class AppModel {
       lastUsedAt: Date(),
       lastSessionID: known?.lastSessionID,
       vaultHostID: known?.vaultHostID ?? PairedHost.mintVaultHostID())
+    if leavingStandalone {
+      // Pre-commit check while original ledger is still untouched.
+      if await bridge.hasPendingBusinessWrite() {
+        throw HostPairingError.refused(Self.standalonePendingWriteSentence)
+      }
+      try Task.checkCancellation()
+      guard pairingAttemptGeneration == attemptGeneration, ledger.activeID == startingActiveID else {
+        throw HostPairingError.refused(Self.standaloneContextChangedSentence)
+      }
+      guard host.id != startingActiveID else { throw StandaloneRelayError.identityConflict }
+      try requireRoomForOneMoreHost(at: address, relay: relay)
+      let localCommit = LeavingStandaloneLegacyCommit(
+        host: host, token: credential, replacingID: known?.id,
+        attemptGeneration: attemptGeneration, startingActiveID: startingActiveID)
+      // Local row write happens inside move's synchronous commit block with activate: false; store and
+      // activeID switch together before rememberPairing() cloud upload runs. Never report move refusal as success.
+      let switched = await move(
+        to: host.id, leaving: previous, landing: .remembered,
+        forceFreshClient: true, localRowCommit: localCommit)
+      guard lastPairingCommitError == nil, switched, ledger.activeID == host.id else {
+        if let failure = lastPairingCommitError {
+          if failure is CancellationError { throw CancellationError() }
+          throw failure
+        }
+        throw HostPairingError.refused(Self.standaloneContextChangedSentence)
+      }
+      log.write("HOST", "paired with \(host.alias) (\(host.id)) from personal relay host")
+      await rememberPairing()
+      return
+    }
+    rememberLandingOfActiveHost()
     try ledger.add(host, token: credential)
     ledgerWrote()
     log.write("HOST", "paired with \(host.alias) (\(host.id)) as device \(host.deviceID)")
@@ -624,23 +843,259 @@ final class AppModel {
     return activeOrigin
   }
   func pairHost(withCode raw: String) async throws {
-    guard let parsed = BootstrapToken.parse(raw), let address = parsed.origin ?? pairingFallbackOrigin else {
-      throw HostPairingError.missingAddress
+    switch BootstrapToken.classifyPairingInput(raw) {
+    case .invalidStandalone(let error):
+      throw HostPairingError.standalone(error)
+    case .standalone(let parsed):
+      guard let binding = parsed.standaloneBinding else {
+        throw HostPairingError.standalone(.incompleteBinding)
+      }
+      try await pairStandalone(binding: binding, bootstrapToken: parsed.token)
+    case .other:
+      guard let parsed = BootstrapToken.parse(raw) else { throw HostPairingError.missingAddress }
+      if parsed.origin == nil, ledger.active?.hasRelayBindingMetadata == true {
+        // A bare ticket never guesses a route or server identity on a standalone binding.
+        throw HostPairingError.missingAddress
+      }
+      guard let address = parsed.origin ?? pairingFallbackOrigin else {
+        throw HostPairingError.missingAddress
+      }
+      try await pairHost(
+        origin: address.absoluteString,
+        token: raw,
+        relayOrigin: parsed.relayOrigin?.absoluteString)
     }
-    try await pairHost(
-      origin: address.absoluteString,
-      token: raw,
-      relayOrigin: parsed.relayOrigin?.absoluteString)
   }
-  func forgetHost(_ id: String) async {
-    guard let host = ledger.host(id: id) else { return }
+
+  func pairStandalone(binding: StandaloneRelayBinding, bootstrapToken: String) async throws {
+    guard StandaloneRelay.normalizePublicOrigin(binding.publicOrigin) == binding.publicOrigin,
+            StandaloneRelay.isValidRouteId(binding.routeId) else {
+      throw StandaloneRelayError.incompleteBinding
+    }
+    let token = bootstrapToken.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard StandaloneRelay.isValidToken(token) else { throw StandaloneRelayError.invalidToken }
+    try requireRoomForStandalone(binding: binding)
+    pairingAttemptGeneration &+= 1
+    let attemptGeneration = pairingAttemptGeneration
+    let startingActiveID = ledger.activeID
+    if await bridge.hasPendingBusinessWrite() {
+      log.write("HOST", "standalone pairing deferred before handshake: unconfirmed business writes on current host")
+      throw HostPairingError.refused(Self.standalonePendingWriteSentence)
+    }
+    try Task.checkCancellation()
+
+    // Handshake runs on an isolated socket and in-memory vault bound to this standalone WSS entry.
+    // The current host, main link, ledger and Keychain are not touched unless everything succeeds.
+    let handshake = PairingHandshakeVault()
+    let client = BridgeClient(
+      configuration: BridgeConfiguration(
+        origin: binding.originURL, token: nil, lanOrigin: nil, pinnedOrigin: false,
+        standalone: binding, bindingBlocked: false),
+      log: log,
+      relayTier: .inert,
+      secureOptions: SecureBridgeOptions(
+        deviceID: nil, hostPublicKey: nil, hostIdentity: nil,
+        securePinned: false, autoDiscoverPairing: false,
+        trustStore: InMemoryHostTrustStore()))
+    let probe = SessionStore(
+      client: client, log: log, secrets: secrets, credentialVault: handshake,
+      cache: nil, launchCache: nil)
+    await client.setPairingBootstrapToken(token)
+    log.write("HOST", "pairing with personal relay at \(binding.publicOrigin); handshake isolated on its WSS entry")
+    probe.start(forPairing: true)
+    defer {
+      probe.stop()
+      Task {
+        await client.setPairingBootstrapToken(nil)
+        await client.stop()
+      }
+    }
+    try Task.checkCancellation()
+    guard await linkIsLive(probe, within: 25) else {
+      try Task.checkCancellation()
+      if let failure = probe.linkFailure {
+        throw HostPairingError.refused(failure.sentence)
+      }
+      throw HostPairingError.noLink(origin: binding.publicOrigin)
+    }
+    try Task.checkCancellation()
+    guard await probe.pair(bootstrapToken: token) else {
+      try Task.checkCancellation()
+      if let failure = probe.linkFailure,
+         failure.standaloneFailure != nil || failure.kind.isAddressFault
+         || failure.kind == .unauthorized || failure.kind == .refused {
+        throw HostPairingError.refused(failure.sentence)
+      }
+      throw HostPairingError.refused(String(localized: "The host did not accept this pairing code. The one-time code may have expired or already been used. Get a fresh code from the host and scan it again."))
+    }
+    try Task.checkCancellation()
+    guard let credential = (try? handshake.loadDeviceToken()) ?? nil, !credential.isEmpty else {
+      throw HostPairingError.noToken
+    }
+    guard let deviceID = (try? handshake.loadDeviceID()) ?? nil, !deviceID.isEmpty, deviceID != "unknown" else {
+      throw HostPairingError.noToken
+    }
+    probe.stop()
+    await client.stop()
+
+    // Re-handshake with the new device token on the standalone origin before trusting the
+    // pairing (§41.3 auth == "paired"), and collect only in-memory verified host trust pins.
+    let initialRouteMatches = ledger.hosts.filter { HostMatch.sameStandaloneBinding($0, binding) }
+    let pinHint = initialRouteMatches.count == 1 ? initialRouteMatches[0] : nil
+    let verifyTrustStore = InMemoryHostTrustStore()
+    let verifyClient = BridgeClient(
+      configuration: BridgeConfiguration(
+        origin: binding.originURL, token: credential, lanOrigin: nil, pinnedOrigin: false,
+        deviceID: deviceID, hostPublicKey: pinHint?.hostPublicKey, hostIdentity: pinHint?.hostIdentity,
+        standalone: binding, bindingBlocked: false),
+      log: log,
+      requestTimeout: .seconds(8),
+      relayTier: .inert,
+      secureOptions: SecureBridgeOptions(
+        deviceID: deviceID, hostPublicKey: pinHint?.hostPublicKey, hostIdentity: pinHint?.hostIdentity,
+        securePinned: false, autoDiscoverPairing: false, trustStore: verifyTrustStore))
+    defer { Task { await verifyClient.stop() } }
+    await verifyClient.start()
+    let verifyDeadline = Date().addingTimeInterval(12)
+    var deviceLinkVerified = false
+    while Date() < verifyDeadline {
+      try Task.checkCancellation()
+      let state = await verifyClient.state()
+      if case .live(let paired) = state, paired { deviceLinkVerified = true; break }
+      if case .failed = state { break }
+      try? await Task.sleep(for: .milliseconds(100))
+    }
+    guard deviceLinkVerified else {
+      try Task.checkCancellation()
+      if let failure = await verifyClient.lastLinkFailure() {
+        throw HostPairingError.refused(failure.sentence)
+      }
+      throw HostPairingError.noLink(origin: binding.publicOrigin)
+    }
+    let verifiedPin = verifyTrustStore.load(deviceID: deviceID, hostIdentity: nil)
+    let observedIdentity = await verifyClient.observedHostIdentity()
+    await verifyClient.stop()
+
+    // Pre-check against latest ledger, then re-verify synchronously inside move right before commit.
+    try Task.checkCancellation()
+    if await bridge.hasPendingBusinessWrite() {
+      throw HostPairingError.refused(Self.standalonePendingWriteSentence)
+    }
+    try Task.checkCancellation()
+    guard pairingAttemptGeneration == attemptGeneration, ledger.activeID == startingActiveID else {
+      throw HostPairingError.refused(Self.standaloneContextChangedSentence)
+    }
+    let freshRouteMatches = ledger.hosts.filter { HostMatch.sameStandaloneBinding($0, binding) }
+    guard freshRouteMatches.count <= 1 else { throw StandaloneRelayError.identityConflict }
+    let existing = freshRouteMatches.first
+    if let existing,
+       HostMatch.standaloneIdentityConflict(
+         existing: existing, newDeviceID: deviceID,
+         newHostPublicKey: verifiedPin?.hostPublicKey,
+         newHostIdentity: verifiedPin?.hostIdentity ?? observedIdentity) {
+      log.write("HOST", "standalone pairing refused: device or host pin conflicts with saved host record")
+      throw StandaloneRelayError.identityConflict
+    }
+    try requireRoomForStandalone(binding: binding)
+    let previous = ledger.active
+    let keptVaultID: String = {
+      guard let value = existing?.vaultHostID, !value.isEmpty else { return PairedHost.mintVaultHostID() }
+      return value
+    }()
+    let storedDialOrigin = binding.lanURL?.absoluteString ?? binding.publicOrigin
+    let host = PairedHost(
+      id: existing?.id ?? PairedHost.mintID(),
+      alias: existing?.alias ?? PairedHost.defaultAlias(forOrigin: binding.publicOrigin),
+      origin: storedDialOrigin,
+      relayOrigin: binding.publicOrigin,
+      deviceID: deviceID,
+      pairedAt: existing?.pairedAt ?? Date(),
+      lastUsedAt: Date(),
+      lastSessionID: existing?.lastSessionID,
+      vaultHostID: keptVaultID,
+      hostPublicKey: verifiedPin?.hostPublicKey ?? existing?.hostPublicKey,
+      hostIdentity: verifiedPin?.hostIdentity ?? existing?.hostIdentity,
+      securePinned: verifiedPin?.securePinned ?? existing?.securePinned ?? false,
+      relayProvider: StandaloneRelay.provider,
+      publicOrigin: binding.publicOrigin,
+      routeId: binding.routeId,
+      relayPin: binding.pin)
+    let commitRequest = StandaloneCommitRequest(
+      host: host, token: credential, replacingID: existing?.id,
+      attemptGeneration: attemptGeneration, startingActiveID: startingActiveID)
+    let switched = await move(
+      to: host.id, leaving: previous, landing: .remembered,
+      forceFreshClient: true, standaloneCommit: commitRequest)
+    guard lastPairingCommitError == nil,
+          let committedHost = ledger.host(id: host.id) else {
+      if let failure = lastPairingCommitError {
+        if failure is CancellationError { throw CancellationError() }
+        throw failure
+      }
+      throw HostPairingError.refused(Self.standaloneContextChangedSentence)
+    }
+    log.write("HOST", "paired with \(committedHost.alias) (\(committedHost.id)) on personal relay route")
+    // Local store switch is already committed; vault upload targets this explicit host snapshot only.
+    await rememberStandalonePairing(for: committedHost, token: credential, deviceID: deviceID)
+    if !switched {
+      log.write("HOST", "personal relay pairing committed on \(committedHost.id), but a newer switch superseded landing")
+    }
+  }
+
+  private func rememberStandalonePairing(for host: PairedHost, token: String, deviceID: String) async {
+    guard !host.vaultHostID.isEmpty, case .valid = host.standaloneGroup,
+          let origin = URL(string: host.origin), let publicOrigin = host.publicOrigin,
+          !token.isEmpty, !deviceID.isEmpty, deviceID != "unknown" else {
+      log.write("VAULT", "personal relay vault upload skipped: committed host snapshot incomplete")
+      return
+    }
+    do {
+      try await pairingVault.save(PairingEntry(
+        hostID: host.vaultHostID,
+        origin: origin,
+        relayOrigin: host.relayOrigin.flatMap(URL.init(string:)) ?? URL(string: publicOrigin),
+        token: token,
+        deviceID: deviceID,
+        alias: host.alias,
+        savedAt: Date(),
+        hostPublicKey: host.hostPublicKey,
+        hostIdentity: host.hostIdentity,
+        securePinned: host.securePinned,
+        relayProvider: host.relayProvider,
+        publicOrigin: host.publicOrigin,
+        routeId: host.routeId,
+        relayPin: host.relayPin))
+      log.write("VAULT", "personal relay pairing sealed and uploaded for \(host.alias)")
+    } catch {
+      log.write("VAULT", "personal relay pairing for \(host.alias) not saved to the account: \(Self.sentence(for: error))")
+    }
+  }
+
+  private func requireRoomForStandalone(binding: StandaloneRelayBinding) throws {
+    let tier = account.entitlement?.tier ?? .free
+    let replacing = ledger.hosts.contains { HostMatch.sameStandaloneBinding($0, binding) }
+    let beside = ledger.hosts.count - (replacing ? 1 : 0)
+    guard HostQuota.canAdd(hostCount: beside, tier: tier) else {
+      throw HostQuotaError.needsSubscription(limit: HostQuota.limit(for: tier) ?? 0)
+    }
+  }
+  @discardableResult
+  func forgetHost(_ id: String) async -> Bool {
+    guard let host = ledger.host(id: id) else { return false }
     let wasActive = ledger.activeID == id
-    if wasActive, let successor = ledger.hosts.first(where: { $0.id != id }) { await switchHost(to: successor.id) }
+    if wasActive, let successor = ledger.hosts.first(where: { $0.id != id }) {
+      let switched = await switchHost(to: successor.id)
+      guard switched, ledger.activeID == successor.id, ledger.activeID != id else {
+        // Switch was refused: never forget credentials while still standing on that active host.
+        log.write("HOST", "forget deferred: active host did not move to successor; local credentials kept")
+        return false
+      }
+    }
     do {
       try ledger.forget(id)
     } catch {
       log.write("HOST", "forgetting \(host.alias) failed at the Keychain: \(Self.sentence(for: error))")
-      return
+      return false
     }
     ledgerWrote()
     await hostAggregation?.removeHost(id)
@@ -649,12 +1104,23 @@ final class AppModel {
     log.write("HOST", "forgot \(host.alias) (\(id)) locally; its row and both Keychain items are gone (no remote devices.revoke was sent)")
     if wasActive, ledger.activeID == nil {
       rebuildGeneration &+= 1
-      let pair = Self.pair(for: host)
-      await rebuildStores(
-        pair: pair, credentialVault: PairingHandshakeVault(), cache: nil,
-        generation: rebuildGeneration, reason: "last host forgotten locally")
+      if host.hasRelayBindingMetadata {
+        let pair = OriginFailover(relay: Self.defaultOrigin)
+        relayOrigin = pair.relay; lanOrigin = nil; activeOrigin = Self.defaultOrigin; originDraft = ""
+        OriginLedger.setRelay(nil)
+        await rebuildStores(
+          pair: pair, credentialVault: PairingHandshakeVault(), cache: nil,
+          generation: rebuildGeneration, reason: "last personal relay forgotten locally",
+          bindingBlocked: false, cacheHostID: nil)
+      } else {
+        let pair = Self.pair(for: host)
+        await rebuildStores(
+          pair: pair, credentialVault: PairingHandshakeVault(), cache: nil,
+          generation: rebuildGeneration, reason: "last host forgotten locally",
+          cacheHostID: nil)
+      }
     }
-    guard !host.vaultHostID.isEmpty else { return }
+    guard !host.vaultHostID.isEmpty else { return true }
     do {
       try await pairingVault.delete(hostID: host.vaultHostID)
       log.write("VAULT", "removed the account's record for \(host.alias)")
@@ -662,6 +1128,7 @@ final class AppModel {
       log.write("VAULT", "the account's record for \(host.alias) was not removed: "
         + Self.sentence(for: error))
     }
+    return true
   }
   private func adoptHostsFromAccount() async {
     guard account.isSignedIn else { return }
@@ -677,16 +1144,28 @@ final class AppModel {
     let held = ledger.activeID
     var adopted = 0
     for entry in missing {
+      let fallbackAliasOrigin = entry.publicOrigin ?? entry.origin.absoluteString
       let host = PairedHost(
         id: PairedHost.mintID(),
-        alias: entry.alias ?? PairedHost.defaultAlias(forOrigin: entry.origin.absoluteString),
+        alias: entry.alias ?? PairedHost.defaultAlias(forOrigin: fallbackAliasOrigin),
         origin: entry.origin.absoluteString,
         relayOrigin: entry.relayOrigin?.absoluteString,
         deviceID: entry.deviceID,
         pairedAt: entry.savedAt,
         lastUsedAt: entry.savedAt,
-        vaultHostID: entry.hostID)
+        vaultHostID: entry.hostID,
+        hostPublicKey: entry.hostPublicKey,
+        hostIdentity: entry.hostIdentity,
+        securePinned: entry.securePinned,
+        relayProvider: entry.relayProvider,
+        publicOrigin: entry.publicOrigin,
+        routeId: entry.routeId,
+        relayPin: entry.relayPin)
       do {
+        if HostMatch.standaloneVaultEntryConflict(entry: entry, local: ledger.hosts) {
+          log.write("VAULT", "vault host \(host.alias) skipped: device identity conflicts with a saved route; local credential kept")
+          continue
+        }
         try ledger.add(host, token: entry.token)
         adopted += 1
       } catch {
@@ -697,7 +1176,9 @@ final class AppModel {
     ledgerWrote()
     log.write("VAULT", "adopted \(adopted) host(s) from the account; "
       + (held != nil ? "the active host stands" : "this phone had none, so the first is its address"))
-    guard held == nil, let first = ledger.activeID else { return }
+    guard held == nil,
+          let first = ledger.hosts.first(where: { !$0.standaloneGroup.isInvalid })?.id
+            ?? ledger.activeID else { return }
     await switchHost(to: first)
   }
   private func rebuildStores(
@@ -706,7 +1187,10 @@ final class AppModel {
     cache: LaunchCache?,
     generation: Int,
     reason: String,
-    reusingClient: BridgeClient? = nil
+    reusingClient: BridgeClient? = nil,
+    standalone: StandaloneRelayBinding? = nil,
+    bindingBlocked: Bool = false,
+    cacheHostID: String? = nil
   ) async {
     store.stop()
     pushRegistrar?.hostChanged()
@@ -721,7 +1205,10 @@ final class AppModel {
       credentialVault: credentialVault,
       launchCache: cache,
       customStunServers: parseCustomStunServers(customStunServersDraft),
-      existingClient: reusingClient)
+      existingClient: reusingClient,
+      standalone: standalone,
+      bindingBlocked: bindingBlocked,
+      cacheHostID: cacheHostID)
     store = wired.sessions
     board = wired.board
     jobs = wired.jobs
@@ -781,15 +1268,21 @@ final class AppModel {
     credentialVault: any DeviceCredentialVault,
     launchCache: LaunchCache?,
     customStunServers: [StunEndpoint] = [],
-    existingClient: BridgeClient? = nil
+    existingClient: BridgeClient? = nil,
+    standalone: StandaloneRelayBinding? = nil,
+    bindingBlocked: Bool = false,
+    cacheHostID: String? = nil
   ) -> (
     sessions: SessionStore, board: BoardStore, jobs: JobsStore, squads: SquadsStore,
     client: BridgeClient
   ) {
+    let effectiveStandalone = bindingBlocked ? nil : standalone.map { $0.with(lanHint: lan?.absoluteString) }
     let client = existingClient ?? BridgeClient(
       configuration: BridgeConfiguration(
-        origin: relay, lanOrigin: lan, pinnedOrigin: pinnedOrigin, customStunServers: customStunServers),
-      log: log, relayTier: relayTier,
+        origin: relay, lanOrigin: bindingBlocked ? nil : lan,
+        pinnedOrigin: bindingBlocked ? true : pinnedOrigin, customStunServers: customStunServers,
+        standalone: effectiveStandalone, bindingBlocked: bindingBlocked),
+      log: log, relayTier: (effectiveStandalone != nil || bindingBlocked) ? .inert : relayTier,
       routeRaceConfig: RouteRaceConfig(
         maxInFlightProbes: 4, maxSameOriginInFlight: 1,
         staggerMs: 100, tierGraceMs: 400, dialBudgetMs: 5_000, cooldownMs: 10_000,
@@ -799,6 +1292,7 @@ final class AppModel {
       log: log,
       secrets: secrets,
       credentialVault: credentialVault,
+      cache: TranscriptCache.forHost(cacheHostID),
       launchCache: launchCache,
       usageTransport: usageTransport(log: log)
     )
@@ -846,10 +1340,13 @@ final class AppModel {
   private func linkIsLive(_ link: SessionStore, within seconds: Double) async -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     while Date() < deadline {
+      if Task.isCancelled { return false }
       if link.link.isLive { return true }
+      if case .failed = link.link { return false }
       try? await Task.sleep(for: .milliseconds(200))
+      if Task.isCancelled { return false }
     }
-    return link.link.isLive
+    return !Task.isCancelled && link.link.isLive
   }
   private func linkIsLive(within seconds: Double) async -> Bool { await linkIsLive(store, within: seconds) }
   private let sharedSnapshots = SharedSnapshotStore()
@@ -1165,6 +1662,10 @@ final class AppModel {
     guard case .there(let hostID) = asked.verdict, hostID != activeHost?.id else { return }
     log.write("DEEP", "running focus \(id) is on \(hostID); switching there")
     await switchHost(to: hostID, landing: .none)
+    guard activeHost?.id == hostID else {
+      log.write("DEEP", "focus switch to \(hostID) refused; staying on current host")
+      return
+    }
   }
   func readFactsAfterPush(_ reading: PushRefresh.Reading) async {
     if reading.roster { await store.refreshSessions() }
@@ -1301,8 +1802,9 @@ final class AppModel {
     if let url = item.deepLinkURL {
       open(url: url)
     } else if ledger.host(id: item.hostID) != nil, item.hostID != activeHost?.id {
-      await switchHost(to: item.hostID, landing: .none)
-    } else {
+      let switched = await switchHost(to: item.hostID, landing: .none)
+      guard switched, activeHost?.id == item.hostID else { return }
+    } else if item.hostID == activeHost?.id {
       showRosterRequest = true
     }
   }
@@ -1317,24 +1819,24 @@ final class AppModel {
     let relayPolicy = Self.relayTierPolicy(account: account)
     let vaultSecrets = secrets
     let poolLog = log
+    let customStun = parseCustomStunServers(UserDefaults.standard.string(forKey: Self.customStunServersKey) ?? "")
     let pool = HostAggregationStore(
       policy: HostRefreshPolicy(autoInterval: 20, eventMinimumGap: 10), log: log
     ) { host in
       let vault = HostCredentialVault(hostID: host.id, secrets: vaultSecrets)
       guard let token = try vault.loadDeviceToken(), !token.isEmpty else { throw HostPairingError.noToken }
-      guard let origin = Self.normalise(host.origin) else { throw HostPairingError.unusableOrigin(host.origin) }
-      let relay = host.relayOrigin.flatMap(Self.normalise)
-      let pair = OriginFailover.standard(stored: origin, relay: relay)
-      let secureOptions = SecureBridgeOptions(
-        deviceID: host.deviceID.isEmpty ? nil : host.deviceID,
-        hostPublicKey: host.hostPublicKey, hostIdentity: host.hostIdentity,
-        securePinned: host.securePinned, autoDiscoverPairing: true)
+      if host.standaloneGroup == .invalid {
+        throw HostPairingError.standalone(.incompleteBinding)
+      }
+      if !host.hasRelayBindingMetadata, Self.normalise(host.origin) == nil {
+        throw HostPairingError.unusableOrigin(host.origin)
+      }
+      let configuration = BridgeConfiguration.forHost(host, token: token, customStunServers: customStun)
+      let policy = host.hasRelayBindingMetadata ? RelayTierPolicy.inert : relayPolicy
       return BridgeClient(
-        configuration: BridgeConfiguration(
-          origin: pair.relay, token: token, lanOrigin: pair.lan,
-          pinnedOrigin: pair.pinned, deviceID: host.deviceID.isEmpty ? nil : host.deviceID,
-          hostPublicKey: host.hostPublicKey),
-        log: poolLog, requestTimeout: .seconds(12), relayTier: relayPolicy, secureOptions: secureOptions)
+        configuration: configuration,
+        log: poolLog, requestTimeout: .seconds(12), relayTier: policy,
+        secureOptions: SecureBridgeOptions.forHost(host))
     }
     pool.onSummariesChanged = { [weak self] map in self?.hostSummaries = map }
     pool.onHostTag = { [weak self] hostID, tag in
@@ -1466,8 +1968,10 @@ enum HostPairingError: Error, Equatable, LocalizedError {
   case noLink(origin: String)
   case refused(String)
   case noToken
+  case standalone(StandaloneRelayError)
   var errorDescription: String? {
     switch self {
+    case .standalone(let error): return error.errorDescription
     case .missingAddress: return String(localized: "Use a full pairing link or QR code that includes the host address.")
     case .unusableOrigin(let text):
       return String(

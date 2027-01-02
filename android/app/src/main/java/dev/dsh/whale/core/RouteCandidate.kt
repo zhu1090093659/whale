@@ -80,6 +80,10 @@ data class RouteCandidate(
     val bootId: String? = null,
     val bundleGeneration: Long = 0L,
     val source: String = "structured",
+    /** Session-local standalone binding markers; never read from network route bundles. */
+    val relayProvider: String? = null,
+    val routeId: String? = null,
+    val relayPin: String? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("candidateId", candidateId)
@@ -330,14 +334,14 @@ fun stableCandidateId(
     tcpMode: TcpMode?,
     origin: String,
     tier: Int,
+    scope: String = "",
 ): String {
     val uri = URI.create(origin)
     val scheme = uri.scheme.lowercase()
     val host = uri.host.removePrefix("[").removeSuffix("]").lowercase()
     val port = if (uri.port != -1) uri.port else if (scheme == "wss") 443 else 80
     val formattedHost = if (host.contains(':')) "[$host]" else host
-    val tuple = JsonArray(
-        listOf(
+    val baseTuple = listOf(
             JsonPrimitive(candidateType.wire),
             JsonPrimitive(addressFamily.wire),
             JsonPrimitive(transport.wire),
@@ -346,8 +350,8 @@ fun stableCandidateId(
             JsonPrimitive("$scheme://$formattedHost"),
             JsonPrimitive(port),
             JsonPrimitive(tier),
-        ),
-    )
+        )
+    val tuple = JsonArray(if (scope.isEmpty()) baseTuple else baseTuple + JsonPrimitive(scope))
     val digest = MessageDigest.getInstance("SHA-256").digest(tuple.toString().toByteArray(StandardCharsets.UTF_8))
     return Base64.getUrlEncoder().withoutPadding().encodeToString(digest).take(22)
 }

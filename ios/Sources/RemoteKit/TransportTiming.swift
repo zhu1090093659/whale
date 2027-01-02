@@ -93,6 +93,8 @@ final class TransportMetricsDelegate: NSObject, URLSessionTaskDelegate, @uncheck
   private var statuses: [Int: Int] = [:]
   private var closes: [Int: WebSocketClose] = [:]
   private var onClose: (@Sendable (Int, WebSocketClose) async -> Void)?
+  private var standaloneTLS: StandaloneTLSContext?
+  private var forbidRedirects = false
   init(log: EventLog) {
     self.log = log
     super.init()
@@ -109,6 +111,12 @@ final class TransportMetricsDelegate: NSObject, URLSessionTaskDelegate, @uncheck
   func setCloseHandler(_ handler: (@Sendable (Int, WebSocketClose) async -> Void)?) {
     lock.withLock { onClose = handler }
   }
+  func setStandaloneTLS(_ context: StandaloneTLSContext?) {
+    lock.withLock { standaloneTLS = context }
+  }
+  func setForbidRedirects(_ forbid: Bool) {
+    lock.withLock { forbidRedirects = forbid }
+  }
   private func noteStatus(_ status: Int?, task: Int) {
     guard let status, status != 101 else { return }
     lock.withLock { statuses[task] = status }
@@ -120,7 +128,55 @@ final class TransportMetricsDelegate: NSObject, URLSessionTaskDelegate, @uncheck
     _ session: URLSession,
     didReceive challenge: URLAuthenticationChallenge,
     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-  ) { completionHandler(.performDefaultHandling, nil) }
+  ) {
+    handleServerTrust(nil, challenge, completionHandler)
+  }
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    didReceive challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    handleServerTrust(task, challenge, completionHandler)
+  }
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    let forbid = lock.withLock { forbidRedirects }
+    if forbid {
+      noteStatus(response.statusCode, task: task.taskIdentifier)
+      completionHandler(nil)
+    } else {
+      completionHandler(request)
+    }
+  }
+  private func handleServerTrust(
+    _ task: URLSessionTask?, _ challenge: URLAuthenticationChallenge,
+    _ completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    let context = lock.withLock { standaloneTLS }
+    let space = challenge.protectionSpace
+    guard let context,
+          space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+          let trust = space.serverTrust,
+          StandaloneTLSVerifier.matchesContext(
+            taskURL: task.flatMap { $0.originalRequest?.url ?? $0.currentRequest?.url },
+            challengeHost: space.host, challengePort: space.port,
+            context: context) else {
+      completionHandler(.performDefaultHandling, nil)
+      return
+    }
+    // Pinned scope only: exact bound IP and port. A mismatch never falls back to system trust.
+    if StandaloneTLSVerifier.evaluate(trust: trust, context: context) {
+      completionHandler(.useCredential, URLCredential(trust: trust))
+    } else {
+      completionHandler(.cancelAuthenticationChallenge, nil)
+    }
+  }
   func urlSession(
     _ session: URLSession,
     task: URLSessionTask,

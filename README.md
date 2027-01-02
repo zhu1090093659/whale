@@ -52,6 +52,7 @@ Android app in the dark theme, rendered with sample data by the UI test suite ra
 | Switch between a laptop and a workstation | Multiple paired hosts with separate credentials | [Pairing and Hosts](#pairing-hosts-and-security) |
 | Install the Android build | Signed APK published by CI | [Quick Start](#quick-start) |
 | Run your own account or relay service | Go services with SQLite | [`Server/`](Server/README.md) |
+| Run a personal relay (matching source builds required) | One Go binary, one TLS port, local invitations | [Standalone relay guide](docs/standalone-relay.md) |
 
 ### Platform Status
 

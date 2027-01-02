@@ -22,16 +22,18 @@ public struct LinkFailure: Sendable, Equatable {
   public let httpStatus: Int?
   public let relayFailure: RelayFailure?
   public let cause: Cause?
+  public let standaloneFailure: StandaloneRelayFailure?
   public init(
     kind: Kind,
     detail: String,
     origin: URL? = nil,
     httpStatus: Int? = nil,
     relayFailure: RelayFailure? = nil,
-    cause: Cause? = nil
+    cause: Cause? = nil,
+    standaloneFailure: StandaloneRelayFailure? = nil
   ) {
     self.kind = kind; self.detail = detail; self.origin = origin; self.httpStatus = httpStatus
-    self.relayFailure = relayFailure; self.cause = cause
+    self.relayFailure = relayFailure; self.cause = cause; self.standaloneFailure = standaloneFailure
   }
   public var summary: String {
     let where_ = origin?.absoluteString ?? "unknown address"
@@ -50,6 +52,7 @@ public struct LinkFailure: Sendable, Equatable {
     }
   }
   public var sentence: String {
+    if let standaloneFailure { return standaloneFailure.sentence }
     if let gatewayStatus {
       return String(format: NSLocalizedString(
         "The gateway could not connect (HTTP %lld). Check that the host is online and its relay is connected, then try again.",
@@ -94,7 +97,8 @@ extension LinkFailure {
       origin: base.origin,
       httpStatus: base.httpStatus,
       relayFailure: relayFailure,
-      cause: base.cause)
+      cause: base.cause,
+      standaloneFailure: base.standaloneFailure)
   }
   private static func make(
     from error: any Error,

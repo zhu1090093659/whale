@@ -93,6 +93,7 @@ export function scanSnapshotFileList(files) {
   const violations = list.filter(p => {
     if (p === "docs/evidence" || p.startsWith("docs/evidence/")) return true;
     if (/\.(p8|p12|pem|jks|keystore)$/i.test(p)) return true;
+    if (/(^|\/)(identity\.key|standalone\.sqlite[^/]*|standalone-acme\/.*|\.initializing-[^/]*)$/i.test(p)) return true;
     if (/(^|\/)\.env(\..+)?$/.test(p) && !/\.(example|sample|template)$/.test(p)) return true;
     if (/(^|\/)google-services\.json$/.test(p)) return true;
     return false;
@@ -214,6 +215,7 @@ const FLAG_SPECS = {
   "ios-upload": { booleans: ["archive-only", "no-poll", "allow-dirty"], values: ["timeout-min"] },
   "ios-status": { booleans: ["watch"], values: ["version", "build", "timeout-min"] },
   "android-status": { booleans: ["watch"], values: ["run-id", "timeout-min"] },
+  "relay-package": { booleans: [], values: [] },
   "sync-dev": { booleans: [], values: ["main", "dev"] },
 };
 
@@ -866,6 +868,42 @@ function cmdSyncDev(opts) {
   }
 }
 
+export function relayTargets() {
+  return ["linux", "windows", "darwin"].flatMap(platform =>
+    ["amd64", "arm64"].map(arch => ({
+      platform, arch,
+      file: `whale-relay-${platform}-${arch}${platform === "windows" ? ".exe" : ""}`,
+    })),
+  );
+}
+
+// 只制作本地候选产物，不改版本、分支或远端。完整构建后才写校验清单。
+function cmdRelayPackage() {
+  const root = repoRoot();
+  const cwd = path.join(root, "Server", "go");
+  const base = path.join(root, "build");
+  fs.mkdirSync(base, { recursive: true });
+  run("go", ["test", "./cmd/relayservice", "./internal/relay"], { cwd });
+  const dir = fs.mkdtempSync(path.join(base, "whale-relay-"));
+  const checksums = [];
+  for (const { platform, arch, file } of relayTargets()) {
+    const target = path.join(dir, file);
+    const env = { ...process.env, CGO_ENABLED: "0", GOOS: platform, GOARCH: arch };
+    run("go", ["build", "-mod=readonly", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", target, "./cmd/relayservice"], { cwd, env });
+    const meta = run("go", ["version", "-m", target], { cwd }).stdout;
+    for (const key of ["GOOS", "GOARCH", "CGO_ENABLED"]) {
+      if (!meta.split(/\r?\n/).some(line => line.trim().endsWith(`\t${key}=${env[key]}`))) {
+        throw new ReleaseError(`中继构建信息不匹配：${file} ${key}`);
+      }
+    }
+    const hash = crypto.createHash("sha256").update(fs.readFileSync(target)).digest("hex");
+    checksums.push(`${hash}  ${file}`);
+    console.log(`已构建 ${file}：${hash}`);
+  }
+  fs.writeFileSync(path.join(dir, "SHA256SUMS"), checksums.join("\n") + "\n", { flag: "wx" });
+  console.log(`本地中继候选包：${dir}（未签名、未上传）`);
+}
+
 async function main() {
   const { sub, opts } = parseCliArgs(process.argv.slice(2));
   switch (sub) {
@@ -875,6 +913,7 @@ async function main() {
     case "ios-upload": return cmdIosUpload(opts);
     case "ios-status": return cmdIosStatus(opts);
     case "android-status": return cmdAndroidStatus(opts);
+    case "relay-package": return cmdRelayPackage();
     case "sync-dev": return cmdSyncDev(opts);
     default: throw new ReleaseError(`未实现的子命令：${sub}`);
   }

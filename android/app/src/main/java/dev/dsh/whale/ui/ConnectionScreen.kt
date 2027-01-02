@@ -1,6 +1,7 @@
 package dev.dsh.whale.ui
 
 import android.Manifest
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -34,6 +35,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,8 +61,16 @@ import dev.dsh.whale.core.LinkState
 import dev.dsh.whale.core.RouteMode
 import dev.dsh.whale.core.PairingOutcome
 import dev.dsh.whale.core.PairingService
+import dev.dsh.whale.core.StandaloneBindingException
+import dev.dsh.whale.core.StandaloneErrorCode
+import dev.dsh.whale.core.StandaloneFailureInfo
+import dev.dsh.whale.core.StandaloneFormatException
+import dev.dsh.whale.core.StandaloneGroupInspection
+import dev.dsh.whale.core.StandaloneSessionState
+import dev.dsh.whale.core.parseOrThrow
 import dev.dsh.whale.core.parse
 import dev.dsh.whale.platform.QrScanner
+import dev.dsh.whale.PendingWritesBlockSwitchException
 import dev.dsh.whale.runPairingAttempt
 import dev.dsh.whale.security.DeviceCredential
 import dev.dsh.whale.session.model.WireSize
@@ -81,6 +91,7 @@ import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.StatusDot
 import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.components.WhaleSelectionContainer
 import dev.dsh.whale.ui.components.WhaleTextField
 import dev.dsh.whale.ui.components.WhaleTopBar
 import dev.dsh.whale.ui.session.FoldChevron
@@ -135,7 +146,13 @@ private fun directDiagnosticLabel(diagnostic: DirectDiagnostic): String {
 }
 
 @Composable
-internal fun RouteDetails(route: ActiveRoute?, mode: RouteMode, onMode: (RouteMode) -> Unit) {
+internal fun RouteDetails(
+    route: ActiveRoute?,
+    mode: RouteMode,
+    relayProvider: String? = null,
+    showKindRow: Boolean = true,
+    onMode: (RouteMode) -> Unit,
+) {
     var choosingRoute by remember { mutableStateOf(false) }
     Box {
         ListRow(stringResource(R.string.connection_route_mode), icon = WhaleIcons.Host,
@@ -162,12 +179,16 @@ internal fun RouteDetails(route: ActiveRoute?, mode: RouteMode, onMode: (RouteMo
             active.carrier == "region" -> R.string.connection_route_edge
             active.tier == 0 -> R.string.connection_route_lan
             active.tier == 1 -> R.string.connection_route_direct
+            relayProvider == "standalone-v1" -> R.string.standalone_route_wss
             else -> R.string.connection_route_relay
         }
-        val security = if (active.encrypted) R.string.connection_route_sealed else R.string.connection_route_legacy
-        ListRow(stringResource(R.string.connection_route_kind), icon = WhaleIcons.Permission,
-            subtitle = stringResource(security), value = stringResource(label))
-        RowDivider(49.dp)
+        val security = if (relayProvider == "standalone-v1") R.string.standalone_aead_value
+            else if (active.encrypted) R.string.connection_route_sealed else R.string.connection_route_legacy
+        if (showKindRow) {
+            ListRow(stringResource(R.string.connection_route_kind), icon = WhaleIcons.Permission,
+                subtitle = stringResource(security), value = stringResource(label))
+            RowDivider(49.dp)
+        }
         val elapsed = active.roundTripMs
         ListRow(stringResource(if (elapsed == null) R.string.connection_route_handshake else R.string.connection_route_delay),
             icon = WhaleIcons.Refresh, value = stringResource(R.string.connection_route_ms, elapsed ?: active.handshakeMs))
@@ -197,6 +218,8 @@ fun ConnectionScreen(
     pairingHooks: PairingAttemptHooks? = null,
     onAddHost: (() -> Unit)? = null,
     officialUsed: Int = 0,
+    activeHost: PairedHost? = null,
+    onReturnToPreviousHost: (() -> Boolean)? = null,
 ) {
     val link by core.bridge.link.collectAsState()
     val route by core.bridge.route.collectAsState()
@@ -210,6 +233,27 @@ fun ConnectionScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var advanced by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
+    var dismissedFailure by remember { mutableStateOf<StandaloneFailureInfo?>(null) }
+    val standaloneFailure by core.bridge.standaloneFailure.collectAsState()
+    val coreStandaloneState = core.standaloneState
+    val activeStandaloneBinding = activeHost?.standaloneBindingOrNull()
+        ?: (coreStandaloneState as? StandaloneSessionState.Active)?.binding
+    val isStandaloneConfigured = activeStandaloneBinding != null ||
+        (coreStandaloneState !is StandaloneSessionState.Disabled) ||
+        (activeHost != null && activeHost.standaloneInspection() !is StandaloneGroupInspection.Absent)
+    val blockedFailure = (coreStandaloneState as? StandaloneSessionState.Blocked)?.failure
+    val effectiveStandaloneFailure: StandaloneFailureInfo? = when {
+        !isStandaloneConfigured -> null
+        blockedFailure != null -> blockedFailure
+        standaloneFailure != null -> standaloneFailure
+        link is LinkState.Failed -> link.gatewayStatus?.let { status ->
+            StandaloneErrorCode.fromHttp(status, null, null)
+        } ?: StandaloneFailureInfo(StandaloneErrorCode.RELAY_UNREACHABLE)
+        link is LinkState.Retrying -> link.gatewayStatus?.let { status ->
+            StandaloneErrorCode.fromHttp(status, null, null)
+        }
+        else -> null
+    }
     val colors = WhaleTheme.colors
     Column(modifier.fillMaxSize().background(colors.canvas).navigationBarsPadding().imePadding()) {
         WhaleTopBar(title = stringResource(R.string.settings_connection_and_pairing), onBack = onBack, backDescription = stringResource(R.string.settings_back))
@@ -225,6 +269,9 @@ fun ConnectionScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                 StatusDot(link.color, live = link == LinkState.Connecting || link is LinkState.Retrying)
                                 Text(link.label, style = MaterialTheme.typography.titleMedium)
+                                if (isStandaloneConfigured) {
+                                    MetaTag(stringResource(R.string.standalone_provider_label), emphasized = true)
+                                }
                             }
                             val address = route?.origin ?: core.origin.takeUnless { credential == null && core.snapshotRoutes().isPlaceholder }
                             if (address != null) Text(address, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -233,9 +280,19 @@ fun ConnectionScreen(
                             IconAction(WhaleIcons.Refresh, stringResource(R.string.session_reconnect), { core.bridge.reconnectNow("connection screen") })
                         }
                     }
-                    val message = link.gatewayStatus?.let { stringResource(R.string.connection_gateway_unavailable, it) }
+                    val message = link.gatewayStatus?.let {
+                            if (isStandaloneConfigured) stringResource(StandaloneUiLogic.errorStringRes(StandaloneErrorCode.fromHttp(it, null).code))
+                            else stringResource(R.string.connection_gateway_unavailable, it)
+                        }
                         ?: (link as? LinkState.Retrying)?.let {
-                            stringResource(R.string.connection_reconnect_attempt, it.attempt, it.reason)
+                            val retryDetail = if (isStandaloneConfigured) {
+                                val info = if (it.gatewayStatus != null) StandaloneErrorCode.fromHttp(it.gatewayStatus, null, null)
+                                    else StandaloneFailureInfo(StandaloneErrorCode.RELAY_UNREACHABLE)
+                                stringResource(StandaloneUiLogic.errorStringRes(info.code))
+                            } else {
+                                it.reason
+                            }
+                            stringResource(R.string.connection_reconnect_attempt, it.attempt, retryDetail)
                         }
                     if (message != null) {
                         Text(
@@ -254,6 +311,7 @@ fun ConnectionScreen(
                         hooks = pairingHooks ?: fallbackPairingHooks(core, onSwitchOrigin, onPreparePairing, onPaired),
                         onFailure = { core.log.write("VAULT", "pairing failed: ${it.javaClass.simpleName}") },
                         onSuccess = { credential = core.credentials.load(); origin = core.origin },
+                        standaloneFailure = standaloneFailure,
                     )
                 } else {
                     ListGroup(title = stringResource(R.string.connection_pairing_devices)) {
@@ -269,9 +327,32 @@ fun ConnectionScreen(
                     }
                 }
 
-                ListGroup(title = stringResource(R.string.connection_details)) {
+                if (paired != null && effectiveStandaloneFailure != null && effectiveStandaloneFailure != dismissedFailure &&
+                    (link !is LinkState.Live || !(link as LinkState.Live).paired)
+                ) {
+                    StandaloneFailureRecovery(
+                        failure = effectiveStandaloneFailure,
+                        onReconnect = { core.bridge.reconnectNow("standalone screen retry") },
+                        onRescan = onAddHost,
+                        onReturnPrevious = onReturnToPreviousHost?.let { action -> ({ action() }) },
+                        onBack = onBack,
+                    )
+                }
+
+                ListGroup(
+                    title = stringResource(R.string.connection_details),
+                    footer = if (isStandaloneConfigured && paired != null) stringResource(R.string.standalone_privacy_note) else null,
+                ) {
                     if (paired != null) {
-                        RouteDetails(route, mode) { option ->
+                        if (isStandaloneConfigured) {
+                            StandaloneRouteSummaryRows(route = route, binding = activeStandaloneBinding)
+                        }
+                        RouteDetails(
+                            route = route,
+                            mode = mode,
+                            relayProvider = if (isStandaloneConfigured) "standalone-v1" else null,
+                            showKindRow = !isStandaloneConfigured,
+                        ) { option ->
                             error = if (core.bridge.selectRouteMode(option)) null else routeError
                         }
                     }
@@ -284,8 +365,9 @@ fun ConnectionScreen(
                     if (advanced) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         WhaleTextField(
                             value = origin, onValueChange = { origin = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            enabled = !isStandaloneConfigured,
                             label = { Text(stringResource(R.string.connection_origin_hint)) },
-                            supportingText = { Text(stringResource(R.string.connection_origin_append_note)) },
+                            supportingText = { Text(stringResource(if (isStandaloneConfigured) R.string.standalone_origin_locked_hint else R.string.connection_origin_append_note)) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         )
                         WhaleTextField(
@@ -336,6 +418,7 @@ internal fun AddHostScreen(services: AndroidServices, onBack: () -> Unit, onAdde
                     hooks = services.pairingAttemptHooks(), existingHosts = hosts,
                     onFailure = { services.core.log.write("VAULT", "pairing failed: ${it.javaClass.simpleName}") },
                     onSuccess = onAdded,
+                    standaloneFailure = services.core.bridge.standaloneFailure.collectAsState().value,
                 )
             }
         }
@@ -343,13 +426,96 @@ internal fun AddHostScreen(services: AndroidServices, onBack: () -> Unit, onAdde
 }
 
 @Composable
+internal fun StandaloneFailureRecovery(
+    failure: StandaloneFailureInfo,
+    onReconnect: () -> Unit,
+    onRescan: (() -> Unit)?,
+    onReturnPrevious: (() -> Unit)?,
+    onBack: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val primaryIsRescan = failure.code.halting && onRescan != null
+        NoticeBanner(
+            text = stringResource(StandaloneUiLogic.errorStringRes(failure.code)),
+            tone = if (failure.code.halting) NoticeTone.Error else NoticeTone.Warning,
+            title = stringResource(R.string.standalone_provider_label),
+        )
+        PrimaryButton(
+            onClick = if (primaryIsRescan) (onRescan ?: onReconnect) else onReconnect,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            ButtonLabel(
+                stringResource(if (primaryIsRescan) R.string.standalone_action_rescan else R.string.standalone_action_reconnect),
+                if (primaryIsRescan) WhaleIcons.QrCode else WhaleIcons.Refresh,
+            )
+        }
+        if (primaryIsRescan) {
+            SecondaryButton(onClick = onReconnect, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.standalone_action_reconnect))
+            }
+        }
+        if (onReturnPrevious != null) {
+            SecondaryButton(onClick = onReturnPrevious, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.standalone_action_return_previous))
+            }
+        }
+        QuietButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.standalone_action_back))
+        }
+    }
+}
+
+@Composable
+internal fun StandaloneRouteSummaryRows(
+    route: ActiveRoute?,
+    binding: dev.dsh.whale.core.StandaloneRelayBinding?,
+) {
+    ListRow(
+        stringResource(R.string.standalone_configured_relay),
+        icon = WhaleIcons.Server,
+        value = stringResource(R.string.standalone_provider_label),
+        subtitle = binding?.publicOrigin,
+        monoSubtitle = true,
+    )
+    RowDivider(49.dp)
+    ListRow(
+        stringResource(R.string.standalone_transport_label),
+        icon = WhaleIcons.Permission,
+        value = stringResource(StandaloneUiLogic.transportLabelRes(route, standalone = true)),
+        subtitle = stringResource(R.string.standalone_aead_value),
+    )
+    if (binding != null) {
+        RowDivider(49.dp)
+        ListRow(
+            stringResource(R.string.standalone_route_id_label),
+            icon = WhaleIcons.Label,
+            subtitle = binding.routeId,
+            monoSubtitle = true,
+        )
+    }
+    RowDivider(49.dp)
+    ListRow(
+        stringResource(R.string.standalone_schedule_label),
+        icon = WhaleIcons.Refresh,
+        value = stringResource(
+            if (route?.scheduleActive == true) R.string.standalone_schedule_state_on else R.string.standalone_schedule_state_off,
+        ),
+        subtitle = stringResource(
+            if (route?.scheduleActive == true) R.string.standalone_schedule_desc_on else R.string.standalone_schedule_desc_off,
+        ),
+    )
+    RowDivider(49.dp)
+}
+@Composable
 internal fun PairingCard(
     hooks: PairingAttemptHooks,
     existingHosts: List<PairedHost> = emptyList(),
     officialUsed: Int = existingHosts.count(HostQuota::usesOfficial),
     onFailure: (Throwable) -> Unit,
     onSuccess: () -> Unit,
+    standaloneFailure: StandaloneFailureInfo? = null,
 ) {
+    val context = LocalContext.current
     val colors = WhaleTheme.colors
     val scope = rememberCoroutineScope()
     var token by remember { mutableStateOf("") }
@@ -358,6 +524,7 @@ internal fun PairingCard(
     var error by remember { mutableStateOf<String?>(null) }
     var manualEntry by remember { mutableStateOf(false) }
     var relayInput by remember { mutableStateOf("") }
+    var pendingStandalone by remember { mutableStateOf<Pair<String, BootstrapToken>?>(null) }
     val relayInvalid = stringResource(R.string.host_invalid_relay)
     val quotaMessage = stringResource(R.string.account_ui_err_host_quota)
     val addressRequired = stringResource(R.string.host_link_required)
@@ -369,21 +536,14 @@ internal fun PairingCard(
     val unavailable = stringResource(R.string.session_link_failed)
     val cameraPermissionMsg = stringResource(R.string.connection_error_camera_permission)
 
-    fun pair(rawInput: String? = null) {
-        val input = rawInput ?: token
-        if (busy || input.isBlank()) return
+    fun performPair(input: String, parsed: BootstrapToken) {
+        if (busy) return
         busy = true
         error = null
+        pendingStandalone = null
+        val isStandaloneAttempt = parsed.standalone != null
         scope.launch {
             try {
-                val ticket = BootstrapToken.parse(input) ?: throw IllegalArgumentException(invalidTokenMsg)
-                val parsed = if (rawInput != null) ticket else ticket.withPrivateRelay(relayInput)
-                    ?: throw IllegalArgumentException(relayInvalid)
-                if (existingHosts.isNotEmpty()) when (additionalHostIssue(parsed, existingHosts)) {
-                    AddHostIssue.MISSING_ADDRESS -> throw IllegalArgumentException(addressRequired)
-                    AddHostIssue.ALREADY_PAIRED -> throw IllegalArgumentException(duplicateHost)
-                    null -> Unit
-                }
                 runPairingAttempt(
                     rawToken = input,
                     parsed = parsed,
@@ -396,15 +556,69 @@ internal fun PairingCard(
                 throw cancel
             } catch (failure: Throwable) {
                 error = when (failure) {
+                    is StandaloneFormatException ->
+                        context.getString(StandaloneUiLogic.errorStringRes(failure.info.code))
+                    is StandaloneBindingException ->
+                        context.getString(StandaloneUiLogic.errorStringRes(failure.info.code))
                     is HostQuotaException -> quotaMessage
+                    is PendingWritesBlockSwitchException -> context.getString(R.string.host_switch_pending_writes)
                     is PairingAddressRequired -> addressRequired
-                    is PairingLinkUnavailable -> failure.gatewayStatus?.let { gatewayMessage.format(it) } ?: unavailable
-                    else -> failure.message ?: pairingFailedMsg
+                    is PairingLinkUnavailable -> {
+                        if (isStandaloneAttempt) {
+                            val info = standaloneFailure ?: failure.gatewayStatus?.let {
+                                StandaloneErrorCode.fromHttp(it, null, null)
+                            }
+                            info?.let { context.getString(StandaloneUiLogic.errorStringRes(it.code)) } ?: unavailable
+                        } else {
+                            failure.gatewayStatus?.let { gatewayMessage.format(it) } ?: unavailable
+                        }
+                    }
+                    else -> if (isStandaloneAttempt) {
+                        // Never surface raw handshake messages or exception strings for standalone.
+                        context.getString(R.string.standalone_err_unreachable)
+                    } else {
+                        failure.message ?: pairingFailedMsg
+                    }
                 }
                 onFailure(failure)
             } finally {
                 busy = false
             }
+        }
+    }
+
+    fun requestPair(rawInput: String? = null) {
+        val input = rawInput ?: token
+        if (busy || input.isBlank()) return
+        error = null
+        val ticket = try {
+            BootstrapToken.parseOrThrow(input)
+        } catch (e: StandaloneFormatException) {
+            error = context.getString(StandaloneUiLogic.errorStringRes(e.info.code))
+            onFailure(e)
+            return
+        } catch (_: Exception) {
+            error = invalidTokenMsg
+            return
+        }
+        val parsed = when {
+            ticket.standalone != null -> ticket
+            rawInput != null -> ticket
+            else -> ticket.withPrivateRelay(relayInput) ?: run {
+                error = relayInvalid
+                return
+            }
+        }
+        if (existingHosts.isNotEmpty()) when (additionalHostIssue(parsed, existingHosts)) {
+            AddHostIssue.MISSING_ADDRESS -> { error = addressRequired; return }
+            AddHostIssue.ALREADY_PAIRED -> { error = duplicateHost; return }
+            null -> Unit
+        }
+        if (parsed.standalone != null) {
+            // Confirm purpose entry and route before touching current host, connection or credentials.
+            pendingStandalone = input to parsed
+        } else {
+            performPair(input, parsed)
         }
     }
 
@@ -424,18 +638,21 @@ internal fun PairingCard(
                 ButtonLabel(stringResource(R.string.connection_scan_qr), WhaleIcons.QrCode)
             }
             if (manualEntry || token.isNotEmpty()) {
+                val tokenLooksStandalone = remember(token) { BootstrapToken.parse(token)?.standalone != null }
                 WhaleTextField(
                     value = token, onValueChange = { token = it }, enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), label = { Text(stringResource(R.string.connection_token_label)) },
                 )
-                WhaleTextField(
-                    value = relayInput, onValueChange = { relayInput = it }, enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text(stringResource(R.string.host_private_relay)) },
-                    supportingText = { Text(stringResource(R.string.host_private_relay_hint)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                )
-                SecondaryButton(enabled = !busy && token.isNotBlank(), onClick = { pair() }, modifier = Modifier.fillMaxWidth()) {
+                if (!tokenLooksStandalone) {
+                    WhaleTextField(
+                        value = relayInput, onValueChange = { relayInput = it }, enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text(stringResource(R.string.host_private_relay)) },
+                        supportingText = { Text(stringResource(R.string.host_private_relay_hint)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    )
+                }
+                SecondaryButton(enabled = !busy && token.isNotBlank(), onClick = { requestPair() }, modifier = Modifier.fillMaxWidth()) {
                     ButtonLabel(stringResource(R.string.connection_pair_phone), busy = busy)
                 }
             } else {
@@ -443,17 +660,70 @@ internal fun PairingCard(
             }
         }
     }
-    if (scanner) AlertDialog(onDismissRequest = { scanner = false }, confirmButton = {}, dismissButton = { QuietButton(onClick = { scanner = false }) { Text(stringResource(R.string.connection_cancel)) } }, title = { Text(stringResource(R.string.connection_scan_qr_title)) }, text = {
-        Box(Modifier.fillMaxWidth().height(360.dp)) {
-            QrScanner(onToken = { scanned ->
-                scanner = false
-                token = scanned.raw
-                pair(scanned.raw)
-            }, onError = { error = it })
-        }
-    })
-}
+    if (scanner) AlertDialog(
+        onDismissRequest = { scanner = false },
+        confirmButton = {},
+        dismissButton = { QuietButton(onClick = { scanner = false }) { Text(stringResource(R.string.connection_cancel)) } },
+        title = { Text(stringResource(R.string.connection_scan_qr_title)) },
+        text = {
+            Box(Modifier.fillMaxWidth().height(360.dp)) {
+                QrScanner(onToken = { scanned ->
+                    scanner = false
+                    token = scanned.raw
+                    requestPair(scanned.raw)
+                }, onError = { error = it })
+            }
+        },
+    )
 
+    pendingStandalone?.let { pending ->
+        val parsed = pending.second
+        val binding = parsed.standalone
+        if (binding != null) {
+            BackHandler(enabled = true) { pendingStandalone = null }
+            AlertDialog(
+                onDismissRequest = { if (!busy) pendingStandalone = null },
+                title = { Text(stringResource(R.string.standalone_confirm_title)) },
+                text = {
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        WhaleSelectionContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(stringResource(R.string.standalone_confirm_entry), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                                Text(binding.publicOrigin, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+                                Text(stringResource(R.string.standalone_confirm_route), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                                Text(binding.routeId, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                        Text(stringResource(R.string.standalone_confirm_trust_label), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                        Text(
+                            stringResource(if (binding.relayPin != null) R.string.standalone_confirm_trust_pin else R.string.standalone_confirm_trust_system),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        parsed.directOrigins.firstOrNull()?.let { lan ->
+                            Text(stringResource(R.string.standalone_confirm_lan), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                            Text(lan, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        }
+                        Text(stringResource(R.string.standalone_confirm_note), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                        Text(stringResource(R.string.standalone_confirm_rollback), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                    }
+                },
+                confirmButton = {
+                    PrimaryButton(enabled = !busy, onClick = { performPair(pending.first, parsed) }) {
+                        Text(stringResource(R.string.standalone_confirm_accept))
+                    }
+                },
+                dismissButton = {
+                    QuietButton(enabled = true, onClick = { pendingStandalone = null }) {
+                        Text(stringResource(R.string.connection_cancel))
+                    }
+                },
+            )
+        }
+    }
+}
 private fun fallbackPairingHooks(
     core: CoreContainer,
     onSwitchOrigin: (String) -> Unit,
@@ -470,19 +740,36 @@ private fun fallbackPairingHooks(
     override fun isLivePaired(): Boolean = (core.bridge.link.value as? LinkState.Live)?.paired == true
     override fun setPairingBootstrapToken(token: String?) = core.bridge.setPairingBootstrapToken(token)
     override fun applyPairingRoute(parsed: BootstrapToken) {
-        if (parsed.candidates.isNotEmpty() || parsed.relayOrigin != null) {
-            core.updatePairingRoutes(parsed.directOrigins, parsed.relayOrigin)
+        if (parsed.standalone != null) {
+            core.applyStandaloneRoute(parsed.standalone, parsed.directOrigins.firstOrNull())
+        } else if (parsed.candidates.isNotEmpty() || parsed.relayOrigin != null) {
+            core.updatePairingRoutes(parsed.directOrigins, parsed.relayOrigin, null)
         }
         core.credentials.clear()
         parsed.origin?.let { onSwitchOrigin(it) } ?: core.bridge.restart()
     }
     override suspend fun awaitLive(timeoutMillis: Long): LinkState.Live =
         core.bridge.link.awaitPairingLink(timeoutMillis)
-    override suspend fun preparePairing(parsed: BootstrapToken) = onPreparePairing(parsed.relayOrigin)
+    override suspend fun preparePairing(parsed: BootstrapToken) {
+        if (core.bridge.hasPendingWrites()) throw PendingWritesBlockSwitchException()
+        onPreparePairing(parsed.relayOrigin)
+    }
     override suspend fun pair(rawToken: String): PairingOutcome =
         PairingService.pair(core.bridge, rawToken, core.identity, core.log)
     override fun persistPairedCredential(outcome: PairingOutcome) {
-        core.credentials.save(DeviceCredential(outcome.deviceToken, outcome.deviceId, outcome.signerKind.wireName, core.origin))
+        val binding = (core.standaloneState as? dev.dsh.whale.core.StandaloneSessionState.Active)?.binding
+        core.credentials.save(
+            DeviceCredential(
+                outcome.deviceToken, outcome.deviceId, outcome.signerKind.wireName,
+                binding?.publicOrigin ?: core.origin,
+                hostPublicKey = outcome.hostPublicKey,
+                hostIdentity = outcome.hostIdentity,
+                relayProvider = binding?.relayProvider,
+                publicOrigin = binding?.publicOrigin,
+                routeId = binding?.routeId,
+                relayPin = binding?.relayPin,
+            ),
+        )
     }
     override suspend fun onPaired(outcome: PairingOutcome, relayOrigin: String?) = onPaired(outcome, relayOrigin)
     override fun reconnectAfterPairing() {

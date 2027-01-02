@@ -21,6 +21,8 @@
 
 ## 快速开始
 
+**仅需个人自建转发？** 参见[独立中继手册](../../docs/standalone-relay.md)。在任何旧配置读取之前用 `whale-relay --standalone` 显式选择；本机领取邀请，不配置账号服务。以下环境变量、Host 路由、Grant、Rendezvous 和观测入口只描述原启动形态，不适用于独立模式。
+
 ```sh
 cd Server/go
 PORT=18787 DATABASE_PATH=/tmp/account.db APPLE_BUNDLE_ID=<bundle id> go run ./cmd/accountservice

@@ -181,7 +181,8 @@ internal class AutomaticDirect(
             val started = clock()
             onDiagnostic(DirectDiagnostic(DirectStatusCode.PROBING, lastNatBehavior))
             val outcome = if (fixture != null || mode == "lan") {
-                val kind = if (fixture != null) "wan" else "lan"
+                // mode == "lan" (DSH_REMOTE_AUTO_DIRECT=lan) must never probe external STUN, even with a loopback fixture.
+                val kind = if (mode == "lan") "lan" else "wan"
                 try { attempt(kind, network, bond) }
                 catch (cancel: CancellationException) { currentCoroutineContext().ensureActive(); AttemptResult(false) }
                 catch (_: Exception) { AttemptResult(false, DirectStatusCode.PROBE_TIMEOUT) }

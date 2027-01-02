@@ -112,6 +112,9 @@ type wsStream struct {
 	events      chan wsEvent
 	abort       chan wsEvent
 	queuedBytes atomic.Int64
+	queueMu     sync.Mutex
+	retained    int
+	disposed    bool
 }
 
 func newWSStream(id uint32, owner *connectorSocket) *wsStream {
@@ -122,26 +125,40 @@ func newWSStream(id uint32, owner *connectorSocket) *wsStream {
 }
 func (s *wsStream) resolveVerdict(ok bool) { s.verdictOnce.Do(func() { s.verdict <- ok }) }
 func (s *wsStream) push(kind byte, p []byte) {
-	if s.queuedBytes.Add(int64(len(p))) > maxStreamQueuedBytes {
-		s.queuedBytes.Add(-int64(len(p)))
-		s.fail("downstream-slow")
-		return
+	if s.socket != nil && s.socket.private != nil {
+		s.queueMu.Lock()
+		defer s.queueMu.Unlock()
+		if s.disposed {
+			return
+		}
+		if cap(p)+s.retained > maxStreamQueuedBytes || !s.socket.private.budget.reserve(cap(p)) {
+			s.fail("downstream-slow")
+			return
+		}
+		s.retained += cap(p)
 	}
-	select {
-	case s.events <- wsEvent{kind: kind, payload: p}:
-	case <-s.ended:
-		s.queuedBytes.Add(-int64(len(p)))
-	default:
-		// Never block the host connector reader because one downstream client stopped reading.
-		s.queuedBytes.Add(-int64(len(p)))
-		s.fail("downstream-slow")
+	if s.queuedBytes.Add(int64(len(p))) <= maxStreamQueuedBytes {
+		select {
+		case s.events <- wsEvent{kind: kind, payload: p}:
+			return
+		case <-s.ended:
+		default:
+		}
 	}
+	s.queuedBytes.Add(-int64(len(p)))
+	if s.socket != nil && s.socket.private != nil {
+		s.retained -= cap(p)
+		s.socket.private.budget.release(cap(p))
+	}
+	s.fail("downstream-slow")
 }
 func (s *wsStream) closeWith(code int, reason string) {
 	s.endOnce.Do(func() {
 		select {
 		case s.events <- wsEvent{code: code, reason: reason}:
 		case <-s.ended:
+		default:
+			s.fail("downstream-slow")
 		}
 		s.closeEnded()
 	})
@@ -268,7 +285,7 @@ func (s *Server) serveDownstreamSocket(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	st := opened.(*wsStream)
-	defer func() { inst.remove(st.id); st.closeEnded(); s.bridge.cleanupIfIdle(inst) }()
+	defer func() { inst.remove(st.id); st.dispose(); s.bridge.cleanupIfIdle(inst) }()
 
 	if st.socket.send(controlFrame{T: "ws-open", ID: st.id, URL: r.URL.RequestURI(), Host: r.Host, Headers: headerPairs(r.Header)}) != nil {
 		writeErr(w, http.StatusBadGateway, errorCodeBridgeLost)
@@ -341,7 +358,7 @@ func (s *Server) serveDownstreamSocket(w http.ResponseWriter, r *http.Request, i
 	go func() {
 		defer close(done)
 		for {
-			mt, payload, err := conn.ReadMessage()
+			mt, payload, err := st.socket.read(conn, maxDownstreamFrameBytes)
 			if err != nil {
 				return
 			}
@@ -350,7 +367,9 @@ func (s *Server) serveDownstreamSocket(w http.ResponseWriter, r *http.Request, i
 			if mt == websocket.TextMessage {
 				kind = chunkWSText
 			}
-			if st.socket.sendChunk(kind, st.id, payload) != nil {
+			err = st.socket.sendChunk(kind, st.id, payload)
+			st.socket.readDone(payload)
+			if err != nil {
 				return
 			}
 		}
@@ -372,7 +391,9 @@ func (s *Server) serveDownstreamSocket(w http.ResponseWriter, r *http.Request, i
 				return
 			}
 			st.queuedBytes.Add(-int64(len(ev.payload)))
-			if writeFrame(ev.kind, ev.payload) != nil {
+			err = writeFrame(ev.kind, ev.payload)
+			st.releaseFrame(ev.payload)
+			if err != nil {
 				st.sendClose("downstream-closed")
 				return
 			}

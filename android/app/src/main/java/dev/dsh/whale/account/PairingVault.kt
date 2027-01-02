@@ -80,9 +80,18 @@ data class PairingEntry(
     val relayOrigin: String? = null,
     val alias: String? = null,
     val savedAtEpochSeconds: Long,
+    val relayProvider: String? = null,
+    val publicOrigin: String? = null,
+    val routeId: String? = null,
+    val relayPin: String? = null,
 ) {
     override fun toString(): String =
         "PairingEntry(hostId=" + hostId + ", origin=" + origin + ", token=<redacted>)"
+
+    fun standaloneInspection(): dev.dsh.whale.core.StandaloneGroupInspection =
+        dev.dsh.whale.core.inspectStandaloneGroup(
+            relayProvider, publicOrigin, routeId, relayPin, origin = origin, relayOrigin = relayOrigin,
+        )
 }
 
 data class VaultRestoreFailure(val hostId: String, val reason: PairingVaultException)
@@ -155,6 +164,10 @@ internal data class VaultPayload(
     val relayOrigin: String?,
     val alias: String?,
     val savedAtEpochSeconds: Long,
+    val relayProvider: String? = null,
+    val publicOrigin: String? = null,
+    val routeId: String? = null,
+    val relayPin: String? = null,
 ) {
     override fun toString(): String = "VaultPayload(hostId=" + hostId + ", deviceToken=<redacted>)"
 
@@ -166,6 +179,10 @@ internal data class VaultPayload(
         put("deviceToken", deviceToken)
         put("deviceId", deviceId)
         put("savedAt", savedAtEpochSeconds)
+        relayProvider?.let { put("relayProvider", it) }
+        publicOrigin?.let { put("publicOrigin", it) }
+        routeId?.let { put("routeId", it) }
+        relayPin?.let { put("relayPin", it) }
     }
 
     companion object {
@@ -180,7 +197,22 @@ internal data class VaultPayload(
                 ?: throw PairingVaultException.MalformedRecord("plaintext missing deviceId"),
             savedAtEpochSeconds = obj.long("savedAt")
                 ?: throw PairingVaultException.MalformedRecord("plaintext missing savedAt"),
-        )
+            relayProvider = obj.string("relayProvider"),
+            publicOrigin = obj.string("publicOrigin"),
+            routeId = obj.string("routeId"),
+            relayPin = obj.string("relayPin"),
+        ).also { payload ->
+            val group = dev.dsh.whale.core.inspectStandaloneGroup(
+                payload.relayProvider, payload.publicOrigin, payload.routeId, payload.relayPin,
+                origin = payload.origin, relayOrigin = payload.relayOrigin,
+            )
+            if (group is dev.dsh.whale.core.StandaloneGroupInspection.Invalid) {
+                throw PairingVaultException.MalformedRecord("standalone group invalid: " + group.failure.code.wire)
+            }
+            if (group is dev.dsh.whale.core.StandaloneGroupInspection.Valid && !HostMatch.hasValidDeviceId(payload.deviceId)) {
+                throw PairingVaultException.MalformedRecord("standalone deviceId missing")
+            }
+        }
     }
 }
 
@@ -292,9 +324,19 @@ class PairingVault(
         val trimmed = entry.token.trim()
         if (trimmed.isEmpty()) throw PairingVaultException.MalformedRecord("empty device token")
         if (!isServableHostId(entry.hostId)) throw PairingVaultException.InvalidHostId(entry.hostId)
+        val group = entry.standaloneInspection()
+        if (group is dev.dsh.whale.core.StandaloneGroupInspection.Invalid) {
+            throw PairingVaultException.MalformedRecord("standalone group invalid: " + group.failure.code.wire)
+        }
+        if (group is dev.dsh.whale.core.StandaloneGroupInspection.Valid && !HostMatch.hasValidDeviceId(entry.deviceId)) {
+            throw PairingVaultException.MalformedRecord("standalone deviceId missing")
+        }
         mutex.withLock {
             val sealed = sealPayload(
-                VaultPayload(entry.hostId, entry.origin, trimmed, entry.deviceId, entry.relayOrigin, entry.alias, entry.savedAtEpochSeconds),
+                VaultPayload(
+                    entry.hostId, entry.origin, trimmed, entry.deviceId, entry.relayOrigin, entry.alias,
+                    entry.savedAtEpochSeconds, entry.relayProvider, entry.publicOrigin, entry.routeId, entry.relayPin,
+                ),
             )
             transport.uploadVault(entry.hostId, b64Encode(sealed.ciphertext), b64Encode(sealed.nonce), sealed.keyId)
         }
@@ -424,6 +466,10 @@ class PairingVault(
             relayOrigin = p.relayOrigin,
             alias = p.alias?.takeIf { it.isNotEmpty() },
             savedAtEpochSeconds = p.savedAtEpochSeconds,
+            relayProvider = p.relayProvider,
+            publicOrigin = p.publicOrigin,
+            routeId = p.routeId,
+            relayPin = p.relayPin,
         )
     }
 
@@ -551,7 +597,16 @@ data class VaultAdoption(
     companion object {
         fun missing(entries: List<PairingEntry>, local: List<PairedHost>): List<PairingEntry> {
             val held = local.map { it.vaultHostId }.filter { it.isNotEmpty() }.toSet()
-            return entries.filter { it.hostId !in held }
+            return entries.filter { entry ->
+                if (entry.hostId in held) return@filter false
+                val group = entry.standaloneInspection()
+                val alreadyHeldByDestination =
+                    group is dev.dsh.whale.core.StandaloneGroupInspection.Valid &&
+                        local.any { host ->
+                            dev.dsh.whale.account.HostMatch.sameStandaloneBinding(host, group.binding)
+                        }
+                !alreadyHeldByDestination
+            }
         }
     }
 }

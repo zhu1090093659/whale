@@ -90,6 +90,7 @@ struct RootView: View {
       guard model.showRosterRequest else { return }
       landOnRoster()
     }
+    .hostSwitchRefusalAlert(model)
   }
   private func holdPush(_ id: String) async {
     if !model.store.sessions.contains(where: { $0.id == id }) {
@@ -372,6 +373,22 @@ struct OriginErrorBanner: View {
     .dsBannerTransition(reduceMotion: reduceMotion)
   }
 }
+extension View {
+  // Shared bilingual prompt for refused standalone-involved switches and forgotten-host deferrals.
+  func hostSwitchRefusalAlert(_ model: AppModel) -> some View {
+    alert(
+      "Switch not completed",
+      isPresented: Binding(
+        get: { model.hostSwitchNotice != nil },
+        set: { presented in if !presented { model.hostSwitchNotice = nil } })
+    ) {
+      Button("OK", role: .cancel) { model.hostSwitchNotice = nil }
+    } message: {
+      Text(model.hostSwitchNotice ?? "")
+    }
+  }
+}
+
 private struct StatusSheet: View {
   let chrome: Chrome
   @Environment(AppModel.self) private var model
@@ -449,28 +466,32 @@ struct OriginView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     @Bindable var model = model
-    DSSheetScaffold(title: "Connection") {
+    DSSheetScaffold(title: "Connection & diagnostics") {
       ScrollView {
         VStack(alignment: .leading, spacing: DS.Space.xl) {
-          VStack(alignment: .leading, spacing: DS.Space.s) {
-            sectionLabel("origin")
-            TextField("wss://<id>.dsh-market.com", text: $model.originDraft)
-              .textInputAutocapitalization(.never).autocorrectionDisabled().font(.system(.footnote, design: .monospaced))
-              .foregroundStyle(DSColor.onSurface).padding(.horizontal, DS.Space.m).frame(minHeight: DS.Metric.tapTarget)
-              .dsContentSurface(DS.Radius.chip)
-            Text("`/ios/v1` is appended by the client, so enter the origin only.").font(DS.Typography.l4)
-              .foregroundStyle(DSColor.tertiaryLabel)
-            Text("Custom STUN servers (optional)").font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
-            TextField("stun.example.com:3478", text: $model.customStunServersDraft)
-              .textInputAutocapitalization(.never).autocorrectionDisabled().font(.system(.footnote, design: .monospaced))
-              .foregroundStyle(DSColor.onSurface).padding(.horizontal, DS.Space.m).frame(minHeight: DS.Metric.tapTarget)
-              .dsContentSurface(DS.Radius.chip)
-            Text("Comma-separated host:port list tried before public defaults. Leave blank for automatic defaults.")
-              .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+          if model.activeHost?.hasRelayBindingMetadata == true {
+            standaloneOriginGroup
+          } else {
+            VStack(alignment: .leading, spacing: DS.Space.s) {
+              sectionLabel("origin")
+              TextField("wss://<id>.dsh-market.com", text: $model.originDraft)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().font(.system(.footnote, design: .monospaced))
+                .foregroundStyle(DSColor.onSurface).padding(.horizontal, DS.Space.m).frame(minHeight: DS.Metric.tapTarget)
+                .dsContentSurface(DS.Radius.chip)
+              Text("`/ios/v1` is appended by the client, so enter the origin only.").font(DS.Typography.l4)
+                .foregroundStyle(DSColor.tertiaryLabel)
+              customStunFields
+            }
           }
           VStack(alignment: .leading, spacing: DS.Space.s) {
             sectionLabel("current")
             VStack(spacing: 0) {
+              if model.activeHost?.hasRelayBindingMetadata == true {
+                field("Configured relay", configuredRelaySummary)
+                divider
+              }
+              field("Current transport", currentTransportSummary)
+              divider
               routeRows
               if model.pairingFallbackOrigin != nil {
                 field("dialling", model.store.diallingOrigin?.absoluteString ?? model.relayOrigin.absoluteString)
@@ -494,19 +515,15 @@ struct OriginView: View {
             ) {
               DSBanner(
                 kind: linkBannerKind,
-                failure: DSFailure(
-                  text: line,
-                  raw: model.pair.diagnostic(
-                    role: model.store.diallingRole,
-                    failure: model.store.linkFailure,
-                    live: model.store.link.isLive)),
-                action: linkNeedsPairing
-                  ? DSBanner.Action(title: "Pair this phone") { showingPairing = true }
-                  : nil
+                failure: linkFailureText(line),
+                action: linkBannerAction
               )
               .dsBannerTransition(reduceMotion: reduceMotion)
             }
             if let note = model.pair.lanNote { DSDisclosure(summary: note.summary, detail: note.detail) }
+            if model.activeHost?.hasRelayBindingMetadata == true {
+              standaloneRecoveryGroup
+            }
           }
           #if DEBUG
             VStack(alignment: .leading, spacing: DS.Space.s) {
@@ -527,10 +544,16 @@ struct OriginView: View {
               .accessibilityHint(String(localized: "Frames, refusals and automation steps this app wrote"))
             }
           #endif
-          DSActionButton(title: "Apply and reconnect", role: .primary, icon: .refresh) {
-            Task {
-              await model.applyOrigin()
-              dismiss()
+          if shouldShowApplyOriginButton {
+            DSActionButton(
+              title: applyOriginTitle,
+              role: model.activeHost?.hasRelayBindingMetadata == true ? .secondary : .primary,
+              icon: .refresh
+            ) {
+              Task {
+                await model.applyOrigin()
+                dismiss()
+              }
             }
           }
         }
@@ -655,7 +678,137 @@ struct OriginView: View {
     return nat.map { "\(text) · \($0)" } ?? text
   }
 
-  private var linkNeedsPairing: Bool { model.store.diallingRole == .relay && model.store.linkFailure?.kind == .unauthorized }
+  private func linkFailureText(_ line: String) -> DSFailure {
+    if model.store.linkFailure?.standaloneFailure != nil {
+      return .relayDetail("Personal relay connection", line)
+    }
+    return DSFailure(
+      text: line,
+      raw: model.pair.diagnostic(
+        role: model.store.diallingRole,
+        failure: model.store.linkFailure,
+        live: model.store.link.isLive))
+  }
+  private var applyOriginTitle: LocalizedStringKey {
+    model.activeHost?.hasRelayBindingMetadata == true ? "Apply STUN and reconnect" : "Apply and reconnect"
+  }
+  private var shouldShowApplyOriginButton: Bool {
+    guard model.activeHost?.hasRelayBindingMetadata == true else { return true }
+    return model.activeHost?.standaloneGroup.isInvalid != true && model.store.link.isLive
+  }
+  private var linkNeedsPairing: Bool {
+    model.store.diallingRole == .relay && model.store.linkFailure?.kind == .unauthorized
+      && model.store.linkFailure?.standaloneFailure == nil
+  }
+  private var linkBannerAction: DSBanner.Action? {
+    if model.store.linkFailure?.standaloneFailure != nil {
+      return DSBanner.Action(title: "Scan a new code") { showingPairing = true }
+    }
+    return linkNeedsPairing ? DSBanner.Action(title: "Pair this phone") { showingPairing = true } : nil
+  }
+  private var customStunFields: some View {
+    VStack(alignment: .leading, spacing: DS.Space.s) {
+      Text("Custom STUN servers (optional)").font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+      TextField("stun.example.com:3478", text: $model.customStunServersDraft)
+        .textInputAutocapitalization(.never).autocorrectionDisabled().font(.system(.footnote, design: .monospaced))
+        .foregroundStyle(DSColor.onSurface).padding(.horizontal, DS.Space.m).frame(minHeight: DS.Metric.tapTarget)
+        .dsContentSurface(DS.Radius.chip)
+      Text("Comma-separated host:port list tried before public defaults. Leave blank for automatic defaults.")
+        .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+    }
+  }
+  private var standaloneOriginGroup: some View {
+    VStack(alignment: .leading, spacing: DS.Space.s) {
+      sectionLabel("Configured relay")
+      VStack(spacing: 0) {
+        field("Provider", model.activeHost?.relayProvider == StandaloneRelay.provider
+          ? String(localized: "Personal relay") : String(localized: "Unknown"))
+        if let binding = model.activeHost?.standaloneBinding {
+          divider
+          field("Relay address", binding.publicOrigin)
+          divider
+          field("Route ID", binding.routeId)
+          divider
+          field("TLS trust", binding.pin == nil
+            ? String(localized: "System certificate trust")
+            : String(localized: "Pinned IP certificate key"))
+          if let pin = binding.pin {
+            divider
+            field("Key fingerprint", pin)
+          }
+          if let lan = model.activeHost?.standaloneLANOrigin {
+            divider
+            field("LAN hint", lan.absoluteString)
+          }
+        }
+      }
+      .dsContentSurface(DS.Radius.card)
+      if model.activeHost?.standaloneGroup.isInvalid == true {
+        DSBanner(
+          kind: .action,
+          failure: DSFailure(
+            title: "Personal relay binding incomplete",
+            detail: "Saved fields are kept on this phone. Scan a fresh code from the host to restore this binding; no route or server identity is guessed."))
+      } else {
+        Text("Personal relay settings come from its pairing code. Scan a new code from that host to change its address, route, or certificate fingerprint. Manual URL edits never rebind or merge routes.")
+          .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).dsMultiline()
+      }
+      customStunFields
+    }
+  }
+  private var configuredRelaySummary: String {
+    if model.activeHost?.standaloneBinding != nil { return String(localized: "Personal relay") }
+    if model.activeHost?.standaloneGroup.isInvalid == true {
+      return String(localized: "Personal relay (binding incomplete)")
+    }
+    return model.relayOrigin.absoluteString
+  }
+  private var currentTransportSummary: String {
+    guard model.store.link.isLive else { return String(localized: "Not connected") }
+    guard let route else { return String(localized: "Reading…") }
+    switch StandaloneRelay.transportDisplay(
+      route: route,
+      standaloneConfigured: model.activeHost?.standaloneBinding != nil) {
+    case .udpDirect: return String(localized: "UDP direct")
+    case .quicDirect: return String(localized: "QUIC direct")
+    case .webRTCDirect: return String(localized: "WebRTC direct")
+    case .tcpDirect: return String(localized: "TCP direct")
+    case .localNetwork: return String(localized: "Local network")
+    case .directWSS: return String(localized: "Direct via WSS")
+    case .personalRelayWSS: return String(localized: "Personal relay WSS")
+    case .officialRelay: return String(localized: "Relay")
+    case .regionalRelay: return String(localized: "Regional relay")
+    case .notConnected: return String(localized: "Not connected")
+    }
+  }
+  private var standaloneRecoveryGroup: some View {
+    VStack(alignment: .leading, spacing: DS.Space.s) {
+      if !model.store.link.isLive || model.activeHost?.standaloneGroup.isInvalid == true {
+        if model.activeHost?.standaloneGroup.isInvalid != true {
+          DSActionButton(title: "Reconnect", role: .primary, icon: .refresh, isTrackWide: true) {
+            model.store.reconnect(reason: "connection & diagnostics")
+          }
+          .accessibilityIdentifier("standalone-reconnect")
+        }
+        DSActionButton(
+          title: "Scan a new code",
+          role: model.activeHost?.standaloneGroup.isInvalid == true ? .primary : .secondary,
+          icon: .scanQrCode,
+          isTrackWide: true
+        ) {
+          showingPairing = true
+        }
+        .accessibilityIdentifier("standalone-rescan")
+        Text("Personal relay failures never switch to an official relay. Return to Settings or try Reconnect while the host's connector recovers.")
+          .font(DS.Typography.l4).foregroundStyle(DSColor.secondaryLabel).dsMultiline()
+      } else {
+        Text("Switching between direct paths and Personal relay WSS does not change which relay this host belongs to. If the personal relay is unreachable, use Reconnect or scan a new code; traffic never falls back to an official relay.")
+          .font(DS.Typography.l4).foregroundStyle(DSColor.secondaryLabel).dsMultiline()
+      }
+      Text("Direct discovery follows existing LAN / IPv6 / UDP policy and may query configured or public STUN servers, which can see network metadata only.")
+        .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).dsMultiline()
+    }
+  }
   private var linkBannerKind: DSBanner.Kind {
     if model.store.diallingRole == .lan { return .notice }
     return linkNeedsPairing ? .action : .failure
@@ -683,7 +836,7 @@ struct OriginView: View {
       Text(key).font(DS.Typography.l3).foregroundStyle(DSColor.tertiaryLabel)
         .frame(width: DS.Metric.controlTrack(for: widthClass), alignment: .leading)
       Text(value).font(DS.Typography.l3.monospaced()).foregroundStyle(DSColor.onSurface)
-        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle).dsLeading()
+        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle).textSelection(.enabled).dsLeading()
     }
     .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.m)
   }

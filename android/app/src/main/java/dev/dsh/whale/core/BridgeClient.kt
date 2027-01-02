@@ -93,6 +93,8 @@ data class ActiveRoute(
     val roundTripMs: Long? = null,
     val directCandidates: Int = 0,
     val directDiagnostic: DirectDiagnostic? = null,
+    val relayProvider: String? = null,
+    val scheduleActive: Boolean = false,
 )
 
 data class WriterLease(
@@ -108,6 +110,10 @@ private class GatewayCandidateException(val status: Int, cause: Throwable) :
     CandidateAttemptException("WebSocket upgrade failed: HTTP $status", cause)
 private class CredentialCandidateException(message: String, cause: Throwable? = null) : CandidateAttemptException(message, cause)
 private class AeadCandidateException(message: String, cause: Throwable? = null) : CandidateAttemptException(message, cause)
+private class StandaloneCandidateException(
+    val failure: StandaloneFailureInfo,
+    cause: Throwable? = null,
+) : CandidateAttemptException("standalone:" + failure.code.wire, cause)
 
 data class SecureClientMaterial(
     val deviceId: String,
@@ -163,6 +169,7 @@ class BridgeClient(
     private val edgeContext: android.content.Context? = null,
     private val customStunServersProvider: () -> List<StunEndpoint> = { emptyList() },
     private val lowPowerModeProvider: () -> Boolean = { false },
+    private val standaloneProvider: (() -> StandaloneSessionState)? = null,
 ) {
     private inner class SocketConnection(
         val generation: Long,
@@ -210,6 +217,10 @@ class BridgeClient(
         @Volatile var aeadSession: BridgeAeadSession? = null
         @Volatile var aeadSecret: String? = null
         @Volatile var terminalError: Throwable? = null
+        @Volatile var scheduleEnabled: Boolean = false
+        @Volatile var pumpJob: Job? = null
+        val scheduler = RelayUplinkScheduler()
+        val pumpSignal = Channel<Unit>(Channel.CONFLATED)
     }
 
     private data class PairingTrustAnchor(
@@ -238,7 +249,12 @@ class BridgeClient(
 
     private sealed interface DialResult {
         data class Connected(val outcome: HandshakeOutcome) : DialResult
-        data class Unavailable(val reason: String, val gatewayStatus: Int? = null) : DialResult
+        data class Unavailable(
+            val reason: String,
+            val gatewayStatus: Int? = null,
+            val retryAfterMs: Long? = null,
+        ) : DialResult
+        data class Halted(val failure: StandaloneFailureInfo) : DialResult
         data class CredentialFailed(val reason: String) : DialResult
         data object NetworkChanged : DialResult
     }
@@ -291,6 +307,21 @@ class BridgeClient(
     @Volatile private var appForeground: Boolean = true
     @Volatile private var backgroundedAtNanos: Long? = null
     @Volatile internal var isPublicAeadHostOverride: ((String) -> Boolean)? = null
+    private val _standaloneFailure = MutableStateFlow<StandaloneFailureInfo?>(null)
+    val standaloneFailure: StateFlow<StandaloneFailureInfo?> = _standaloneFailure
+    val isStandaloneSession: Boolean get() = standaloneStateNow() is StandaloneSessionState.Active
+    @Volatile private var lastStandaloneHalt: StandaloneFailureInfo? = null
+    @Volatile private var pinnedTlsClient: Pair<String, OkHttpClient>? = null
+    @Volatile private var systemTlsStandaloneClient: OkHttpClient? = null
+
+    private fun standaloneStateNow(): StandaloneSessionState {
+        val provider = standaloneProvider ?: return StandaloneSessionState.Disabled
+        return try {
+            provider()
+        } catch (_: Exception) {
+            StandaloneSessionState.Blocked(StandaloneFailureInfo(StandaloneErrorCode.BINDING_INCOMPLETE))
+        }
+    }
 
     private val _link = MutableStateFlow<LinkState>(LinkState.Idle)
     val link: StateFlow<LinkState> = _link
@@ -313,6 +344,9 @@ class BridgeClient(
             }
         }
     }
+
+    /** True while at least one write RPC has not received a confirmed answer (used to guard host switching). */
+    fun hasPendingWrites(): Boolean = synchronized(writerLock) { pending.values.any { it.isWrite } }
 
     fun selectRouteMode(next: RouteMode): Boolean {
         val current = active
@@ -454,6 +488,16 @@ class BridgeClient(
     @Synchronized
     fun start() {
         if (startJob?.isActive == true) return
+        val initialStandalone = standaloneStateNow()
+        if (initialStandalone is StandaloneSessionState.Blocked) {
+            _route.value = null
+            _standaloneFailure.value = initialStandalone.failure
+            _link.value = LinkState.Failed(initialStandalone.failure.code.wire, initialStandalone.failure.httpStatus)
+            running.set(false)
+            return
+        }
+        lastStandaloneHalt = null
+        _standaloneFailure.value = null
         credentialFailedIds.clear()
         running.set(true)
         skipBackoff.set(false)
@@ -506,6 +550,9 @@ class BridgeClient(
         catalogImmutableHash = null
         pairingTrustAnchor = null
         learnedPeerCapabilities = null
+        lastStandaloneHalt = null
+        _standaloneFailure.value = null
+        runCatching { pinnedTlsClient?.second?.connectionPool?.evictAll() }
     }
 
     @Synchronized
@@ -555,6 +602,9 @@ class BridgeClient(
         val isWrite = isBusinessWriteMethod(method)
         val id = nextRequestId.getAndIncrement()
         if (id > 9_007_199_254_740_991) throw IllegalStateException("request id space exhausted")
+        if (method == ProtocolV1.Method.RELAY_GRANT && standaloneStateNow() is StandaloneSessionState.Active) {
+            throw BridgeRequestFailure.NotSent(method, "relay.grant is disabled on standalone sessions")
+        }
         if (method == ProtocolV1.Method.RELAY_GRANT && payload["grant"] != null) {
             lastRelayGrantPayload = payload
         }
@@ -596,8 +646,23 @@ class BridgeClient(
     private fun transmitLocked(connection: SocketConnection, id: Long, method: String, payload: JsonObject, waiter: PendingRequest) {
         if (connection.closed.isCompleted || !connection.open) throw BridgeRequestFailure.NotConnected
         requireSendAllowedLocked(connection, method, waiter)
-        pending[id] = waiter
         val frame = Envelope.request(id, method, payload)
+        if (connection.scheduleEnabled && method !in PRE_AUTH_METHODS) {
+            pending[id] = waiter
+            try {
+                connection.scheduler.submitRpc(id, method, frame, waiter.isWrite)
+            } catch (overflow: RelayUplinkScheduler.QueueOverflowException) {
+                pending.remove(id, waiter)
+                throw BridgeRequestFailure.NotSent(method, "uplink scheduler queue full")
+            } catch (bad: IllegalArgumentException) {
+                pending.remove(id, waiter)
+                throw BridgeRequestFailure.NotSent(method, "uplink frame cannot be scheduled")
+            }
+            connection.pumpSignal.trySend(Unit)
+            log.sent(frame)
+            return
+        }
+        pending[id] = waiter
         val sent = try {
             if (connection.secureActive) {
                 val codec = connection.secureCodec ?: throw BridgeRequestFailure.NotConnected
@@ -627,17 +692,128 @@ class BridgeClient(
         log.sent(frame)
     }
 
-    private fun sendHeartbeatEnvelope(connection: SocketConnection, frame: String): Boolean = try {
-        if (connection.secureActive) {
-            val codec = connection.secureCodec ?: return false
-            synchronized(connection.sendLock) {
-                connection.socket.send(codec.sealJSONText(frame).toByteString())
+    private fun sendHeartbeatEnvelope(connection: SocketConnection, frame: String): Boolean {
+        if (connection.scheduleEnabled) {
+            if (connection.closed.isCompleted || !connection.open) return false
+            return try {
+                connection.scheduler.submitHeartbeat(frame)
+                connection.pumpSignal.trySend(Unit)
+                true
+            } catch (_: Exception) {
+                false
             }
-        } else {
-            sendInnerFrame(connection, frame)
         }
-    } catch (_: Exception) {
-        false
+        return try {
+            if (connection.secureActive) {
+                val codec = connection.secureCodec ?: return false
+                synchronized(connection.sendLock) {
+                    connection.socket.send(codec.sealJSONText(frame).toByteString())
+                }
+            } else {
+                sendInnerFrame(connection, frame)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private enum class PieceSendResult { SENT, DISCARDED_UNSTARTED, TRANSPORT_FAILED }
+
+    private fun startPumpIfNeeded(connection: SocketConnection) {
+        if (connection.pumpJob != null) return
+        connection.pumpJob = scope.launch { runConnectionPump(connection) }
+    }
+
+    private suspend fun runConnectionPump(connection: SocketConnection) {
+        try {
+            while (currentCoroutineContext().isActive && running.get() && !connection.closed.isCompleted) {
+                val initialBatch = synchronized(writerLock) {
+                    if (connection.closed.isCompleted || !connection.open) emptyList()
+                    else connection.scheduler.pollBatch(PUMP_QUANTUM_PIECES)
+                }
+                if (initialBatch.isEmpty()) {
+                    if (connection.closed.isCompleted || !running.get()) break
+                    connection.pumpSignal.receive()
+                    continue
+                }
+                var failedTransport = false
+                val droppedRequests = HashSet<Long>()
+                for (piece in initialBatch) {
+                    if (connection.closed.isCompleted || !running.get() || !currentCoroutineContext().isActive) break
+                    val pieceRequestId = piece.requestId
+                    if (pieceRequestId != null && pieceRequestId in droppedRequests) continue
+                    val outcome = synchronized(writerLock) {
+                        if (connection.closed.isCompleted || !connection.open) {
+                            PieceSendResult.TRANSPORT_FAILED
+                        } else if (piece.firstOfItem && pieceRequestId != null) {
+                            val waiter = pending[pieceRequestId]
+                            when {
+                                waiter == null || waiter.connection !== connection -> {
+                                    connection.scheduler.discardRemainingForUnsentFirstItem(pieceRequestId)
+                                    PieceSendResult.DISCARDED_UNSTARTED
+                                }
+                                piece.method != null && isBusinessWriteMethod(piece.method) &&
+                                    (!connection.writerActive || waiter.writerGeneration != connection.writerGeneration) -> {
+                                    pending.remove(pieceRequestId, waiter)
+                                    connection.scheduler.discardRemainingForUnsentFirstItem(pieceRequestId)
+                                    waiter.answer.completeExceptionally(
+                                        BridgeRequestFailure.NotSent(piece.method, "writer lease changed before scheduled send"),
+                                    )
+                                    PieceSendResult.DISCARDED_UNSTARTED
+                                }
+                                else -> sendOneScheduledPiece(connection, piece)
+                            }
+                        } else {
+                            sendOneScheduledPiece(connection, piece)
+                        }
+                    }
+                    when (outcome) {
+                        PieceSendResult.SENT -> Unit
+                        PieceSendResult.DISCARDED_UNSTARTED -> if (pieceRequestId != null) droppedRequests += pieceRequestId
+                        PieceSendResult.TRANSPORT_FAILED -> {
+                            // Mid-frame failure (or partial fragment 0) can never be claimed as not_sent.
+                            val safeWholeFrameNotSent = piece.firstOfItem && piece.lastOfItem
+                            if (pieceRequestId != null && safeWholeFrameNotSent) {
+                                val waiter = pending[pieceRequestId]
+                                if (waiter != null && waiter.connection === connection && pending.remove(pieceRequestId, waiter)) {
+                                    waiter.answer.completeExceptionally(
+                                        BridgeRequestFailure.NotSent(waiter.method, "socket did not accept scheduled frame"),
+                                    )
+                                }
+                            } else {
+                                failedTransport = true
+                            }
+                        }
+                    }
+                    if (failedTransport) break
+                }
+                if (failedTransport) {
+                    terminate(connection, PathCandidateException("scheduled uplink send failed"))
+                    break
+                }
+                if (connection.bond == null && connection.socket.queueSize() > PUMP_HIGH_WATER_BYTES) {
+                    delay(PUMP_BACKPRESSURE_DELAY_MS)
+                } else {
+                    kotlinx.coroutines.yield()
+                }
+            }
+        } catch (_: CancellationException) {
+            // Connection closed or client stopped.
+        } finally {
+            connection.scheduler.clear()
+        }
+    }
+
+    private fun sendOneScheduledPiece(connection: SocketConnection, piece: ScheduledPiece): PieceSendResult {
+        val sent = try {
+            synchronized(connection.sendLock) {
+                if (connection.closed.isCompleted || !connection.open) return PieceSendResult.TRANSPORT_FAILED
+                sendInnerFrame(connection, piece.text)
+            }
+        } catch (_: Exception) {
+            false
+        }
+        return if (sent) PieceSendResult.SENT else PieceSendResult.TRANSPORT_FAILED
     }
 
     private fun requireSendAllowedLocked(connection: SocketConnection, method: String, waiter: PendingRequest) {
@@ -698,6 +874,14 @@ class BridgeClient(
         try {
             while (running.get()) {
                 currentCoroutineContext().ensureActive()
+                val loopStandalone = standaloneStateNow()
+                if (loopStandalone is StandaloneSessionState.Blocked) {
+                    running.set(false)
+                    _route.value = null
+                    _standaloneFailure.value = loopStandalone.failure
+                    _link.value = LinkState.Failed(loopStandalone.failure.code.wire, loopStandalone.failure.httpStatus)
+                    break
+                }
                 // A wake-up buys one fresh selection, not a second wait on the same address.
                 val routes = selectCandidates(ignoreAddressBackoff = retryNow)
                 retryNow = false
@@ -729,12 +913,28 @@ class BridgeClient(
                 if (dial !is DialResult.Connected) {
                     val reason = when (dial) {
                         is DialResult.Unavailable -> dial.reason
+                        is DialResult.Halted -> dial.failure.code.wire
                         is DialResult.CredentialFailed -> dial.reason
                         is DialResult.NetworkChanged -> "network generation changed"
                         is DialResult.Connected -> "unreachable"
                     }
+                    if (dial is DialResult.Unavailable && standaloneStateNow() is StandaloneSessionState.Active) {
+                        val prior = _standaloneFailure.value
+                        val mapped = when {
+                            dial.gatewayStatus != null -> StandaloneErrorCode.fromHttp(dial.gatewayStatus, prior?.code?.wire, dial.retryAfterMs)
+                            else -> StandaloneFailureInfo(StandaloneErrorCode.RELAY_UNREACHABLE, null, dial.retryAfterMs)
+                        }
+                        _standaloneFailure.value = mapped
+                    }
                     log.write("WARN", "connection failed: $reason")
                     if (!running.get()) break
+                    if (dial is DialResult.Halted) {
+                        running.set(false)
+                        _route.value = null
+                        _standaloneFailure.value = dial.failure
+                        _link.value = LinkState.Failed(dial.failure.code.wire, dial.failure.httpStatus)
+                        break
+                    }
                     if (dial is DialResult.CredentialFailed) {
                         running.set(false)
                         _route.value = null
@@ -759,7 +959,10 @@ class BridgeClient(
                         skipBackoff.set(false)
                         continue
                     }
-                    val wait = policy.jittered(policy.delay(failures))
+                    val wait = maxOf(
+                        policy.jittered(policy.delay(failures)),
+                        (dial as? DialResult.Unavailable)?.retryAfterMs ?: 0L,
+                    )
                     waitForRetry(LinkState.Retrying(failures, wait, reason, gateway))
                     continue
                 }
@@ -769,6 +972,14 @@ class BridgeClient(
                     is SessionEnd.Stopped -> break
                     is SessionEnd.Closed -> {
                         cleanup(end.connection)
+                        val standaloneEnd = end.error as? StandaloneCandidateException
+                            ?: (end.error?.cause as? StandaloneCandidateException)
+                        if (standaloneEnd != null && standaloneEnd.failure.code.halting) {
+                            running.set(false)
+                            _standaloneFailure.value = standaloneEnd.failure
+                            _link.value = LinkState.Failed(standaloneEnd.failure.code.wire, standaloneEnd.failure.httpStatus)
+                            break
+                        }
                         if (!running.get()) break
                         // Keep backoff across flapping handshakes, not across unrelated healthy sessions.
                         if (monotonicMs() - connectedAt >= minOf(livenessDropMillis, 10_000L)) failures = 0
@@ -823,6 +1034,8 @@ class BridgeClient(
                 encrypted = current.useAead || current.secureActive,
                 handshakeMs = current.rttMillis,
                 directCandidates = outcome.hello.obj("transport")?.array("candidates")?.size ?: 0,
+                relayProvider = (standaloneStateNow() as? StandaloneSessionState.Active)?.binding?.relayProvider,
+                scheduleActive = current.scheduleEnabled && current.useAead,
             )
             _secureActive.value = current.secureActive && current.secureCodec != null
             startWatchdog(current)
@@ -857,6 +1070,7 @@ class BridgeClient(
                 return@sessionScope SessionEnd.NetworkChanged
             }
             publishState(initial)
+            _standaloneFailure.value = null
             _link.value = LinkState.Live(currentPaired)
             emitSignal(BridgeSignal.Notice(if (currentPaired) "paired host connected" else "unpaired host connected"), current)
             maybeLearnTransport(initial.hello, currentPaired, initial.capabilities)
@@ -922,6 +1136,7 @@ class BridgeClient(
                         publishState(outcome)
                         runCatching { old.socket.close(1000, "route upgraded") }
                         cleanup(old)
+                        _standaloneFailure.value = null
                         _link.value = LinkState.Live(currentPaired)
                         emitSignal(BridgeSignal.Gap(expected = 1L, received = 0L), target)
                         emitSignal(BridgeSignal.Notice("route upgraded to ${roleForTier(target.candidate.tier)}"), target)
@@ -986,6 +1201,9 @@ class BridgeClient(
         connection: SocketConnection,
         capabilities: Set<String>,
     ): Boolean {
+        if (standaloneStateNow() is StandaloneSessionState.Active &&
+            (!connection.useAead || connection.aeadSession?.ready != true)
+        ) return false
         val identity = candidate.hostIdentity ?: connection.secureHostIdentity
         val pin = currentPin(candidate.origin, connection.credential?.deviceId ?: connection.localSecureMaterial?.deviceId, identity)
         val secureExpected = (connection.offeredSecureSession && ProtocolV1.Capability.SECURE_SESSION in capabilities) ||
@@ -994,11 +1212,13 @@ class BridgeClient(
     }
 
     private fun maybeResendRelayGrant(sessionScope: CoroutineScope, target: SocketConnection) {
+        if (standaloneStateNow() is StandaloneSessionState.Active) return
         val payload = lastRelayGrantPayload ?: return
         sessionScope.launch {
             try {
                 val sendGeneration: Long? = synchronized(writerLock) {
-                    if (active !== target || !target.writerActive || !target.open || target.closed.isCompleted ||
+                    if (standaloneStateNow() is StandaloneSessionState.Active ||
+                        active !== target || !target.writerActive || !target.open || target.closed.isCompleted ||
                         !catalogConnectionCurrent(target) ||
                         "relay.tier.v1" !in target.peerCapabilities ||
                         target.relayGrantSentWriterGeneration == target.writerGeneration
@@ -1120,7 +1340,12 @@ class BridgeClient(
                 }
             }
             val webRtcAllowed = edgeContext != null && ProtocolV1.Capability.WEBRTC in c.peerCapabilities
-            if (!RouteBond.hasAlternatePaths(offer, allowLoopbackCandidates, standby, direct, discover, webRtcAllowed)) {
+            val effectiveOffer = if (standaloneStateNow() is StandaloneSessionState.Active) {
+                JsonObject(offer + ("edges" to JsonArray(emptyList())))
+            } else {
+                offer
+            }
+            if (!RouteBond.hasAlternatePaths(effectiveOffer, allowLoopbackCandidates, standby, direct, discover, webRtcAllowed)) {
                 c.bondUnavailable = true
                 return
             }
@@ -1143,7 +1368,7 @@ class BridgeClient(
                     return mayKeepDirect()
                 }
                 val failureReason = AtomicReference("unknown")
-                val bond = RouteBond(scope, offer, edgeContext, allowLoopbackCandidates, standby, direct,
+                val bond = RouteBond(scope, effectiveOffer, edgeContext, allowLoopbackCandidates, standby, direct,
                     automatic = if (!discover) null else AutomaticDirect(
                         fixture = loopbackStunPort.takeIf { allowLoopbackCandidates },
                         allowed = ::mayDiscover,
@@ -1205,7 +1430,7 @@ class BridgeClient(
                     c.bondNegotiating = false
                 }
             }
-            if (installedBond != null && webRtcAllowed && edgeContext != null && offer["webrtc"]?.toString() == "true") {
+            if (installedBond != null && webRtcAllowed && edgeContext != null && effectiveOffer["webrtc"]?.toString() == "true") {
                 try {
                     val directWebRtc = WebRtcDirect(
                         edgeContext, installedBond, WebRtcDirect.iceServers(customStunServersProvider()),
@@ -1304,6 +1529,7 @@ class BridgeClient(
         if (ordered.isEmpty()) return DialResult.Unavailable("no eligible route candidates")
         var lastReason = "no route candidates"
         val gatewayFailure = AtomicReference<GatewayCandidateException?>()
+        val standaloneFailureRef = AtomicReference<StandaloneFailureInfo?>(null)
         var aeadPolicyFailure = false
         val netGen = currentNetworkGeneration()
         val raceResult = routeRacer.race(
@@ -1329,6 +1555,11 @@ class BridgeClient(
                 },
                 onGatewayFailure = gatewayFailure::set,
                 onAeadFailure = { aeadPolicyFailure = true },
+                onStandaloneFailure = { info ->
+                    val current = standaloneFailureRef.get()
+                    if (info.code.halting || current == null) standaloneFailureRef.set(info)
+                    _standaloneFailure.value = standaloneFailureRef.get()
+                },
             )
         }
         return when (raceResult) {
@@ -1343,7 +1574,11 @@ class BridgeClient(
             }
             is RouteRaceResult.Ended -> when (raceResult.reason) {
                 RouteRaceEndReason.CREDENTIAL_FAILED -> {
-                    if (aeadPolicyFailure) {
+                    val halt = lastStandaloneHalt ?: standaloneFailureRef.get()?.takeIf { it.code.halting }
+                    if (halt != null) {
+                        lastStandaloneHalt = null
+                        DialResult.Halted(halt)
+                    } else if (aeadPolicyFailure) {
                         DialResult.Unavailable(lastReason)
                     } else {
                         val failedId = raceResult.credentialFailedCandidateId
@@ -1358,9 +1593,19 @@ class BridgeClient(
                 RouteRaceEndReason.NETWORK_GENERATION_CHANGED -> DialResult.NetworkChanged
                 // A slow LAN timeout should not hide a concrete gateway response. A winner or
                 // credential refusal above always takes precedence over a failed candidate.
-                RouteRaceEndReason.ALL_FAILED -> gatewayFailure.get()?.let {
-                    DialResult.Unavailable(it.message ?: lastReason, it.status)
-                } ?: DialResult.Unavailable(lastReason)
+                RouteRaceEndReason.ALL_FAILED -> {
+                    val standaloneInfo = standaloneFailureRef.get()
+                    val gateway = gatewayFailure.get()
+                    when {
+                        standaloneInfo != null -> DialResult.Unavailable(
+                            standaloneInfo.code.wire,
+                            standaloneInfo.httpStatus ?: gateway?.status,
+                            standaloneInfo.retryAfterMs,
+                        )
+                        gateway != null -> DialResult.Unavailable(gateway.message ?: lastReason, gateway.status)
+                        else -> DialResult.Unavailable(lastReason)
+                    }
+                }
             }
         }
     }
@@ -1373,9 +1618,13 @@ class BridgeClient(
         onFailureReason: (String) -> Unit = {},
         onGatewayFailure: (GatewayCandidateException) -> Unit = {},
         onAeadFailure: () -> Unit = {},
+        onStandaloneFailure: (StandaloneFailureInfo) -> Unit = {},
     ): RouteProbeResult {
         currentCoroutineContext().ensureActive()
         if (!running.get()) return RouteProbeResult.Failed(RouteProbeFailureKind.ADDRESS)
+        if (standaloneStateNow() is StandaloneSessionState.Blocked) {
+            return RouteProbeResult.Failed(RouteProbeFailureKind.ADDRESS)
+        }
         val startedNs = System.nanoTime()
         return try {
             val outcome = performHandshake(candidate, timeoutMillis)
@@ -1386,14 +1635,26 @@ class BridgeClient(
                 onFailureReason("catalog epoch changed during candidate handshake")
                 return RouteProbeResult.Failed(RouteProbeFailureKind.UNAVAILABLE)
             }
-            val acceptable = if (allowUnpairedBootstrap) {
-                candidate.source == "legacy" || outcome.paired
+            val standaloneNow = standaloneStateNow() is StandaloneSessionState.Active
+            val acceptable: Boolean
+            val unpairedCredentialFailure: Boolean
+            if (standaloneNow) {
+                val bootstrapUnpairedOk = allowUnpairedBootstrap && pairingBootstrapToken != null &&
+                    candidate.source == "legacy" && outcome.conn.useAead
+                acceptable = (outcome.paired && outcome.conn.useAead &&
+                    probeSecureActiveOk(candidate, outcome.conn, outcome.capabilities) &&
+                    hasRequiredP2pCapability(candidate, outcome.capabilities)) || bootstrapUnpairedOk
+                unpairedCredentialFailure = !outcome.paired && !bootstrapUnpairedOk
             } else {
-                outcome.paired && probeSecureActiveOk(candidate, outcome.conn, outcome.capabilities) &&
-                    hasRequiredP2pCapability(candidate, outcome.capabilities)
+                acceptable = if (allowUnpairedBootstrap) {
+                    candidate.source == "legacy" || outcome.paired
+                } else {
+                    outcome.paired && probeSecureActiveOk(candidate, outcome.conn, outcome.capabilities) &&
+                        hasRequiredP2pCapability(candidate, outcome.capabilities)
+                }
+                unpairedCredentialFailure =
+                    !outcome.paired && (!allowUnpairedBootstrap || candidate.source != "legacy")
             }
-            val unpairedCredentialFailure =
-                !outcome.paired && (!allowUnpairedBootstrap || candidate.source != "legacy")
             if (unpairedCredentialFailure) {
                 cleanup(outcome.conn)
                 routeBook.recordCredentialFailure(candidate.candidateId)
@@ -1413,6 +1674,17 @@ class BridgeClient(
             }
         } catch (cancel: CancellationException) {
             throw cancel
+        } catch (error: StandaloneCandidateException) {
+            onStandaloneFailure(error.failure)
+            onFailureReason(error.failure.code.wire)
+            if (error.failure.code.halting) {
+                lastStandaloneHalt = error.failure
+                credentialFailedIds.add(candidate.candidateId)
+                RouteProbeResult.Failed(RouteProbeFailureKind.CREDENTIAL)
+            } else {
+                routeBook.recordAddressFailure(candidate.candidateId, networkGeneration, System.currentTimeMillis())
+                RouteProbeResult.Failed(RouteProbeFailureKind.ADDRESS)
+            }
         } catch (aead: AeadCandidateException) {
             onAeadFailure()
             onFailureReason(aead.message ?: "AEAD handshake failed")
@@ -1432,39 +1704,99 @@ class BridgeClient(
     }
 
     private fun selectCandidates(ignoreMode: Boolean = false, ignoreAddressBackoff: Boolean = false): SelectionResult {
+        val standaloneState = standaloneStateNow()
+        if (standaloneState is StandaloneSessionState.Blocked) return SelectionResult(emptyList(), emptyList())
         val nowMs = System.currentTimeMillis()
         val netGen = currentNetworkGeneration()
         val contextKey = currentNetworkContextKey()
         val supplied = candidateProvider?.let { provider ->
             runCatching { provider() }.getOrDefault(emptyList())
         } ?: emptyList()
-        val base = if (supplied.isEmpty()) {
+        val legacyBase = if (supplied.isEmpty()) {
             listOfNotNull(runCatching { RouteCandidate.legacyAuto(originProvider()) }.getOrNull())
         } else {
             supplied
+        }
+        val base = if (standaloneState is StandaloneSessionState.Active) {
+            standaloneCandidates(standaloneState.binding, standaloneState.lanOrigin)
+        } else {
+            legacyBase
         }
         val providerDiscovered = discoveredCandidatesProvider?.let { provider ->
             runCatching { provider() }.getOrDefault(emptyList())
         } ?: emptyList()
         val expectedHostId = active?.let { it.secureHostIdentity ?: it.candidate.hostIdentity } ?: learnedHostIdentity
-        val freshRendezvous = rendezvousCandidates.filter { candidate ->
-            (candidate.expiresAt == null || candidate.expiresAt > nowMs) &&
-                (expectedHostId == null || candidate.hostIdentity == expectedHostId)
+        val identityAnchor: String? = if (standaloneState is StandaloneSessionState.Active) {
+            val deviceIdForPin = runCatching { credentialProvider?.invoke()?.deviceId }.getOrNull()
+            active?.secureHostIdentity
+                ?: runCatching {
+                    currentPin(standaloneState.binding.publicOrigin, deviceIdForPin, null)?.hostIdentity
+                }.getOrNull()
+                ?: active?.credential?.hostIdentity
+                ?: learnedHostIdentity
+        } else {
+            null
         }
-        val freshLearned = learnedCandidates.filter { candidate ->
-            (candidate.expiresAt == null || candidate.expiresAt > nowMs) &&
-                (expectedHostId == null || candidate.hostIdentity == expectedHostId)
+        val freshRendezvous = if (standaloneState is StandaloneSessionState.Active) {
+            emptyList()
+        } else {
+            rendezvousCandidates.filter { candidate ->
+                (candidate.expiresAt == null || candidate.expiresAt > nowMs) &&
+                    (expectedHostId == null || candidate.hostIdentity == expectedHostId)
+            }
+        }
+        val freshLearned = if (standaloneState is StandaloneSessionState.Active) {
+            learnedCandidates.filter { candidate ->
+                !RelaySuffixes.isOfficialOrigin(candidate.origin) &&
+                    StandaloneOrigin.endpointComparisonKey(candidate.origin) !=
+                        StandaloneOrigin.endpointComparisonKey(standaloneState.binding.publicOrigin) &&
+                    (candidate.expiresAt == null || candidate.expiresAt > nowMs) &&
+                    identityAnchor != null && candidate.hostIdentity == identityAnchor
+            }
+        } else {
+            learnedCandidates.filter { candidate ->
+                (candidate.expiresAt == null || candidate.expiresAt > nowMs) &&
+                    (expectedHostId == null || candidate.hostIdentity == expectedHostId)
+            }
+        }
+        val discoveredForMerge = if (standaloneState is StandaloneSessionState.Active) {
+            (_discoveredCandidates.value + providerDiscovered).filter { candidate ->
+                !RelaySuffixes.isOfficialOrigin(candidate.origin) &&
+                    StandaloneOrigin.endpointComparisonKey(candidate.origin) !=
+                        StandaloneOrigin.endpointComparisonKey(standaloneState.binding.publicOrigin) &&
+                    candidate.tier in 0..1 && identityAnchor != null && candidate.hostIdentity == identityAnchor
+            }
+        } else {
+            _discoveredCandidates.value + providerDiscovered
         }
         val hostKey = routeBookHostKey()
-        val merged = routeBook.mergeCandidates(
+        val rawMerged = routeBook.mergeCandidates(
             structured = base + freshLearned + freshRendezvous,
-            discovered = _discoveredCandidates.value + providerDiscovered,
+            discovered = discoveredForMerge,
             includeRecentSuccess = hostKey.isNotBlank(),
             hostKey = hostKey,
             networkContextKey = contextKey,
             networkGeneration = netGen,
             nowMs = nowMs,
         )
+        val merged = if (standaloneState is StandaloneSessionState.Active) {
+            val canonicalIds = base.map { it.candidateId }.toSet()
+            (base + rawMerged).filter { candidate ->
+                val cleanOrigin = runCatching { normalizeOrigin(candidate.origin) }.getOrNull()
+                    ?: return@filter false
+                !RelaySuffixes.isOfficialOrigin(cleanOrigin) && when {
+                    cleanOrigin == standaloneState.binding.publicOrigin ->
+                        candidate.candidateId in canonicalIds ||
+                            (candidate.tier == 3 && candidate.candidateType == CandidateType.RELAY)
+                    candidate.tier in 0..1 && candidate.candidateType == CandidateType.HOST ->
+                        candidate.candidateId in canonicalIds ||
+                            (candidate.source != "legacy" && identityAnchor != null && candidate.hostIdentity == identityAnchor)
+                    else -> false
+                }
+            }.distinctBy { it.candidateId }
+        } else {
+            rawMerged
+        }
         // Apply the same boundary to learned routes, cached successes and discovery as to the configured relay.
         val permitted = if (officialRouteAllowed == null) merged else {
             val configured = base.map { it.origin }.filter(RelaySuffixes::isOfficialOrigin).toSet()
@@ -1518,6 +1850,13 @@ class BridgeClient(
                 connection.paired = paired
                 connection.peerCapabilities = caps
                 connection.helloCompleted = true
+                val standaloneForSchedule = standaloneStateNow() as? StandaloneSessionState.Active
+                if (standaloneForSchedule != null && connection.useAead &&
+                    ProtocolV1.Capability.FRAME_PACKET in caps && ProtocolV1.Capability.RELAY_SCHEDULE in caps
+                ) {
+                    connection.scheduleEnabled = true
+                    startPumpIfNeeded(connection)
+                }
                 if (candidate.source != "legacy" && ProtocolV1.Capability.TRANSPORT_P2P !in caps) {
                     throw PathCandidateException("transport.p2p.v1 not negotiated")
                 }
@@ -1635,23 +1974,34 @@ class BridgeClient(
                 connection.rttMillis = ((System.nanoTime() - handshakeStartedNs) / 1_000_000L).coerceAtLeast(0L)
                 HandshakeOutcome(connection, hello, paired, caps)
             }
-        } catch (timeout: TimeoutCancellationException) {
+        } catch (error: StandaloneCandidateException) {
             cleanup(connection)
+            throw error
+        } catch (timeout: TimeoutCancellationException) {
+            val standaloneTimeout = connection.terminalError as? StandaloneCandidateException
+            cleanup(connection)
+            if (standaloneTimeout != null) throw standaloneTimeout
             throw PathCandidateException("candidate handshake timed out", timeout)
         } catch (cancel: CancellationException) {
             cleanup(connection)
             throw cancel
         } catch (refused: BridgeRequestFailure.Refused) {
+            val standaloneRefusal = connection.terminalError as? StandaloneCandidateException
             cleanup(connection)
+            if (standaloneRefusal != null) throw standaloneRefusal
             if (refused.failure.code in CREDENTIAL_CODES) {
                 throw CredentialCandidateException(refused.failure.message, refused)
             }
             throw PathCandidateException(refused.message ?: "hello refused", refused)
         } catch (failure: CandidateAttemptException) {
+            val standaloneCause = failure as? StandaloneCandidateException ?: connection.terminalError as? StandaloneCandidateException
             cleanup(connection)
+            if (standaloneCause != null) throw standaloneCause
             throw failure
         } catch (error: Throwable) {
+            val standaloneCause = error as? StandaloneCandidateException ?: connection.terminalError as? StandaloneCandidateException
             cleanup(connection)
+            if (standaloneCause != null) throw standaloneCause
             throw PathCandidateException(error.message ?: "candidate handshake failed", error)
         }
     }
@@ -1711,7 +2061,7 @@ class BridgeClient(
                     return
                 }
                 learnedExpiresAtMs = expiresAt
-                learnedCandidates = bundle
+                learnedCandidates = transportCandidatesForStore(bundle)
                 learnedPeerCapabilities = capabilities
                 return
             }
@@ -1731,9 +2081,18 @@ class BridgeClient(
         learnedRawCandidates = rawCandidates
         learnedImmutableHash = immutableHash
         learnedPeerCapabilities = capabilities
-        learnedCandidates = bundle
-        forceRendezvousRefresh.set(true)
+        learnedCandidates = transportCandidatesForStore(bundle)
+        if (standaloneStateNow() is StandaloneSessionState.Disabled) forceRendezvousRefresh.set(true)
         advanceCatalogEpochIfNewDirectory(immutableHash)
+    }
+
+    private fun transportCandidatesForStore(bundle: List<RouteCandidate>): List<RouteCandidate> {
+        val standalone = (standaloneStateNow() as? StandaloneSessionState.Active)?.binding ?: return bundle
+        return bundle.filter {
+            !RelaySuffixes.isOfficialOrigin(it.origin) &&
+                StandaloneOrigin.endpointComparisonKey(it.origin) !=
+                    StandaloneOrigin.endpointComparisonKey(standalone.publicOrigin)
+        }
     }
 
     fun rememberPairingTrustAnchor(
@@ -1823,13 +2182,26 @@ class BridgeClient(
 
     private fun effectiveSecureStore(): SecureSessionStore? = secureStore ?: CredentialStore.sharedStore()
 
-    private fun resolveCredentialForToken(token: String?): DeviceCredential? {
+    private fun resolveCredentialForToken(token: String?, candidateOrigin: String? = null): DeviceCredential? {
+        val standalone = standaloneStateNow() as? StandaloneSessionState.Active
+        fun usable(candidate: DeviceCredential?): DeviceCredential? {
+            candidate ?: return null
+            if (token != null && candidate.deviceToken != token) return null
+            if (standalone != null) {
+                if (candidate.relayProvider != standalone.binding.relayProvider) return null
+                val boundOrigin = candidate.publicOrigin ?: candidate.origin
+                if (StandaloneOrigin.endpointComparisonKey(boundOrigin) !=
+                    StandaloneOrigin.endpointComparisonKey(standalone.binding.publicOrigin)
+                ) return null
+            }
+            return candidate
+        }
         runCatching { credentialProvider?.invoke() }?.getOrNull()?.let { supplied ->
-            if (token == null || supplied.deviceToken == token) return supplied
+            usable(supplied)?.let { return it }
         }
         if (token == null) return null
-        CredentialStore.sharedCredentialForToken(token)?.let { return it }
-        return runCatching { CredentialStore.sharedStore()?.load()?.takeIf { it.deviceToken == token } }.getOrNull()
+        CredentialStore.sharedCredentialForToken(token)?.let { cached -> usable(cached)?.let { return it } }
+        return runCatching { CredentialStore.sharedStore()?.load()?.let { stored -> usable(stored) } }.getOrNull()
     }
 
     private fun resolveSecureMaterial(connection: SocketConnection): SecureClientMaterial? {
@@ -1950,20 +2322,60 @@ class BridgeClient(
     }
 
     private fun openSocket(candidate: RouteCandidate, currentGeneration: Long): SocketConnection {
+        val standaloneState = standaloneStateNow()
+        if (standaloneState is StandaloneSessionState.Blocked) throw StandaloneCandidateException(standaloneState.failure)
+        val standalone = (standaloneState as? StandaloneSessionState.Active)?.binding
         val origin = normalizeOrigin(candidate.origin)
         val socketUri = URI.create(origin.removeSuffix("/") + ProtocolV1.WS_PATH)
         val host = socketUri.host ?: throw PathCandidateException("dial URI has no host")
+        val exactStandaloneRelay = standalone != null && StandaloneOrigin.canAttachRouteHeader(origin, standalone)
+        if (standalone != null) {
+            if (RelaySuffixes.isOfficialOrigin(origin)) {
+                throw StandaloneCandidateException(StandaloneFailureInfo(StandaloneErrorCode.INVALID_ORIGIN_OFFICIAL))
+            }
+            if (candidate.routeId != null && (!exactStandaloneRelay || candidate.routeId != standalone.routeId)) {
+                throw StandaloneCandidateException(StandaloneFailureInfo(StandaloneErrorCode.BINDING_INCOMPLETE))
+            }
+        }
         val suppliedToken = tokenProvider()?.takeIf { it.isNotBlank() }
         val credential = resolveCredentialForToken(suppliedToken)
         val loopback = isLoopbackHost(host)
         val hasSecret = !pairingBootstrapToken.isNullOrBlank() || credential != null || suppliedToken != null
         val wsec = pairingBootstrapToken == null && (secureMaterialProvider != null || credential?.securePinned == true ||
             currentPin(origin, credential?.deviceId, candidate.hostIdentity)?.securePinned == true)
-        val useAead = isPublicAeadHostOverride?.invoke(host) ?: (!isLocalHost(host) || (!loopback && hasSecret && !wsec))
-        val aeadSecret = if (useAead) resolveAeadSecret(credential) else null
+        val useAead = if (standalone != null) true
+            else isPublicAeadHostOverride?.invoke(host) ?: (!isLocalHost(host) || (!loopback && hasSecret && !wsec))
+        val aeadSecret = if (standalone != null) {
+            try {
+                resolveAeadSecret(credential)
+            } catch (error: Exception) {
+                throw StandaloneCandidateException(StandaloneFailureInfo(StandaloneErrorCode.AUTH_FAILED), error)
+            }
+        } else if (useAead) resolveAeadSecret(credential) else null
         val token = if (useAead) null else credential?.deviceToken?.takeIf { it.isNotBlank() } ?: suppliedToken
+        val socketClient = if (exactStandaloneRelay && standalone != null && standalone.relayPin != null) {
+            val cacheKey = "$origin|${standalone.relayPin}"
+            val cached = pinnedTlsClient
+            if (cached != null && cached.first == cacheKey) {
+                cached.second
+            } else {
+                try {
+                    StandaloneTls.pinnedHttpClient(standalone.publicOrigin, standalone.relayPin, httpClient)
+                        .also { pinnedTlsClient = cacheKey to it }
+                } catch (error: Exception) {
+                    throw StandaloneCandidateException(StandaloneFailureInfo(StandaloneErrorCode.PIN_UNSUPPORTED), error)
+                }
+            }
+        } else if (standalone != null) {
+            systemTlsStandaloneClient ?: StandaloneTls.noRedirectClient(httpClient).also { systemTlsStandaloneClient = it }
+        } else {
+            httpClient
+        }
         val request = Request.Builder().url(socketUri.toString()).apply {
             if (token != null) header("Authorization", "Bearer $token")
+            if (exactStandaloneRelay && standalone != null) {
+                header(StandaloneRelay.ROUTE_HEADER, standalone.routeId)
+            }
         }.build()
         val connection = SocketConnection(
             currentGeneration,
@@ -1980,7 +2392,7 @@ class BridgeClient(
             else -> "bearer"
         }
         log.write("LINK", "dial $socketUri tier=${candidate.tier} auth=$auth")
-        connection.socket = httpClient.newWebSocket(request, object : WebSocketListener() {
+        connection.socket = socketClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (connection.closed.isCompleted) {
                     webSocket.close(1000, "connection closed")
@@ -2078,6 +2490,13 @@ class BridgeClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (standalone != null) {
+                    handleStandaloneSocketFailure(
+                        connection, t, response,
+                        pinnedHere = exactStandaloneRelay && standalone.relayPin != null,
+                    )
+                    return
+                }
                 if (response == null && keepBondAfterPrimaryClosed(connection, null)) return
                 val status = response?.code
                 val suffix = status?.let { " HTTP $it" }.orEmpty()
@@ -2090,6 +2509,30 @@ class BridgeClient(
             }
         })
         return connection
+    }
+
+    private fun handleStandaloneSocketFailure(
+        connection: SocketConnection,
+        t: Throwable,
+        response: Response?,
+        pinnedHere: Boolean,
+    ) {
+        if (response != null) {
+            val body = runCatching { response.peekBody(4096).string() }.getOrNull()
+            val info = StandaloneErrorCode.fromHttpBody(response.code, body)
+            terminate(connection, StandaloneCandidateException(info))
+            return
+        }
+        if (StandaloneTls.isTlsFailure(t)) {
+            terminate(connection, StandaloneCandidateException(StandaloneTls.classifyTlsFailure(pinnedHere), t))
+            return
+        }
+        if (!keepBondAfterPrimaryClosed(connection, null)) {
+            terminate(
+                connection,
+                StandaloneCandidateException(StandaloneFailureInfo(StandaloneErrorCode.RELAY_UNREACHABLE), t),
+            )
+        }
     }
 
     private fun keepBondAfterPrimaryClosed(connection: SocketConnection, code: Int?): Boolean {
@@ -2309,6 +2752,10 @@ class BridgeClient(
         connection.opened.completeExceptionally(error)
         connection.aeadReady.completeExceptionally(error)
         connection.watchdog?.cancel()
+        connection.scheduleEnabled = false
+        connection.scheduler.clear()
+        connection.pumpSignal.trySend(Unit)
+        connection.pumpJob?.cancel()
         failPending(connection)
     }
 
@@ -2327,6 +2774,9 @@ class BridgeClient(
             _secureActive.value = false
         }
         connection.watchdog?.cancel()
+        connection.scheduleEnabled = false
+        connection.scheduler.clear()
+        connection.pumpJob?.cancel()
         val closeSent = runCatching { connection.socket.close(1000, "connection cleaned up") }.getOrDefault(false)
         if (!closeSent) runCatching { connection.socket.cancel() }
         terminate(connection, PathCandidateException("connection cleaned up"))
@@ -2512,6 +2962,11 @@ class BridgeClient(
         var nextDueAtMs = 0L
         var lastFetchNetworkGeneration: Long? = null
         while (currentCoroutineContext().isActive && running.get()) {
+            if (standaloneStateNow() !is StandaloneSessionState.Disabled) {
+                rendezvousCandidates = emptyList()
+                delay(rendezvousLoopTickMillis.coerceAtLeast(1_000L))
+                continue
+            }
             val now = System.currentTimeMillis()
             if (now < nextDueAtMs && !forceRendezvousRefresh.get()) {
                 withTimeoutOrNull((nextDueAtMs - now).coerceAtLeast(1L)) { rendezvousWakeups.receive() }
@@ -2672,6 +3127,9 @@ class BridgeClient(
             if (!secureSession && relayAead && autoDirectAvailable && pinnedOriginProvider?.invoke() == null) {
                 add(ProtocolV1.Capability.AUTO_DIRECT)
             }
+            if (!secureSession && standaloneStateNow() is StandaloneSessionState.Active) {
+                add(ProtocolV1.Capability.RELAY_SCHEDULE)
+            }
         }
         return JsonObject(base + ("cap" to JsonArray(offered.map { JsonPrimitive(it) })))
     }
@@ -2762,6 +3220,9 @@ class BridgeClient(
 
         private const val AEAD_HANDSHAKE_TIMEOUT_MILLIS = 10_000L
         private const val BOND_FAILURE_COOLDOWN_MS = 15_000L
+        private const val PUMP_QUANTUM_PIECES = 2
+        private const val PUMP_HIGH_WATER_BYTES = 262_144L
+        private const val PUMP_BACKPRESSURE_DELAY_MS = 15L
 
         internal fun isLocalHost(host: String): Boolean {
             val value = host.removePrefix("[").removeSuffix("]").lowercase()

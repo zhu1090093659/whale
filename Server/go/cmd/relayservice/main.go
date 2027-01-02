@@ -17,7 +17,22 @@ import (
 	"dsh/accountservice/internal/relay"
 )
 
-func main() { os.Exit(run(os.LookupEnv, os.Stdout, os.Stderr)) }
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--standalone" {
+		if err := standaloneMain(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "独立中继：", err)
+			os.Exit(1)
+		}
+		return
+	}
+	for _, arg := range os.Args[1:] {
+		if strings.HasPrefix(arg, "--standalone") {
+			fmt.Fprintln(os.Stderr, "请将 --standalone 放在首个参数位置")
+			os.Exit(1)
+		}
+	}
+	os.Exit(run(os.LookupEnv, os.Stdout, os.Stderr))
+}
 
 func run(lookup func(string) (string, bool), stdout, stderr io.Writer) int {
 	log := obs.New(stdout, stderr)

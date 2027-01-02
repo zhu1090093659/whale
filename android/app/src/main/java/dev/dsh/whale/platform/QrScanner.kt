@@ -32,7 +32,15 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-data class QrScanResult(val raw: String, val token: BootstrapToken)
+data class QrScanResult(val raw: String, val token: BootstrapToken? = null)
+
+/** Dispatches valid legacy codes plus malformed standalone-looking codes so the UI can explain the exact error. */
+internal fun shouldDispatchScannedQr(raw: String): Boolean {
+    if (raw.isBlank() || raw.length > 16_384) return false
+    if (BootstrapToken.parse(raw) != null) return true
+    val lower = raw.lowercase()
+    return "token" in lower || "relay=" in lower || "route=" in lower || "pin=" in lower || raw.trim().startsWith("{")
+}
 
 /** CameraX supplies YUV_420_888. Read only luminance, including when rows have padding. */
 internal fun decodeQrPlane(buffer: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int): String? {
@@ -58,7 +66,12 @@ internal fun decodeQrPlane(buffer: ByteBuffer, width: Int, height: Int, rowStrid
 }
 
 @Composable
-fun QrScanner(onToken: (QrScanResult) -> Unit, onError: (String) -> Unit, modifier: Modifier = Modifier) {
+fun QrScanner(
+    onToken: (QrScanResult) -> Unit,
+    onError: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    rawOnly: Boolean = false,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember { PreviewView(context) }
@@ -87,7 +100,12 @@ fun QrScanner(onToken: (QrScanResult) -> Unit, onError: (String) -> Unit, modifi
                     val plane = proxy.planes.firstOrNull() ?: return@setAnalyzer
                     val raw = decodeQrPlane(plane.buffer, proxy.width, proxy.height, plane.rowStride, plane.pixelStride)
                         ?: return@setAnalyzer
-                    val token = BootstrapToken.parse(raw) ?: return@setAnalyzer
+                    if (rawOnly) {
+                        if (raw.isBlank() || raw.length > 4096) return@setAnalyzer
+                    } else if (!shouldDispatchScannedQr(raw)) {
+                        return@setAnalyzer
+                    }
+                    val token = BootstrapToken.parse(raw)
                     if (accepted.compareAndSet(false, true)) main.execute {
                         if (!disposed.get()) currentToken.value(QrScanResult(raw, token))
                     }

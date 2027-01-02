@@ -286,12 +286,26 @@ struct SessionListView: View {
     switchedNotice = nil
     withAnimation(DS.Motion.enter(reduceMotion: reduceMotion)) { switchingHost = target }
     Task { @MainActor in
-      await model.switchHost(to: target.id)
+      let switched = await model.switchHost(to: target.id)
+      guard switched, model.activeHost?.id == target.id else {
+        // Refused (e.g. unconfirmed business writes): clear switching badge immediately and never
+        // run settle on the old store that is still live.
+        withAnimation(DS.Motion.stateChange(reduceMotion: reduceMotion)) {
+          switchingHost = nil
+        }
+        failedHostSwitch = nil
+        return
+      }
       let store = model.store
       let deadline = Date().addingTimeInterval(10)
       while !Task.isCancelled {
+        if model.activeHost?.id != target.id {
+          if switchingHost?.id == target.id { switchingHost = nil }
+          return
+        }
         if model.store !== store { return }
         if store.link.isLive {
+          guard model.activeHost?.id == target.id else { return }
           settle(target, reached: true)
           return
         }

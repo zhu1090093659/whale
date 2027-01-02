@@ -732,6 +732,9 @@ class RelayGrantBridge(
     private val log: EventLog? = null,
 ) {
     suspend fun deliverGrant(grant: String?): RelayGrantBridgeOutcome {
+        if (bridge.isStandaloneSession) {
+            return RelayGrantBridgeOutcome.NotSent(RelayGrantBridgeOutcome.Reason.CAPABILITY_MISSING)
+        }
         val token = grant?.trim().orEmpty()
         if (token.isEmpty()) return RelayGrantBridgeOutcome.NotSent(RelayGrantBridgeOutcome.Reason.GRANT_MISSING)
         if (RELAY_TIER_CAPABILITY !in bridge.hostCapabilities.value) {

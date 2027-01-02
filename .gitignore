@@ -1,6 +1,13 @@
 # Raw on-device captures carry whole frame bodies; they stay local, never committed
 docs/evidence/
 
+# Standalone relay: dedicated state belongs outside any checkout.
+identity.key
+standalone.sqlite*
+instance.lock
+standalone-acme/
+.initializing-*
+
 # Xcode build products and per-user state
 build/
 DerivedData/

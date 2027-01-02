@@ -177,6 +177,8 @@ extension OriginFailover {
   }
 
   public static func host(_ host: PairedHost, matches url: URL) -> Bool {
+    // A bare URL can never identify or rebind one route on a shared personal relay.
+    if host.hasRelayBindingMetadata { return false }
     if let own = normaliseOrigin(host.origin), sameDialHost(own, url) { return true }
     if let relay = host.relayOrigin.flatMap(normaliseOrigin), sameDialHost(relay, url) { return true }
     return false
@@ -189,6 +191,14 @@ extension OriginFailover {
   }
 
   public static func forHost(_ host: PairedHost, launched: URL? = nil, fallback: URL) -> OriginFailover {
+    if let binding = host.standaloneBinding {
+      // A launch argument never redirects a standalone binding's credentials elsewhere.
+      return OriginFailover(relay: binding.originURL, lan: host.standaloneLANOrigin, pinned: false)
+    }
+    if host.hasRelayBindingMetadata {
+      let placeholder = host.publicOrigin.flatMap(normaliseOrigin) ?? fallback
+      return OriginFailover(relay: placeholder, lan: nil, pinned: true)
+    }
     let relay = host.relayOrigin.flatMap(normaliseOrigin)
     let stored = normaliseOrigin(host.origin) ?? relay ?? fallback
     let launchPick = launched.flatMap { LaunchCache.namesSameHost($0, stored) ? $0 : nil }
@@ -207,8 +217,21 @@ extension OriginFailover {
   ) -> MainLinkPlan {
     if let active {
       let pair = forHost(active, launched: launchedOrigin, fallback: defaultOrigin)
-      let activeURL = normaliseOrigin(active.origin) ?? pair.relay
-      return MainLinkPlan(pair: pair, credentialHostID: active.id, activeOrigin: activeURL)
+      switch active.standaloneGroup {
+      case .valid(let binding):
+        return MainLinkPlan(
+          pair: pair, credentialHostID: active.id, activeOrigin: binding.originURL,
+          standalone: active.standaloneBinding, bindingBlocked: false)
+      case .invalid:
+        return MainLinkPlan(
+          pair: pair, credentialHostID: active.id, activeOrigin: pair.relay,
+          standalone: nil, bindingBlocked: true)
+      case .absent:
+        let activeURL = normaliseOrigin(active.origin) ?? pair.relay
+        return MainLinkPlan(
+          pair: pair, credentialHostID: active.id, activeOrigin: activeURL,
+          standalone: nil, bindingBlocked: false)
+      }
     }
     let stored = storedOrigin.flatMap(normaliseOrigin) ?? defaultOrigin
     let pair = OriginFailover.standard(stored: stored, relay: relayInDefaults, launched: launchedOrigin)
@@ -220,8 +243,14 @@ public struct MainLinkPlan: Equatable, Sendable {
   public let pair: OriginFailover
   public let credentialHostID: String?
   public let activeOrigin: URL
-  public init(pair: OriginFailover, credentialHostID: String?, activeOrigin: URL) {
+  public let standalone: StandaloneRelayBinding?
+  public let bindingBlocked: Bool
+  public init(
+    pair: OriginFailover, credentialHostID: String?, activeOrigin: URL,
+    standalone: StandaloneRelayBinding? = nil, bindingBlocked: Bool = false
+  ) {
     self.pair = pair; self.credentialHostID = credentialHostID; self.activeOrigin = activeOrigin
+    self.standalone = standalone; self.bindingBlocked = bindingBlocked
   }
 }
 

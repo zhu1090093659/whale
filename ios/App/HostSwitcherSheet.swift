@@ -49,6 +49,7 @@ struct HostSwitcherSheet: View {
     } message: { _ in
       Text("Forgets this pairing on this phone and removes its account backup. It does not revoke access on the Mac itself; remote revocation is in Settings › Paired devices.")
     }
+    .hostSwitchRefusalAlert(model)
   }
   private var crossDeviceSection: some View {
     let overview = model.hostOverview

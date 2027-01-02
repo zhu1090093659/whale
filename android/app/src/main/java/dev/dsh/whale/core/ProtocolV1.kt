@@ -32,6 +32,7 @@ object ProtocolV1 {
         const val APPROVALS = "approvals.v1"
         const val FRAME_DEFLATE = "frame.deflate.v1"
         const val FRAME_PACKET = "frame.packet.v1"
+        const val RELAY_SCHEDULE = "relay.schedule.v1"
         const val FORK = "session.fork.v1"
         const val COMMANDS = "commands.v1"
         const val WORKSPACE = "workspace.v1"

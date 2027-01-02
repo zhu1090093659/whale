@@ -166,8 +166,11 @@ make release-sync-dev
 | `make release-android-status` | `android-status` | 只读 | `RUN_ID=`、`WATCH=1` |
 | `make release-sync-dev` | `sync-dev` | 合本地 `main` 到本地 `dev`（工作树须干净），不推送 | — |
 | `make release-test` | `node --test` | 纯离线单测，不碰工作树文件 | — |
+| `make release-relay` | `relay-package` | 本地测试 Go 中继，交叉构建 Linux、Windows、macOS 的 amd64/arm64 单文件和 SHA-256 清单 | 不改版本、不推送、不上传 |
 
 ## 5. 踩坑速查与归属记录
+
+个人中继候选包的命令与配置见[独立中继手册](standalone-relay.md)。每次打包使用新的 `build/whale-relay-*` 目录。构建成功只证明能生成相应目标，不证明该平台实机启动或签名完成。Go 与配套宿主、iOS、Android 未完成联合验收前不公开分发，发布仍需当次确认。
 
 | 坑 / 信号 | 正确做法 | 归属记录 |
 | --- | --- | --- |

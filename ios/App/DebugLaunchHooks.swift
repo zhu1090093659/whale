@@ -91,8 +91,8 @@ enum DebugLaunchHooks {
       return
     }
     model.log.write("HOST", "switch probe: two switches fired back to back, " + "\(targets[0]) then \(targets[1])")
-    async let first: Void = model.switchHost(to: targets[0])
-    async let second: Void = model.switchHost(to: targets[1])
+    async let first = model.switchHost(to: targets[0])
+    async let second = model.switchHost(to: targets[1])
     _ = await (first, second)
     let ledgerRow = model.activeHost
     model.log.write("HOST", "switch probe result: ledger.activeID=\(model.activeHost?.id ?? "-")"

@@ -229,7 +229,9 @@ internal fun MultiHostOverviewSettingsScreen(
                     val name = host.displayName(services.hosts.hostTag(host.id))
                     ListRow(
                         title = name, icon = WhaleIcons.Host, iconHue = if (isActive) colors.accent else null,
-                        subtitle = listOfNotNull(host.origin.takeIf { management || host.alias != name },
+                        subtitle = listOfNotNull(
+                            stringResource(R.string.standalone_provider_label).takeIf { host.relayProvider == "standalone-v1" },
+                            host.configuredOrigin().takeIf { management || host.alias != name || host.relayProvider == "standalone-v1" },
                             stringResource(if (online) R.string.ops_online else R.string.ops_offline), pushLabel(push)).joinToString(" · "),
                         onClick = { healthHost = host },
                         trailing = {

@@ -27,6 +27,10 @@ data class DeviceCredential(
     val hostPublicKey: String? = null,
     val hostIdentity: String? = null,
     val securePinned: Boolean = false,
+    val relayProvider: String? = null,
+    val publicOrigin: String? = null,
+    val routeId: String? = null,
+    val relayPin: String? = null,
 )
 
 data class PinnedHostSecurity(
@@ -71,13 +75,30 @@ class CredentialStore(context: Context) : SecureSessionStore {
         sharedInstance = this
     }
 
-    fun load(origin: String? = null): DeviceCredential? {
+    fun load(
+        origin: String? = null,
+        relayProvider: String? = null,
+        publicOrigin: String? = null,
+        routeId: String? = null,
+    ): DeviceCredential? {
         sharedInstance = this
         val encrypted = preferences.getString(KEY_TOKEN, null) ?: return null
         val token = decrypt(encrypted) ?: return null
         val deviceId = preferences.getString(KEY_DEVICE_ID, null) ?: return null
         val boundOrigin = preferences.getString(KEY_ORIGIN, null)
-        if (origin != null) {
+        val storedProvider = preferences.getString(KEY_RELAY_PROVIDER, null)
+        val storedPublicOrigin = preferences.getString(KEY_PUBLIC_ORIGIN, null)
+        val storedRouteId = preferences.getString(KEY_ROUTE_ID, null)
+        val storedPin = preferences.getString(KEY_RELAY_PIN, null)
+        if (relayProvider != null) {
+            val expectedOriginKey = dev.dsh.whale.core.StandaloneOrigin.endpointComparisonKey(publicOrigin) ?: return null
+            val boundOriginKey = dev.dsh.whale.core.StandaloneOrigin.endpointComparisonKey(boundOrigin) ?: return null
+            if (storedProvider != relayProvider || storedPublicOrigin == null || storedRouteId == null || routeId == null ||
+                storedRouteId != routeId ||
+                dev.dsh.whale.core.StandaloneOrigin.endpointComparisonKey(storedPublicOrigin) != expectedOriginKey ||
+                boundOriginKey != expectedOriginKey
+            ) return null
+        } else if (origin != null) {
             val expected = runCatching { dev.dsh.whale.core.BridgeClient.normalizeOrigin(origin) }.getOrNull() ?: return null
             val normalizedBound = boundOrigin?.let { runCatching { dev.dsh.whale.core.BridgeClient.normalizeOrigin(it) }.getOrNull() }
             if (normalizedBound == null || normalizedBound != expected && !sameOfficialRelayHost(normalizedBound, expected)) return null
@@ -91,6 +112,10 @@ class CredentialStore(context: Context) : SecureSessionStore {
             hostPublicKey = pin?.hostPublicKey,
             hostIdentity = pin?.hostIdentity,
             securePinned = pin?.securePinned == true,
+            relayProvider = storedProvider,
+            publicOrigin = storedPublicOrigin,
+            routeId = storedRouteId,
+            relayPin = storedPin,
         )
         rememberLoaded(credential)
         return credential
@@ -114,6 +139,12 @@ class CredentialStore(context: Context) : SecureSessionStore {
             .putString(KEY_DEVICE_ID, credential.deviceId)
             .putString(KEY_SIGNER, credential.signerKind)
             .putString(KEY_ORIGIN, credential.origin)
+            .apply {
+                if (credential.relayProvider != null) putString(KEY_RELAY_PROVIDER, credential.relayProvider) else remove(KEY_RELAY_PROVIDER)
+                if (credential.publicOrigin != null) putString(KEY_PUBLIC_ORIGIN, credential.publicOrigin) else remove(KEY_PUBLIC_ORIGIN)
+                if (credential.routeId != null) putString(KEY_ROUTE_ID, credential.routeId) else remove(KEY_ROUTE_ID)
+                if (credential.relayPin != null) putString(KEY_RELAY_PIN, credential.relayPin) else remove(KEY_RELAY_PIN)
+            }
             .apply()
         val pin = loadPin(credential.origin, credential.deviceId, credential.hostIdentity)
         rememberLoaded(
@@ -125,15 +156,26 @@ class CredentialStore(context: Context) : SecureSessionStore {
         )
     }
 
+    /** Clears the active credential slot only; per-host trust pins and read tokens must survive host switches. */
     fun clear() {
-        preferences.edit().clear().apply()
-        loadedByToken.clear()
-        if (lastLoaded?.deviceToken != null) lastLoaded = null
+        val activeToken = preferences.getString(KEY_TOKEN, null)?.let { decrypt(it) }
+        preferences.edit()
+            .remove(KEY_TOKEN)
+            .remove(KEY_DEVICE_ID)
+            .remove(KEY_SIGNER)
+            .remove(KEY_ORIGIN)
+            .remove(KEY_RELAY_PROVIDER)
+            .remove(KEY_PUBLIC_ORIGIN)
+            .remove(KEY_ROUTE_ID)
+            .remove(KEY_RELAY_PIN)
+            .apply()
+        if (activeToken != null) loadedByToken.remove(activeToken)
+        lastLoaded = null
     }
 
     @Synchronized
     override fun loadPin(origin: String?, deviceId: String?, hostIdentity: String?): PinnedHostSecurity? =
-        findPinRecord(readPins(), origin, deviceId, hostIdentity)?.value
+        HostPinLookup.find(readPins(), origin, deviceId, hostIdentity)?.value
 
     @Synchronized
     override fun savePin(pin: PinnedHostSecurity, resetSecurePinned: Boolean): PinnedHostSecurity {
@@ -141,7 +183,7 @@ class CredentialStore(context: Context) : SecureSessionStore {
         val normalizedOrigin = normalizeOriginOrNull(pin.origin)
         val requested = pin.copy(origin = normalizedOrigin, hostPublicKey = normalizedKeyPair.first, hostIdentity = normalizedKeyPair.second)
         val records = readPins()
-        val existingEntry = findPinRecord(records, requested.origin, requested.deviceId, requested.hostIdentity)
+        val existingEntry = HostPinLookup.find(records, requested.origin, requested.deviceId, requested.hostIdentity)
         val existing = existingEntry?.value
         val existingKeyPair = HostKeyPinValidator.validated(existing?.hostPublicKey, existing?.hostIdentity)
         val mergedKeyPair = when {
@@ -166,7 +208,7 @@ class CredentialStore(context: Context) : SecureSessionStore {
         next[pinRecordKey(merged)] = merged
         writePins(next)
         lastLoaded?.let { current ->
-            if (pinMatches(current.deviceId, current.origin, current.hostIdentity, merged)) {
+            if (HostPinLookup.pinMatches(merged, current.origin, current.deviceId, current.hostIdentity)) {
                 rememberLoaded(
                     current.copy(
                         hostPublicKey = merged.hostPublicKey,
@@ -242,45 +284,6 @@ class CredentialStore(context: Context) : SecureSessionStore {
         preferences.edit().putString(KEY_PINS_JSON, root.toString()).apply()
     }
 
-    private fun findPinRecord(
-        records: Map<String, PinnedHostSecurity>,
-        origin: String?,
-        deviceId: String?,
-        hostIdentity: String?,
-    ): Map.Entry<String, PinnedHostSecurity>? {
-        var best: Map.Entry<String, PinnedHostSecurity>? = null
-        var bestScore = 0
-        val normalizedOrigin = normalizeOriginOrNull(origin)
-        for (entry in records.entries) {
-            val candidate = entry.value
-            if (hostIdentity != null && candidate.hostIdentity != null && candidate.hostIdentity != hostIdentity) continue
-            if (!deviceId.isNullOrBlank() && deviceId != "unknown" &&
-                candidate.deviceId != null && candidate.deviceId != deviceId
-            ) continue
-            var score = 0
-            if (hostIdentity != null && candidate.hostIdentity == hostIdentity) score += 4
-            val deviceMatches = !deviceId.isNullOrBlank() && deviceId != "unknown" && candidate.deviceId == deviceId
-            if (deviceMatches) score += 3
-            if (normalizedOrigin != null && candidate.origin != null &&
-                (candidate.origin == normalizedOrigin || sameOfficialRelayHost(candidate.origin, normalizedOrigin))
-            ) score += 1
-            if (score < bestScore || score == 0) continue
-            if (score > bestScore) {
-                bestScore = score
-                best = entry
-            }
-        }
-        return best
-    }
-
-    private fun pinMatches(deviceId: String, origin: String?, hostIdentity: String?, pin: PinnedHostSecurity): Boolean {
-        if (hostIdentity != null && pin.hostIdentity == hostIdentity && (pin.deviceId == null || pin.deviceId == deviceId)) return true
-        if (pin.deviceId != null && pin.deviceId == deviceId) return true
-        val left = normalizeOriginOrNull(origin)
-        val right = normalizeOriginOrNull(pin.origin)
-        return left != null && right != null && left == right
-    }
-
     private fun pinRecordKey(pin: PinnedHostSecurity): String {
         val idPart = pin.hostIdentity ?: "no-id"
         val devicePart = pin.deviceId ?: "no-device"
@@ -336,6 +339,10 @@ class CredentialStore(context: Context) : SecureSessionStore {
         private const val KEY_DEVICE_ID = "device-id"
         private const val KEY_SIGNER = "signer-kind"
         private const val KEY_ORIGIN = "origin"
+        private const val KEY_RELAY_PROVIDER = "relayProvider"
+        private const val KEY_PUBLIC_ORIGIN = "publicOrigin"
+        private const val KEY_ROUTE_ID = "routeId"
+        private const val KEY_RELAY_PIN = "relayPin"
         private const val KEY_PINS_JSON = "secure-pins-v1"
         private const val KEY_READ_TOKEN_PREFIX = "read-token-v1:"
         private const val MAX_LOADED_TOKENS = 64

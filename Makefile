@@ -8,7 +8,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-.PHONY: help test android-test android-build structure alignment check release-test release-preflight release-bump-ios release-snapshot release-ios-upload release-ios-status release-android-status release-sync-dev probe probe-relay bench measure-device
+.PHONY: help test android-test android-build structure alignment check release-test release-relay release-preflight release-bump-ios release-snapshot release-ios-upload release-ios-status release-android-status release-sync-dev probe probe-relay bench measure-device
 
 
 help:  ## 列出所有目标
@@ -37,6 +37,9 @@ release-test:  ## 发版工具离线单测：统一脚本纯逻辑 + Android 版
 	node --test scripts/release.test.mjs android/tools/release-version.test.mjs
 
 # 统一发版入口（完整步骤与授权边界见 docs/release-process.md）。推送与上传仍须当次明确授权。
+release-relay:  ## 测试并本地交叉构建个人中继候选包和 SHA-256 清单（不上传）
+	node scripts/release.mjs relay-package
+
 release-preflight:  ## 发版前只读体检：分支/版本一致性/Xcode 账号/禁链/快照安全/ASC 与 gh 连通（OFFLINE=1 跳过联网）
 	node scripts/release.mjs preflight $(if $(OFFLINE),--offline,) $(if $(ALLOW_DIRTY),--allow-dirty,)
 
