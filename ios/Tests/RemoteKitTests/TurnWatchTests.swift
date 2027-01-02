@@ -79,4 +79,18 @@ private final class WatchClock {
     deliver(s4, seq: 1, ProtocolV1.Topic.questionRequest, question(session: "A", call: "c1"))
     c4.advance(11); t4.tick(); #expect(s4.turnStall == nil)
   }
+  /// A desktop-initiated turn whose first frame is a tool call must stay a running tool,
+  /// not lose the call to a late openTurn reset.
+  @MainActor @Test func externalToolCallOpensTheTurnAndKeepsTheCall() async {
+    let c = WatchClock(), t = ManualTurnWatchTicker()
+    let s = makeTestStore(credentialVault: InMemCredentials(), readTransport: EmptyBaseline(), promptTransport: FnPromptTransport { _ in .object(["accepted": .bool(true)]) }, now: { c.now }, turnWatchTicker: t)
+    s.turnWatchInterval = .seconds(10)
+    await s.adoptLink(.live(paired: true)); await s.open(sessionID: "A")
+    #expect(!s.turnRunning)
+    deliver(s, seq: 1, ProtocolV1.Topic.sessionDelta, delta("tool-call", ["callId": .string("c1"), "name": .string("bash"), "argumentsDelta": .string("{}")]))
+    #expect((s.turnRunning, s.turnStall == nil, t.pending) == (true, true, true))
+    c.advance(11); t.tick(); #expect(s.turnStall == nil)
+    deliver(s, seq: 2, ProtocolV1.Topic.sessionDelta, delta("tool-result", ["callId": .string("c1"), "output": .string("ok")]))
+    c.advance(11); t.tick(); #expect(s.turnStall?.phase == .writing)
+  }
 }

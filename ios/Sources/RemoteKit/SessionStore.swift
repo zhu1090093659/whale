@@ -740,8 +740,9 @@ public final class SessionStore {
   private func foldSessionDelta(seq: Int, payload: JSONValue) {
     let kind = payload["kind"]?.stringValue ?? ""
     let delta = SessionDelta.parse(kind: kind, payload: payload)
-    noteTurnWatchActivity(delta)
+    // Open the turn first so the activity recorded below is not wiped by a reset openTurn.
     noteLiveTurn(for: delta)
+    noteTurnWatchActivity(delta)
     if !delta.isBufferedText { landStreamBuffer(reason: kind) }
     switch delta {
     case .text(let text):

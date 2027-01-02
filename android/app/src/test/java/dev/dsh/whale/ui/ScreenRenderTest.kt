@@ -541,10 +541,10 @@ class ScreenRenderTest(private val dark: Boolean) {
 
     @Test fun conversationMenu() {
         showConversation(fullMenu)
-        tap("会话菜单"); awaitText("搜索全部会话")
+        tap("会话菜单"); awaitText("跳转到指定回合")
         rule.onNode(hasText("归档…")).assertDoesNotExist()
         shoot("conversation-menu")
-        tapText("工具"); awaitText("定时任务")
+        tapText("工具"); awaitText("搜索全部会话")
         rule.onNode(hasText("宿主队列")).assertIsDisplayed()
         rule.onNode(hasText("定时任务")).performScrollTo().assertIsDisplayed()
         shoot("conversation-tools")

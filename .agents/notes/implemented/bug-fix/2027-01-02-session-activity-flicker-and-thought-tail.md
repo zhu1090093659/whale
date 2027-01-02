@@ -38,3 +38,7 @@ Status: implemented
 - **空白页防护。** `transcript()` 的空态判断改用 `SessionPageDerived.Value.rowCount`（布局真正使用的行数），当视图不是当前选中的会话时显示加载/无记录状态，而不是画出空列表。
 - 复验：在 iPhone 17 上打开这个长会话，用桥发提示词让主代理派子代理并流式等待，连续截 31 帧（约每 1 秒一帧）。无空白帧；回合运行时过程组保持展开并带 spinner、思考正文在窗口内随增量更新；助手消息落地后按设计收起；静默间隔里相邻帧像素差为 0（无折叠/展开交替）。
 
+## Follow-up（2027-01-02 公开快照 CI 修复）
+
+- **外部回合首帧的看门狗相位。** `foldSessionDelta` 原先先 `noteTurnWatchActivity(delta)` 再 `noteLiveTurn(for:)`；后者的 `openTurn` 会把刚记下的 `lastDeltaAt` 与工具调用清空，外部发起的回合首帧之后静默仍报 `waitingForFirstOutput`，`TurnWatchTests.storeWatchLifecycleAndSuppression` 在 GitHub Actions 上失败。改为先 `noteLiveTurn` 再记活动，首帧文本/工具调用分别保持 `writing` / `runningTool`；补 `externalToolCallOpensTheTurnAndKeepsTheCall` 钉住外部工具调用首帧。
+- **Android 会话菜单渲染测试。** `conversationMenu` 仍按旧结构在「会话」页等「搜索全部会话」，而该入口已随菜单分段移到「工具」页；测试改为先在「会话」页等「跳转到指定回合」，切「工具」页后再查「搜索全部会话」与「定时任务」。本机无 JDK 17 与 Android SDK 35，Android 单测未在本地运行。
