@@ -127,11 +127,34 @@ public struct InjectedContext: Equatable, Sendable {
     return trimmingWhitespace(text.dropFirst(frameOpen.count).dropLast(frameClose.count))
   }
   public static func isInjected(_ text: String, sourceKind: String? = nil) -> Bool {
+    if injectedKind(sourceKind) != nil {
+      let trimmed = trimmingWhitespace(text[...])
+      return !trimmed.isEmpty
+    }
+    guard startsLikeInjectedContext(text) else { return false }
     let trimmed = trimmingWhitespace(text[...])
     guard !trimmed.isEmpty else { return false }
     if skillBlock(trimmed) != nil { return true }
     if frameBody(trimmed) != nil { return true }
-    return injectedKind(sourceKind) != nil || classify(trimmed) != nil
+    return classify(trimmed) != nil
+  }
+  /// Every frame and prefix `isInjected` knows begins with `<`, `T`, `C`, `A` or `[`. The byte
+  /// scan lets ActivityLayout skip the substring work for ordinary prose; a leading non-ASCII
+  /// byte falls through so Unicode whitespace is trimmed exactly as `trimmingWhitespace` does.
+  private static func startsLikeInjectedContext(_ text: String) -> Bool {
+    for byte in text.utf8 {
+      switch byte {
+      case 0x20, 0x0A, 0x09, 0x0D: continue
+      case 0x3C, 0x54, 0x43, 0x41, 0x5B: return true
+      case 0x00...0x7F: return false
+      default:
+        // A non-ASCII character cannot start any known prefix; only Unicode whitespace can
+        // precede one, so fall through to the full check exactly then.
+        let rest = text.drop(while: { $0.isASCII && $0.isWhitespace })
+        return rest.first?.isWhitespace ?? false
+      }
+    }
+    return false
   }
   private static func nameAttribute(_ attributes: Substring) -> String? {
     guard let key = attributes.range(of: "name=\""),

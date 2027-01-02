@@ -376,32 +376,38 @@ struct SubagentDisclosure<Header: View, Details: View>: View {
   @Environment(\.widthClass) private var widthClass
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 0) {
-        Button(action: onToggle) {
-          HStack(spacing: DS.Space.s) {
-            header().dsLeading()
-            DSFoldChevron(isOpen: isExpanded).accessibilityHidden(true)
-          }
-          .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.s)
-          .frame(minHeight: DS.Metric.tapTarget).contentShape(Rectangle())
+      Button(action: onToggle) {
+        HStack(spacing: DS.Space.s) {
+          header().dsLeading()
+          DSFoldChevron(isOpen: isExpanded).accessibilityHidden(true)
         }
-        .buttonStyle(.plain).multilineTextAlignment(.leading)
-        .accessibilityValue(isExpanded ? String(localized: "expanded") : String(localized: "collapsed"))
-        .accessibilityHint(isExpanded ? String(localized: "Collapse") : String(localized: "Expand"))
-        .accessibilityIdentifier(identifier)
-        if let peerID, !peerID.isEmpty, let onOpenPeer {
-          DSIconButton(icon: .openNewWindow, accessibilityLabel: "Open the other session") { onOpenPeer(peerID) }
-            .accessibilityIdentifier("\(identifier)-open-peer")
-        }
+        .frame(minHeight: DS.Metric.tapTarget).contentShape(Rectangle())
       }
+      .buttonStyle(.plain).multilineTextAlignment(.leading)
+      .accessibilityValue(isExpanded ? String(localized: "expanded") : String(localized: "collapsed"))
+      .accessibilityHint(isExpanded ? String(localized: "Collapse") : String(localized: "Expand"))
+      .accessibilityIdentifier(identifier)
       if isExpanded {
-        details().dsLeading().padding(.horizontal, DS.Space.m).padding(.bottom, DS.Space.m)
-          .contentShape(Rectangle()).onTapGesture(perform: onToggle)
+        VStack(alignment: .leading, spacing: 0) {
+          details().dsLeading()
+          if let peerID, !peerID.isEmpty, let onOpenPeer {
+            Button { onOpenPeer(peerID) } label: {
+              HStack(spacing: DS.Space.xs) {
+                Text("Open the other session").font(DS.Typography.l3)
+                DSGlyph(.navArrowRight, size: 12).accessibilityHidden(true)
+              }
+              .foregroundStyle(DSColor.accentText)
+              .frame(minHeight: DS.Metric.tapTarget, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("\(identifier)-open-peer")
+          }
+        }
+        .padding(.leading, DS.Metric.statusSlot + DS.Space.s)
+        .padding(.bottom, DS.Space.s)
       }
     }
     .frame(maxWidth: DS.Metric.contentColumn(for: widthClass), alignment: .leading)
-    .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: onToggle).accessibilityHidden(true) }
-    .dsContentSurface(DS.Radius.card)
     .animation(DS.Motion.enter(reduceMotion: reduceMotion), value: isExpanded)
   }
 }
@@ -414,8 +420,6 @@ struct SubagentThreadView: View {
   var onOpenPeer: ((String) -> Void)?
   let onToggle: () -> Void
   @Environment(AppModel.self) private var model
-  private static let textInset = DS.Metric.statusSlot + DS.Space.s
-  private static let childInset = textInset - DS.Space.m
   private var title: String { subagentTitle(thread.childID, in: model.store, label: thread.label) }
   var body: some View {
     SubagentDisclosure(
@@ -424,24 +428,25 @@ struct SubagentThreadView: View {
     ) {
       VStack(alignment: .leading, spacing: DS.Space.xxs) {
         HStack(alignment: .firstTextBaseline, spacing: DS.Space.s) {
-          markSlot(DSGlyph(.group, size: 13) .foregroundStyle(DSColor.tertiaryLabel))
-          .dsOpticalMark(.l2)
-          Text("Subagent run").font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).lineLimit(1)
-          Text(title).font(DS.Typography.l2)
-            .foregroundStyle(thread.state == .failed ? DSColor.danger : DSColor.supporting).lineLimit(1).truncationMode(.middle)
-            .layoutPriority(1).dsLeading()
-        }
-        HStack(alignment: .firstTextBaseline, spacing: DS.Space.s) {
           markSlot(RunStateDot(state: thread.state, size: .small, isKnownRunning: isKnownRunning))
             .dsOpticalMark(.l4)
-          if let mode = thread.mode, !mode.isEmpty { Text(mode) }
-          Text(NSLocalizedString(thread.state.rawValue, comment: ""))
-          Spacer(minLength: DS.Space.xs)
-          Text(summaryLine)
+          Text(title).font(DS.Typography.l2)
+            .foregroundStyle(thread.state == .failed ? DSColor.danger : DSColor.onSurface).lineLimit(1).truncationMode(.middle)
+            .layoutPriority(1).dsLeading()
+          Text(NSLocalizedString(thread.state.rawValue, comment: "")).font(DS.Typography.l4)
+            .foregroundStyle(DSColor.tertiaryLabel).lineLimit(1)
         }
-        .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).lineLimit(1).dsLeading()
+        HStack(alignment: .firstTextBaseline, spacing: DS.Space.xs) {
+          if let mode = thread.mode, !mode.isEmpty {
+            Text(mode)
+            Text(verbatim: "·")
+          }
+          Text(summaryLine).lineLimit(1)
+        }
+        .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+        .padding(.leading, DS.Metric.statusSlot + DS.Space.s)
         if let notice, !notice.isEmpty {
-          DSMarkdown(notice, level: .l4).foregroundStyle(DSColor.secondaryLabel).padding(.leading, Self.textInset)
+          DSMarkdown(notice, level: .l4).foregroundStyle(DSColor.secondaryLabel)
         }
       }
       .accessibilityElement(children: .combine).accessibilityLabel(accessibilityLabel)
@@ -469,17 +474,14 @@ struct SubagentThreadView: View {
           TranscriptRow(item: item, isCompact: true)
         }
       }
-      .padding(.leading, Self.childInset)
     } else if thread.replies.isEmpty {
       Text("Nothing from this agent yet.").font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).dsLeading()
-        .padding(.leading, Self.textInset)
     } else {
       VStack(alignment: .leading, spacing: DS.Space.s) {
         ForEach(thread.replies) { row in
           threadRow(row)
         }
       }
-      .padding(.leading, Self.textInset)
     }
   }
   private func threadRow(_ row: SubagentThreadRow) -> some View {

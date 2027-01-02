@@ -741,6 +741,7 @@ public final class SessionStore {
     let kind = payload["kind"]?.stringValue ?? ""
     let delta = SessionDelta.parse(kind: kind, payload: payload)
     noteTurnWatchActivity(delta)
+    noteLiveTurn(for: delta)
     if !delta.isBufferedText { landStreamBuffer(reason: kind) }
     switch delta {
     case .text(let text):
@@ -1329,6 +1330,23 @@ public final class SessionStore {
     streamIndex.settleStreamingRows(in: &transcript)
     if let owner = rowsOwnerSessionID, let index = sessions.firstIndex(where: { $0.id == owner && $0.agentRunning }) {
       sessions[index].agentRunning = false
+    }
+  }
+  /// A streaming delta for the open session is proof its turn is running, even when this phone
+  /// did not send the prompt (a desktop client, the bridge, or a subagent report). Without it
+  /// `turnRunning` stays false for such turns, so the live process group never auto-expands and
+  /// its thought window never follows the tail.
+  private func noteLiveTurn(for delta: SessionDelta) {
+    switch delta {
+    case .text, .reasoning, .toolCall, .toolResult:
+      guard !turnRunning else { return }
+      turnRunning = true
+      busy = true
+      turnActivity.openTurn(at: now())
+      syncTurnWatch()
+      titleReaskedAtTurnEnd = nil
+    default:
+      break
     }
   }
 
@@ -3393,6 +3411,8 @@ public final class SessionStore {
   public var unanchoredThreads: [SubagentThread] {
     threadAnchors.unanchored(threads.threads, in: transcript, revision: transcriptWrites)
   }
+  /// Increases on every write to `transcript`; a cache key for values derived from the rows.
+  public var transcriptRevision: UInt64 { transcriptWrites }
   @ObservationIgnored private var transcriptWrites: UInt64 = 0
   @ObservationIgnored private var threadAnchors = ThreadAnchors()
   public func threadNotice(for childID: String) -> String? { threadNotices[childID] }

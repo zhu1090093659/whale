@@ -698,10 +698,10 @@ internal fun SessionDetailPane(
             onDismiss = { activeSheet = null },
             chat = {
                 ListRow(stringResource(R.string.session_jump_to_turn), onClick = { activeSheet = DetailSheet.TURNS }, icon = WhaleIcons.Turn)
-                ListRow(stringResource(R.string.session_files), onClick = { activeSheet = DetailSheet.FILES }, icon = WhaleIcons.Context)
                 ListRow(stringResource(R.string.session_review_changes), onClick = { activeSheet = DetailSheet.CHANGES }, icon = WhaleIcons.EditFile)
-                if (state.searchSupported) ListRow(stringResource(R.string.ops_search_all_sessions), onClick = { activeSheet = DetailSheet.GLOBAL_SEARCH }, icon = WhaleIcons.Search)
                 ListRow(stringResource(R.string.session_topic_threads), onClick = { activeSheet = DetailSheet.TOPIC_THREADS }, icon = WhaleIcons.Thread)
+                ListRow(stringResource(R.string.session_subagent_runs), onClick = { activeSheet = DetailSheet.THREADS }, icon = WhaleIcons.Agent)
+                ListRow(stringResource(R.string.session_background_jobs), onClick = { activeSheet = DetailSheet.JOBS }, icon = WhaleIcons.Jobs)
                 ListRow(
                     title = stringResource(R.string.session_context_blocks_label, contextBlockModeDisplayName(contextMode)),
                     icon = WhaleIcons.Context,
@@ -709,9 +709,9 @@ internal fun SessionDetailPane(
                 )
             },
             tools = {
+                ListRow(stringResource(R.string.session_files), onClick = { activeSheet = DetailSheet.FILES }, icon = WhaleIcons.Context)
+                if (state.searchSupported) ListRow(stringResource(R.string.ops_search_all_sessions), onClick = { activeSheet = DetailSheet.GLOBAL_SEARCH }, icon = WhaleIcons.Search)
                 if (state.queueSupported) ListRow(stringResource(R.string.ops_host_queue), onClick = { activeSheet = null; scope.launch { sessionStore.refreshQueue(sessionId) } }, icon = WhaleIcons.Queued)
-                ListRow(stringResource(R.string.session_subagent_runs), onClick = { activeSheet = DetailSheet.THREADS }, icon = WhaleIcons.Agent)
-                ListRow(stringResource(R.string.session_background_jobs), onClick = { activeSheet = DetailSheet.JOBS }, icon = WhaleIcons.Jobs)
                 SessionOpsToolbarMenuItems(capabilities = state.effectiveCapabilities, onSelect = { activeSheet = null; activeSessionOps = it })
             },
             manage = {

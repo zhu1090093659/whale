@@ -1,18 +1,22 @@
 import MarkdownUI
 import RemoteKit
 import SwiftUI
+import UIKit
 struct DSProseBlocksView: View {
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   private let pieces: [Piece]
   private let level: DSMarkdown.Level
+  private let color: UIColor
   private let onQuote: (ProseQuoteAction, String) -> Void
   init(
     _ markdown: String,
     level: DSMarkdown.Level,
     streaming: Bool = false,
+    color: UIColor = .label,
     onQuote: @escaping (ProseQuoteAction, String) -> Void
   ) {
     self.level = level
+    self.color = color
     self.onQuote = onQuote
     self.pieces = streaming
       ? Self.streamingPieces(for: markdown)
@@ -155,14 +159,14 @@ struct DSProseBlocksView: View {
   }
   @ViewBuilder private func content(_ piece: Piece) -> some View {
     switch piece.block.kind {
-    case .proseRun: DSProseRunView(run: piece.run, level: level, onQuote: onQuote)
+    case .proseRun: DSProseRunView(run: piece.run, level: level, color: color, onQuote: onQuote)
     case .codeBlock, .table:
       Markdown(piece.block.source)
         .markdownTextStyle {
           FontSize(ProseRunText.baseSize(level, dynamicTypeSize))
           FontWeight(level.proseSwiftUIWeight)
         }
-        .markdownTheme(.ds).tint(DSColor.accentText).dsLeading()
+        .markdownTheme(.ds).tint(DSColor.accentText).foregroundStyle(Color(color)).dsLeading()
     }
   }
   private struct Piece {

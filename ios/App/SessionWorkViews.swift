@@ -1,6 +1,7 @@
 import Iconoir
 import RemoteKit
 import SwiftUI
+import UIKit
 
 enum SessionWorkPanel: Identifiable, Equatable {
   case activity(String), files, changes
@@ -72,11 +73,12 @@ struct SessionChecklist: View {
   }
 }
 
-/// Single thoughts stream downwards; step lists put new steps at the top. Follow only the live edge.
+/// Live content appends at the bottom; the window follows that edge and pauses while the operator
+/// scrolls up. Keeping the chronological order leaves earlier steps in place while the newest step
+/// grows, so streaming reads as a downward flow instead of a reordered list.
 struct ActivityWindow<Content: View>: View {
   let running: Bool
   @Binding var follows: ScrollFollow
-  var newestStepID: UUID? = nil
   @ViewBuilder var content: () -> Content
   @Environment(\.widthClass) private var widthClass
   @Namespace private var liveEdge
@@ -86,22 +88,18 @@ struct ActivityWindow<Content: View>: View {
 
   var body: some View {
     let limit = DS.Metric.liveThoughtHeight(for: widthClass)
-    let newestFirst = newestStepID != nil
-    let anchor: UnitPoint = newestFirst ? .top : .bottom
     ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
-          if newestFirst { Color.clear.frame(height: DS.Space.xxs).id(liveEdge) }
           content()
-          if !newestFirst { Color.clear.frame(height: DS.Space.xxs).id(liveEdge) }
+          Color.clear.frame(height: DS.Space.xxs).id(liveEdge)
         }
       }
       .frame(height: min(limit, contentHeight ?? limit))
       .scrollBounceBehavior(.basedOnSize)
-      .defaultScrollAnchor(running ? anchor : .top, for: .initialOffset)
+      .defaultScrollAnchor(running ? .bottom : .top, for: .initialOffset)
       .onScrollGeometryChange(for: Bool.self) { geometry in
-        if newestFirst { return geometry.contentOffset.y + geometry.contentInsets.top <= 16 }
-        return geometry.contentOffset.y >= geometry.contentSize.height - geometry.containerSize.height - 16
+        geometry.contentOffset.y >= geometry.contentSize.height - geometry.containerSize.height - 16
       } action: { _, value in
         atLiveEdge = value
         follows.reconcile(atTail: value, operatorMoving: operatorMoving)
@@ -110,13 +108,10 @@ struct ActivityWindow<Content: View>: View {
         operatorMoving = phase == .interacting || phase == .decelerating
         follows.reconcile(atTail: atLiveEdge, operatorMoving: operatorMoving)
       }
-      .onChange(of: newestStepID) {
-        if running && follows.followsTail && !operatorMoving { proxy.scrollTo(liveEdge, anchor: anchor) }
-      }
       .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
         guard height > 0 else { return }
         contentHeight = height
-        if running && follows.followsTail && !operatorMoving { proxy.scrollTo(liveEdge, anchor: anchor) }
+        if running && follows.followsTail && !operatorMoving { proxy.scrollTo(liveEdge, anchor: .bottom) }
       }
     }
   }
@@ -153,42 +148,43 @@ struct ActivitySummary: View {
     return activity.members.first
   }
   private var expanded: Bool { activity.isExpanded(in: choices) }
+  private var hasFailure: Bool {
+    activity.members.contains(where: { $0.isError || $0.card?.status == .failed })
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: DS.Space.s) {
-        Button {
-          if !expanded { follows.follow() }
-          activity.setExpanded(!expanded, in: &choices)
-        } label: {
-          HStack(spacing: DS.Space.s) {
-            if activity.isRunning && (!expanded || singleThought != nil) {
-              ProgressView().controlSize(.mini)
-            } else { DSGlyph(.bookStack) }
-            Text(label).font(DS.Typography.l2).lineLimit(1)
-            if activity.members.contains(where: { $0.isError || $0.card?.status == .failed }) {
-              DSGlyph(.warningTriangle, size: 14).foregroundStyle(DSColor.danger).accessibilityLabel(Text("failed"))
-            }
-            DSFoldChevron(isOpen: expanded, tone: .tertiaryLabel).accessibilityHidden(true)
+      Button {
+        if !expanded { follows.follow() }
+        activity.setExpanded(!expanded, in: &choices)
+      } label: {
+        HStack(spacing: DS.Space.s) {
+          if activity.isRunning && (!expanded || singleThought != nil) {
+            ProgressView().controlSize(.mini)
+          } else { DSGlyph(.bookStack) }
+          Text(label).font(DS.Typography.l2).lineLimit(1)
+          if hasFailure {
+            DSGlyph(.warningTriangle, size: 14).foregroundStyle(DSColor.danger).accessibilityLabel(Text("failed"))
           }
-          .foregroundStyle(DSColor.secondaryLabel)
-          .frame(maxWidth: .infinity, minHeight: DS.Metric.tapTarget, alignment: .leading).contentShape(Rectangle())
+          Spacer(minLength: DS.Space.s)
+          DSFoldChevron(isOpen: expanded, tone: .tertiaryLabel).accessibilityHidden(true)
         }
-        .buttonStyle(.plain).accessibilityValue(Text(status))
-        .accessibilityHint(expanded ? String(localized: "Collapse") : String(localized: "Expand"))
-        DSIconButton(
-          icon: .openNewWindow, accessibilityLabel: String(localized: "Open full activity: \(label)"),
-          tint: DSColor.secondaryLabel, action: open
-        )
+        .foregroundStyle(DSColor.secondaryLabel)
+        .frame(minHeight: DS.Metric.tapTarget).contentShape(Rectangle())
       }
+      .buttonStyle(.plain).accessibilityValue(Text(status))
+      .accessibilityHint(expanded ? String(localized: "Collapse") : String(localized: "Expand"))
       if expanded {
-        ActivityWindow(running: activity.isRunning, follows: $follows,
-                       newestStepID: singleThought == nil ? activity.members.last?.id : nil) {
+        ActivityWindow(running: activity.isRunning, follows: $follows) {
           if let thought = singleThought {
-            DSMarkdown(thought.text, level: .l2).dsLeading()
+            DSProseBlocksView(
+              thought.text, level: .l3, streaming: thought.streaming,
+              color: UIColor(DSColor.secondaryLabel)
+            ) { _, _ in }
+            .dsLeading()
           } else {
-            ForEach(activity.members.reversed()) { item in
+            ForEach(activity.members) { item in
               ActivityStep(
-                item: item, sessionID: sessionID, last: item.id == activity.members.first?.id,
+                item: item, sessionID: sessionID, last: item.id == activity.members.last?.id,
                 active: activity.liveIDs.contains(item.id), singleInlineStep: activity.members.count == 1,
                 keepOpen: {
                   follows.leave()
@@ -199,6 +195,16 @@ struct ActivitySummary: View {
           }
         }
         .accessibilityIdentifier(singleThought == nil ? "activity-window" : "live-thought-window")
+        Button(action: open) {
+          HStack(spacing: DS.Space.xs) {
+            Text("Open full activity").font(DS.Typography.l3)
+            DSGlyph(.navArrowRight, size: 12).accessibilityHidden(true)
+          }
+          .foregroundStyle(DSColor.accentText)
+          .frame(minHeight: DS.Metric.tapTarget, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(String(localized: "Open full activity: \(label)")))
       }
     }
     .onChange(of: activity.id, initial: true) {
@@ -219,8 +225,8 @@ struct ActivitySheet: View {
     NavigationStack {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
-          ForEach(activity.members.reversed()) { item in
-            ActivityStep(item: item, sessionID: sessionID, last: item.id == activity.members.first?.id,
+          ForEach(activity.members) { item in
+            ActivityStep(item: item, sessionID: sessionID, last: item.id == activity.members.last?.id,
                          active: activity.liveIDs.contains(item.id))
               .contextMenu {
                 if let seq = item.seq {
@@ -274,10 +280,10 @@ private struct ActivityStep: View {
               .frame(width: DS.Metric.statusSlot).padding(.top, DS.Space.xs)
             VStack(alignment: .leading, spacing: DS.Space.xs) {
               if !singleInlineStep || item.card == nil || item.card?.kind == .other || summary.isEmpty {
-                Text(label).font(DS.Typography.l3)
+                Text(label).font(DS.Typography.l3).foregroundStyle(DSColor.secondaryLabel)
               }
               if !expanded || item.card != nil {
-                Text(summary).font(DS.Typography.l2).foregroundStyle(item.card == nil ? DSColor.secondaryLabel : DSColor.onSurface)
+                Text(summary).font(DS.Typography.l3).foregroundStyle(item.card == nil ? DSColor.secondaryLabel : DSColor.onSurface)
                   .lineLimit(item.card?.kind == .command ? 8 : 2)
               }
               if !active && item.card?.status == .running {
@@ -290,7 +296,7 @@ private struct ActivityStep: View {
             if let timing = item.timing {
               Text(JobElapsed.text((timing.completedAt - timing.startedAt) / 1000)).font(DS.Typography.l4)
             }
-            DSGlyph(expanded ? .navArrowDown : .navArrowRight, size: 13).padding(.top, DS.Space.xs)
+            DSFoldChevron(isOpen: expanded, tone: .tertiaryLabel).padding(.top, DS.Space.xs).accessibilityHidden(true)
           }
           .multilineTextAlignment(.leading).frame(minHeight: DS.Metric.tapTarget).contentShape(Rectangle())
         }
@@ -321,7 +327,12 @@ private struct ActivityStep: View {
           if case .image(let ref) = block { model.store.requestToolImage(sessionID: sessionID, path: ref.path) }
         }
       }
-    } else if item.kind == .reasoning || item.kind == .assistant {
+    } else if item.kind == .reasoning {
+      DSProseBlocksView(
+        item.text, level: .l3, streaming: item.streaming,
+        color: UIColor(DSColor.secondaryLabel)
+      ) { _, _ in }
+    } else if item.kind == .assistant {
       DSMarkdown(item.text)
     } else {
       Text(item.displayText).font(DS.Typography.l3.monospaced()).textSelection(.enabled).dsMultiline()

@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 public struct OffloadedImage: Equatable, Sendable {
   public let path: String
@@ -30,12 +35,13 @@ public enum MessageSegment: Equatable, Sendable {
 }
 
 public enum OffloadedImages {
+  static let imageMarker = "<type>image</type>"
   private static let pattern = try! NSRegularExpression(
     pattern: "<path>(?<path>[^<]*)</path>\\s*<type>image</type>\\s*<content>\\s*(?<body>[^<]*?)\\s*</content>",
     options: []
   )
   public static func segments(of body: String) -> [MessageSegment] {
-    guard body.contains("<type>image</type>") else { return [.text(body)] }
+    guard mentionsImage(body) else { return [.text(body)] }
     let full = NSRange(body.startIndex..<body.endIndex, in: body)
     var segments: [MessageSegment] = []
     var cursor = body.startIndex
@@ -51,6 +57,20 @@ public enum OffloadedImages {
     }
     if cursor < body.endIndex { appendText(String(body[cursor...]), into: &segments) }
     return segments.isEmpty ? [.text(body)] : segments
+  }
+  /// Whether `body` can hold an offloaded image block. Activity grouping calls this for every row
+  /// on every layout pass, so the marker search runs over contiguous UTF-8 bytes and falls back to
+  /// `String.contains` only when the storage is not contiguous.
+  public static func mentionsImage(_ body: String) -> Bool {
+    guard body.utf8.count >= imageMarker.utf8.count else { return false }
+    let needle = Array(imageMarker.utf8)
+    let found = body.utf8.withContiguousStorageIfAvailable { buffer -> Bool in
+      guard let base = buffer.baseAddress else { return false }
+      return needle.withUnsafeBufferPointer { pattern in
+        memmem(base, buffer.count, pattern.baseAddress, pattern.count) != nil
+      }
+    }
+    return found ?? body.contains(imageMarker)
   }
   private static func appendText(_ text: String, into segments: inout [MessageSegment]) {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

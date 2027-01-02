@@ -44,6 +44,16 @@ image/jpeg image, 1600x1000 px, 93031 bytes
     #expect(OffloadedImages.segments(of: body) == [.text(body)])
   }
   @Test("ordinary prose is untouched") func proseOnly() { #expect(OffloadedImages.segments(of: "ship it") == [.text("ship it")]) }
+  @Test("marker detection agrees with a plain search") func markerAgrees() {
+    let samples = [
+      "", "ship it", "<type>image</type>", "a<type>image</type>b", "<type>image",
+      "<type>file</type>", String(repeating: "x", count: 64) + "<type>image</type>",
+      String(repeating: "思", count: 32) + "<type>image</type>",
+    ]
+    for sample in samples {
+      #expect(OffloadedImages.mentionsImage(sample) == sample.contains("<type>image</type>"))
+    }
+  }
   @Test("a placeholder missing its facts still names the file") func emptyFacts() {
     let body = """
     <path>/tmp/shot.png</path>

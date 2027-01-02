@@ -564,7 +564,7 @@ class ScreenRenderTest(private val dark: Boolean) {
         shoot("conversation-tools-short-en")
         tapText("Manage"); awaitText("Archive…")
         rule.onNode(hasText("Archive…")).performScrollTo().assertIsDisplayed()
-        tapText("Chat"); awaitText("Session files")
+        tapText("Tools"); awaitText("Session files")
         tapText("Session files"); rule.waitForIdle()
         rule.onNode(hasText("Jump to a turn")).assertDoesNotExist()
     }

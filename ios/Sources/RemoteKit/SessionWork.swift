@@ -91,7 +91,11 @@ public struct TranscriptActivityRun: Sendable, Identifiable {
   public let id: String
   public let members: [TranscriptItem]
   public let liveIDs: Set<UUID>
-  public var isRunning: Bool { members.contains { liveIDs.contains($0.id) } }
+  /// The run sits in the unfinished tail of a running turn. It stays open between deltas even
+  /// when no member is momentarily streaming or waiting on a tool, so the group does not
+  /// collapse and re-expand while a turn is still going.
+  public let tailActive: Bool
+  public var isRunning: Bool { tailActive || members.contains { liveIDs.contains($0.id) } }
 
   // A thought can gain a call ID, and a later snapshot can replace its local row ID.
   public func isExpanded(in choices: [String: Bool]) -> Bool {
@@ -117,6 +121,7 @@ public struct ActivityLayout: Sendable {
   ) {
     // Assistant prose is always chat content. Only live process rows in the current unfinished phase animate.
     var live = Set<UUID>()
+    var tailPhaseIDs = Set<UUID>()
     var tail = turnActive
     var lastTurn: Int?
     for row in rows.reversed() where row.delivery == nil {
@@ -124,7 +129,10 @@ public struct ActivityLayout: Sendable {
         tail = false
       }
       lastTurn = row.turn ?? lastTurn
-      if tail && (row.streaming || row.card?.status == .running) { live.insert(row.id) }
+      if tail {
+        tailPhaseIDs.insert(row.id)
+        if row.streaming || row.card?.status == .running { live.insert(row.id) }
+      }
       if row.kind == .assistant { tail = false }
     }
     var visible: [TranscriptItem] = []
@@ -136,7 +144,10 @@ public struct ActivityLayout: Sendable {
       guard let head = current.first else { return }
       visible.append(head)
       let call = current.first { !$0.callID.isEmpty }?.callID
-      runs[head.id] = TranscriptActivityRun(id: call.map { "call/" + $0 } ?? head.id.uuidString, members: current, liveIDs: live)
+      runs[head.id] = TranscriptActivityRun(
+        id: call.map { "call/" + $0 } ?? head.id.uuidString,
+        members: current, liveIDs: live,
+        tailActive: current.contains { tailPhaseIDs.contains($0.id) })
       for member in current.dropFirst() { anchors[member.id] = head.id }
       current.removeAll(keepingCapacity: true)
       groupTurn = nil
@@ -151,7 +162,7 @@ public struct ActivityLayout: Sendable {
       let pendingQuestion = row.card?.kind == .question && (questionCalls.contains(row.callID)
         || (row.card?.status == .running && !questionCalls.isEmpty))
       if !process || boundaries.contains(row.id) || row.task != nil || row.jobNotice != nil || row.delivery != nil
-          || !row.attachmentList.isEmpty || row.text.contains("<type>image</type>")
+          || !row.attachmentList.isEmpty || OffloadedImages.mentionsImage(row.text)
           || row.card?.name == "ui.present" || pendingQuestion {
         flush()
         visible.append(row)

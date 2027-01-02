@@ -9,6 +9,7 @@ enum ProseQuoteAction {
 struct DSProseRunView: UIViewRepresentable {
   let run: ProseRunSnapshot
   let level: DSMarkdown.Level
+  var color: UIColor = .label
   let onQuote: (ProseQuoteAction, String) -> Void
   @Environment(\.dynamicTypeSize) private var typeSize
   func makeCoordinator() -> Coordinator { Coordinator() }
@@ -30,10 +31,10 @@ struct DSProseRunView: UIViewRepresentable {
   }
   func updateUIView(_ view: ProseTextView, context: Context) {
     context.coordinator.onQuote = onQuote
-    let key = ProseRunText.Key(run: run, level: level, typeSize: typeSize)
+    let key = ProseRunText.Key(run: run, level: level, typeSize: typeSize, color: color)
     guard context.coordinator.key != key else { return }
     context.coordinator.key = key
-    view.attributedText = ProseRunText.build(run, level: level, typeSize: typeSize).text
+    view.attributedText = ProseRunText.build(run, level: level, typeSize: typeSize, color: color).text
     view.setNeedsLayout()
   }
   func sizeThatFits(_ proposal: ProposedViewSize, uiView: ProseTextView, context: Context) -> CGSize? {
@@ -153,6 +154,7 @@ enum ProseRunText {
     let run: ProseRunSnapshot
     let level: DSMarkdown.Level
     let typeSize: DynamicTypeSize
+    let color: UIColor
   }
   struct Built {
     let text: NSAttributedString
@@ -180,15 +182,14 @@ enum ProseRunText {
     case .thematicBreak: return (DS.Space.m, DS.Space.m)
     }
   }
-  static func build(_ snapshot: ProseRunSnapshot, level: DSMarkdown.Level, typeSize: DynamicTypeSize) -> Built {
-    if let plain = snapshot.plainParagraphs { return buildPlain(plain, level: level, typeSize: typeSize) }
-    return build(snapshot.paragraphs, level: level, typeSize: typeSize)
+  static func build(_ snapshot: ProseRunSnapshot, level: DSMarkdown.Level, typeSize: DynamicTypeSize, color: UIColor = .label) -> Built {
+    if let plain = snapshot.plainParagraphs { return buildPlain(plain, level: level, typeSize: typeSize, color: color) }
+    return build(snapshot.paragraphs, level: level, typeSize: typeSize, color: color)
   }
-  static func buildPlain(_ paragraphs: [String], level: DSMarkdown.Level, typeSize: DynamicTypeSize) -> Built {
+  static func buildPlain(_ paragraphs: [String], level: DSMarkdown.Level, typeSize: DynamicTypeSize, color: UIColor = .label) -> Built {
     guard !paragraphs.isEmpty else { return Built(text: NSAttributedString(), top: 0, bottom: 0) }
     let base = baseSize(level, typeSize)
     let textFont = font(base, level.proseWeight)
-    let color = UIColor.label
     let lineSpacing = 0.15 * base
     let firstStyle = NSMutableParagraphStyle()
     firstStyle.lineSpacing = lineSpacing
@@ -213,10 +214,9 @@ enum ProseRunText {
     }
     return Built(text: output, top: 0, bottom: DS.Space.m)
   }
-  static func build(_ paragraphs: [ProseParagraph], level: DSMarkdown.Level, typeSize: DynamicTypeSize) -> Built {
+  static func build(_ paragraphs: [ProseParagraph], level: DSMarkdown.Level, typeSize: DynamicTypeSize, color: UIColor = .label) -> Built {
     let base = baseSize(level, typeSize)
     let weight = level.proseWeight
-    let color = UIColor.label
     let output = NSMutableAttributedString()
     var previous: ProseParagraph?
     var previousLineSpacing: CGFloat = 0

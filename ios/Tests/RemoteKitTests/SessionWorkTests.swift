@@ -123,6 +123,21 @@ import Testing
     #expect(answered.runs[ask.id]?.members.count == 1)
   }
 
+  @Test func activeTurnKeepsTheTailRunRunningBetweenDeltas() throws {
+    let call = TranscriptItem(kind: .toolCall, text: "{}", callID: "c1",
+                              card: ToolCard(name: "bash", summary: "ls", status: .ok), turn: 1)
+    let result = TranscriptItem(kind: .toolResult, text: "done", callID: "c1", turn: 1)
+    let running = ActivityLayout(rows: [call, result], boundaries: [], context: .folded, turnActive: true)
+    let run = try #require(running.runs[call.id])
+    #expect(run.isRunning)
+    #expect(running.liveIDs.isEmpty)
+    let reply = TranscriptItem(kind: .assistant, text: "answer", turn: 1)
+    let answered = ActivityLayout(rows: [call, result, reply], boundaries: [], context: .folded, turnActive: true)
+    #expect(answered.runs[call.id]?.isRunning == false)
+    let ended = ActivityLayout(rows: [call, result], boundaries: [], context: .folded)
+    #expect(ended.runs[call.id]?.isRunning == false)
+  }
+
   @Test func imDeliveredUserPromptStaysInMainTimelineAsPersonBubble() {
     let imText = """
       <im-chat key="lark:cli_x|oc_y" source="im-connector:bot-1" type="direct" />
