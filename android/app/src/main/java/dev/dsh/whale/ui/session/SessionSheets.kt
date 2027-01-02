@@ -76,6 +76,7 @@ import dev.dsh.whale.session.DeepLink
 import dev.dsh.whale.session.SessionStore
 import dev.dsh.whale.session.model.ComposerSupport
 import dev.dsh.whale.session.model.JobScope
+import dev.dsh.whale.session.model.JobView
 import dev.dsh.whale.session.model.JobsAvailability
 import dev.dsh.whale.session.model.PendingInbox
 import dev.dsh.whale.session.model.SessionCreateOutcome
@@ -93,6 +94,8 @@ import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.SecondaryButton
 import dev.dsh.whale.ui.components.WhaleSheet
 import dev.dsh.whale.ui.components.WhaleTextField
+import dev.dsh.whale.ui.ops.JobLabelDetail
+import dev.dsh.whale.ui.ops.jobSummary
 import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -991,23 +994,7 @@ internal fun JobsSheet(
                         )
                     }
                 }
-                items(items = state.jobs.jobs, key = { it.id }) { job ->
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(job.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                RunDot(statusColorForWord(jobStatusColorRole(job.status)))
-                                Text(jobStatusDisplayText(job.status), style = MaterialTheme.typography.labelMedium, color = statusColorForWord(jobStatusColorRole(job.status)))
-                                if (job.kind.isNotBlank()) RowMetaText(job.kind)
-                                formatElapsed(job.elapsedMillis(now))?.let { RowMetaText(it) }
-                            }
-                        }
-                    }
-                }
+                items(items = state.jobs.jobs, key = { it.id }) { job -> JobSummaryRow(job, now) }
             }
             item(key = "jobs-foot") {
                 Text(
@@ -1018,6 +1005,29 @@ internal fun JobsSheet(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun JobSummaryRow(job: JobView, now: Long) {
+    var expanded by remember(job.id) { mutableStateOf(false) }
+    SectionCard {
+        Column(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(remember(job.title) { jobSummary(job.title) }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                FoldChevron(expanded, stringResource(if (expanded) R.string.session_code_show_less else R.string.ops_tap_to_expand))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val hue = statusColorForWord(jobStatusColorRole(job.status))
+                RunDot(hue)
+                Text(jobStatusDisplayText(job.status), style = MaterialTheme.typography.labelMedium, color = hue)
+                if (job.kind.isNotBlank()) RowMetaText(job.kind)
+                formatElapsed(job.elapsedMillis(now))?.let { RowMetaText(it) }
+            }
+        }
+        if (expanded) JobLabelDetail(job)
     }
 }
 

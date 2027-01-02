@@ -190,12 +190,14 @@ data class SessionState(
         for (row in sessions) {
             if (!row.isSubagent || row.parentID != parentId || row.id == parentId || row.archived == true) continue
             val thread = runs[row.id] ?: SubagentThread(childId = row.id)
-            val label = thread.label?.takeIf { it.isNotBlank() } ?: titles[row.id]?.takeIf { it.isNotBlank() }
-                ?: row.title.takeIf { it.isNotBlank() }
+            val label = row.title.takeIf { it.isNotBlank() } ?: thread.label
             val running = row.agentRunning && thread.state == SubagentThread.State.RESTORED
             runs[row.id] = thread.copy(label = label, state = if (running) SubagentThread.State.RUNNING else thread.state)
         }
-        return runs.values.sortedByDescending { it.state == SubagentThread.State.RUNNING }
+        return runs.values.map { run ->
+            val title = titles[run.childId]?.takeIf { it.isNotBlank() }
+            if (title == null) run else run.copy(label = title)
+        }.sortedByDescending { it.state == SubagentThread.State.RUNNING }
     }
 
     val unanchoredThreads: List<SubagentThread>

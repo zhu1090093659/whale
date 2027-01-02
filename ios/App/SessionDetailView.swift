@@ -370,8 +370,19 @@ struct SessionDetailView: View {
   }
   private static let olderPageReach: CGFloat = 120
   private static let tailReach: CGFloat = 240
+  private struct ChildTitleRequest: Equatable {
+    let owner: ObjectIdentifier
+    let parent: String
+    let ids: [String]
+  }
+  private var childTitleRequest: ChildTitleRequest? {
+    let store = model.store
+    guard store.link.isLive, store.selectedSessionID == sessionID, !store.threads.isEmpty else { return nil }
+    return ChildTitleRequest(owner: ObjectIdentifier(store), parent: sessionID, ids: store.threads.threads.map(\.childID))
+  }
   private var sessionPage: some View {
     let run = model.sessionRun
+    let request = childTitleRequest
     let work = SessionWork(
       rows: model.store.selectedSessionID == sessionID ? model.store.transcript : [],
       root: model.store.sessions.first { $0.id == sessionID }?.workspacePath)
@@ -395,6 +406,10 @@ struct SessionDetailView: View {
       }
       transcript(runningChildIDs: run.runningIDs, work: work)
       composer(steps: work.steps)
+    }
+    .task(id: request) {
+      guard let request, request == childTitleRequest else { return }
+      await model.store.loadTitles(request.ids)
     }
     .ignoresSafeArea(.container, edges: .bottom)
     .background(alignment: .topLeading) { approvalMeasure }
@@ -947,6 +962,8 @@ struct SessionDetailView: View {
               thread: thread,
               isExpanded: model.store.isThreadExpanded(thread.childID),
               notice: model.store.threadNotice(for: thread.childID),
+              isKnownRunning: runningChildIDs.contains(thread.childID),
+              onOpenPeer: { openThreadSessionID = $0 },
               onToggle: { model.store.toggleThread(childID: thread.childID) }
             )
             .transition(rowTransition)
@@ -1831,15 +1848,19 @@ struct TranscriptRow: View {
       JobNoticeRow(notice: notice, time: item.time)
     } else if let card = item.card {
       VStack(alignment: .leading, spacing: DS.Space.xs) {
-        ToolCallRowCard(card: card, callID: item.callID, sessionID: sessionID, active: toolActive)
         if let thread {
           SubagentThreadView(
             thread: thread.thread,
             isExpanded: thread.isExpanded,
             notice: thread.notice,
             isKnownRunning: runningChildIDs.contains(thread.thread.childID),
+            onOpenPeer: onOpenPeer,
             onToggle: { onToggleThread(thread.thread.childID) }
           )
+        }
+        // Keep the spawning tool accessible without a second card while its run is folded.
+        if thread?.isExpanded ?? true {
+          ToolCallRowCard(card: card, callID: item.callID, sessionID: sessionID, active: toolActive)
         }
       }
     } else if let context = InjectedContext.parse(item.text, sourceKind: item.sourceKind) {
@@ -2165,117 +2186,36 @@ private struct TaskMessageRow: View {
   let text: String
   let time: Double?
   var onOpenPeer: ((String) -> Void)?
-  @State private var closingExpanded = false
-  @Environment(\.widthClass) private var widthClass
-  private enum Layout {
-    static let padding = DS.Space.m
-    static let headerToBody = DS.Space.s
-    static let bodyToFooter = DS.Space.s
-    static let bodyLevel: DSMarkdown.Level = .l3
-  }
-  private var peer: String? {
-    guard onOpenPeer != nil, let peer = task.peerSessionID, !peer.isEmpty else { return nil }
-    return peer
-  }
-  private var identifier: String { "task-row-\(task.kind.rawValue)" }
-  @ViewBuilder var body: some View {
-    if task.isNotice {
-      notice.accessibilityElement(children: .contain).accessibilityIdentifier(identifier)
-    } else if let peer {
-      shape
-        .contentShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
-        .onTapGesture { onOpenPeer?(peer) }.accessibilityElement(children: .contain).accessibilityAddTraits(.isButton)
-        .accessibilityValue(peer).accessibilityHint(String(localized: "Opens that session")).accessibilityIdentifier(identifier)
-    } else {
-      shape
-        .accessibilityElement(children: .contain).accessibilityIdentifier(identifier)
-    }
-  }
-  @ViewBuilder private var shape: some View {
-    if task.isNotice {
-      notice
-    } else { message }
-  }
-  private var message: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      directionLine
-      if !text.isEmpty {
-        prose(text, tone: DSColor.onSurface)
-          .padding(.top, Layout.headerToBody)
-      }
-      footer
-        .padding(.top, Layout.bodyToFooter)
-    }
-    .padding(Layout.padding).dsLeading().dsContentSurface(DS.Radius.card)
-  }
-  @ViewBuilder private var notice: some View {
-    let closing = SubagentClosingPreview(text: text)
-    VStack(alignment: .leading, spacing: 0) {
-      directionLine
-      if closing.hasToggleableContent {
-        Button { closingExpanded.toggle() } label: {
-          HStack(spacing: DS.Space.xs) {
-            Text(closingExpanded ? String(localized: "Hide closing message") : String(localized: "Closing message"))
-              .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).lineLimit(1)
-            Spacer(minLength: DS.Space.s)
-            DSFoldChevron(isOpen: closingExpanded).dsOpticalMark(.l4).accessibilityHidden(true)
+  @State private var expanded = false
+  @Environment(AppModel.self) private var model
+  var body: some View {
+    SubagentDisclosure(
+      isExpanded: expanded, identifier: "task-row-\(task.kind.rawValue)",
+      peerID: task.peerSessionID, onOpenPeer: onOpenPeer, onToggle: { expanded.toggle() }
+    ) {
+      VStack(alignment: .leading, spacing: DS.Space.xxs) {
+        HStack(alignment: .firstTextBaseline, spacing: DS.Space.xs) {
+          DSGlyph(direction.symbol, size: 13).dsOpticalMark(.l4).accessibilityHidden(true)
+          Text(direction.label).lineLimit(1)
+          if task.isMerged {
+            DSBadge(text: "\(task.count) messages", role: .accent)
+              .accessibilityLabel(String(localized: "\(task.count) messages folded into one row"))
+              .accessibilityIdentifier("task-row-count")
           }
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).padding(.top, Layout.headerToBody)
-        .accessibilityValue(closingExpanded ? String(localized: "expanded") : String(localized: "collapsed"))
-        .accessibilityHint(closingExpanded ? String(localized: "Collapses the closing message") : String(localized: "Expands the full closing message"))
-        .accessibilityIdentifier("task-notice-closing-toggle")
-        if closingExpanded {
-          prose(closing.closingMessage, tone: DSColor.onSurface).padding(.top, DS.Space.xs)
-        } else {
-          Text(closing.previewText).font(DS.Typography.l3).foregroundStyle(DSColor.secondaryLabel)
-            .lineLimit(2).dsLeading().padding(.top, DS.Space.xs)
-        }
-      }
-      if let peer {
-        Button { onOpenPeer?(peer) } label: {
-          HStack(spacing: DS.Space.xs) {
-            Text("Open the session that started it").font(DS.Typography.l4).foregroundStyle(DSColor.accentText)
-            DSGlyph(.navArrowRight, size: 13).foregroundStyle(DSColor.tertiaryLabel).accessibilityHidden(true)
+          Spacer(minLength: DS.Space.xs)
+          if let stamp = time, stamp > 0 {
+            Text(DSRelativeTime.string(Date(timeIntervalSince1970: stamp / 1000))).lineLimit(1)
           }
         }
-        .buttonStyle(.plain).padding(.top, Layout.bodyToFooter)
-        .accessibilityHint(String(localized: "Opens that session"))
-        .accessibilityIdentifier("task-notice-open-peer")
+        .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel)
+        if let peer = task.peerSessionID, !peer.isEmpty {
+          Text(subagentTitle(peer, in: model.store)).font(DS.Typography.l2)
+            .foregroundStyle(DSColor.supporting).lineLimit(1).truncationMode(.middle)
+        }
       }
-    }
-    .padding(Layout.padding).dsLeading().dsContentSurface(DS.Radius.card)
-  }
-  private func prose(_ text: String, tone: Color) -> some View {
-    DSMarkdown(text, level: Layout.bodyLevel)
-      .foregroundStyle(tone).frame(maxWidth: DS.Metric.readableMeasure(for: widthClass), alignment: .leading)
-  }
-  private var directionLine: some View {
-    HStack(alignment: .firstTextBaseline, spacing: DS.Space.xs) {
-      mark(direction.symbol, tone: DSColor.tertiaryLabel)
-        .dsOpticalMark(.l4)
-      Text(direction.label).font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).lineLimit(1)
-      if task.isNotice, let stamp = time, stamp > 0 {
-        Text(DSRelativeTime.string(Date(timeIntervalSince1970: stamp / 1000))).font(DS.Typography.l4)
-          .foregroundStyle(DSColor.tertiaryLabel).lineLimit(1)
-      }
-      Spacer(minLength: DS.Space.s)
-      if peer != nil { Self.doorway }
-    }
-  }
-  private var footer: some View {
-    HStack(alignment: .firstTextBaseline, spacing: DS.Space.s) {
-      if task.isMerged {
-        DSBadge(text: "\(task.count) messages", role: .accent)
-          .accessibilityLabel(String(localized: "\(task.count) messages folded into one row"))
-          .accessibilityIdentifier("task-row-count")
-      }
-      Spacer(minLength: DS.Space.xs)
-      if let stamp = time, stamp > 0 {
-        Text(DSRelativeTime.string(Date(timeIntervalSince1970: stamp / 1000))).font(DS.Typography.l4)
-          .foregroundStyle(DSColor.tertiaryLabel).lineLimit(1)
-      }
+    } details: {
+      DSMarkdown(task.isNotice ? SubagentClosingPreview.closingMessage(in: text) : text, level: .l3)
+        .foregroundStyle(DSColor.onSurface)
     }
   }
   private var direction: (label: String, symbol: Iconoir) {
@@ -2284,13 +2224,6 @@ private struct TaskMessageRow: View {
     case .sent: return (String(localized: "To a subagent"), .arrowUpRight)
     case .notice: return (String(localized: "Subagent stopped"), .checkCircle)
     }
-  }
-  private func mark(_ symbol: Iconoir, tone: Color) -> some View {
-    DSGlyph(symbol, size: 13).foregroundStyle(tone).frame(width: DS.Metric.iconGlyph, alignment: .leading)
-      .accessibilityHidden(true)
-  }
-  private static var doorway: some View {
-    DSGlyph(.navArrowRight, size: 13).foregroundStyle(DSColor.tertiaryLabel).accessibilityHidden(true)
   }
 }
 private struct JobNoticeRow: View {

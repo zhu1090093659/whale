@@ -236,6 +236,7 @@ public final class SessionStore {
     hostCapabilities.contains(ProtocolV1.promptFileCapability) && !unsupportedOpsCapabilities.contains(ProtocolV1.promptFileCapability)
   }
   public private(set) var sessionQueue: SessionQueueSnapshot?
+  @ObservationIgnored private var queueRequestGeneration = 0
   public private(set) var queueLoading = false
   public private(set) var queueError: String?
   public private(set) var fileReferenceCandidates: [FileReferenceCandidate] = []
@@ -1161,6 +1162,14 @@ public final class SessionStore {
     enqueueCardWrite { try? cache.removeAllPendingCards() }
   }
   private func applyUserMessage(_ message: UserMessageDelta, eventSeq: Int) {
+    if foldingResidentID == nil, let queue = sessionQueue, queue.sessionID == selectedSessionID, !queue.items.isEmpty {
+      let remaining = queue.items.filter { item in
+        item.itemID != message.messageID && (item.rpcId == nil || item.rpcId != message.optimisticID)
+      }
+      if remaining.count != queue.items.count {
+        sessionQueue = SessionQueueSnapshot(sessionID: queue.sessionID, running: queue.running, cursor: queue.cursor, items: remaining)
+      }
+    }
     if let actor = message.actor, let childID = actor.sessionID, actor.kind == .agent {
       let attached = actor.isSettleNotice
         ? threads.settle(childID: childID, seq: eventSeq, text: message.text)
@@ -1402,12 +1411,21 @@ public final class SessionStore {
     let batch = SessionTitles.nextBatch(displayed, requested: titlesAsked, startingAt: frontier)
     guard !batch.isEmpty else { return }
     titlesAsked.formUnion(batch)
-    for chunk in batch.chunked(into: SessionTitles.maximumBatch) {
+    await loadTitles(batch)
+  }
+  public func loadTitles(_ ids: [String]) async {
+    let generation = followGeneration
+    var seen: Set<String> = []
+    let unique = ids.filter { !$0.isEmpty && seen.insert($0).inserted }
+    for chunk in unique.chunked(into: SessionTitles.maximumBatch) {
+      guard !Task.isCancelled, generation == followGeneration, link.isLive else { return }
       do {
         let started = Date()
         let payload = try await titlesWire.sessionTitles(ids: chunk)
+        guard !Task.isCancelled, generation == followGeneration, link.isLive else { return }
         let answered = SessionTitles.parse(payload)
-        let usable = answered.filter { !$0.value.isEmpty }
+        let requested = Set(chunk)
+        let usable = answered.filter { requested.contains($0.key) && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         for (id, name) in usable { titles[id] = name }
         log.write("ACTION", String(
           format: "session.titles -> asked %d, named %d, answered %d in %.0fms",
@@ -1656,6 +1674,7 @@ public final class SessionStore {
     pendingAttachments = []; pendingFiles = []; stagedFileReceipts = [:]; stagedFileMeta = [:]; stagingFiles = false
     composerError = nil; commands = nil; commandFailure = nil; remoteAttachments = [:]
     attachmentFailures = []; attachmentFetches = []
+    queueRequestGeneration &+= 1
     sessionQueue = nil; queueError = nil; queueLoading = false
     fileReferenceCandidates = []; fileReferencesError = nil; fileReferenceQueryGen &+= 1
     toolImages.reset()
@@ -1794,6 +1813,10 @@ public final class SessionStore {
       }
       forgetOptimisticPrompt(requestID: requestID, cancelLedgerEcho: true)
       if !behindTurn { rebaseTurnCursor() }
+      if !attachments.isEmpty, (error as? BridgeRequestFailure)?.bridgeFailure?.code == ProtocolV1.Code.frameTooLarge {
+        composerError = AttachmentRejection(attachment: nil, reason: .overFrameLimit).localizedDescription
+        return false
+      }
       composerError = "session.prompt: \((error as? BridgeRequestFailure)?.bridgeFailure.map { "\($0.code) — \($0.message)" } ?? error.localizedDescription)"
       report(error, action: "session.prompt")
       return false
@@ -3001,11 +3024,14 @@ public final class SessionStore {
   public func refreshSessionQueue(sessionID: String? = nil) async -> SessionQueueSnapshot? {
     let target = sessionID ?? selectedSessionID
     guard let target, !target.isEmpty, queueAvailable, link.isLive else { return sessionQueue }
+    queueRequestGeneration &+= 1
+    let request = queueRequestGeneration, generation = followGeneration
     queueLoading = true
-    defer { queueLoading = false }
+    defer { if request == queueRequestGeneration { queueLoading = false } }
     do {
       let reply = try await opsTransport.request(ProtocolV1.Method.sessionQueue, payload: SessionQueueSnapshot.request(sessionID: target))
-      guard let parsed = SessionQueueSnapshot.parse(reply) else {
+      guard generation == followGeneration, request == queueRequestGeneration, link.isLive else { return nil }
+      guard let parsed = SessionQueueSnapshot.parse(reply), parsed.sessionID == target else {
         queueError = String(localized: "The host returned an unreadable message queue.")
         return nil
       }
@@ -3017,6 +3043,7 @@ public final class SessionStore {
       log.write("SYNC", "session.queue: \(parsed.items.count) item(s), running=\(parsed.running)")
       return parsed
     } catch {
+      guard generation == followGeneration, request == queueRequestGeneration, link.isLive else { return nil }
       noteOpsRefusal(error, method: ProtocolV1.Method.sessionQueue)
       queueError = queueFailureText(error)
       log.write("WARN", "session.queue failed (\(opsErrorCode(error)))")

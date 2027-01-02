@@ -363,46 +363,71 @@ struct RowThread: Equatable {
   let isExpanded: Bool
   let notice: String?
 }
+/// Keep peer navigation separate: tapping the card, including its padded body, only folds it.
+struct SubagentDisclosure<Header: View, Details: View>: View {
+  let isExpanded: Bool
+  let identifier: String
+  let peerID: String?
+  let onOpenPeer: ((String) -> Void)?
+  let onToggle: () -> Void
+  @ViewBuilder var header: () -> Header
+  @ViewBuilder var details: () -> Details
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.widthClass) private var widthClass
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 0) {
+        Button(action: onToggle) {
+          HStack(spacing: DS.Space.s) {
+            header().dsLeading()
+            DSFoldChevron(isOpen: isExpanded).accessibilityHidden(true)
+          }
+          .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.s)
+          .frame(minHeight: DS.Metric.tapTarget).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).multilineTextAlignment(.leading)
+        .accessibilityValue(isExpanded ? String(localized: "expanded") : String(localized: "collapsed"))
+        .accessibilityHint(isExpanded ? String(localized: "Collapse") : String(localized: "Expand"))
+        .accessibilityIdentifier(identifier)
+        if let peerID, !peerID.isEmpty, let onOpenPeer {
+          DSIconButton(icon: .openNewWindow, accessibilityLabel: "Open the other session") { onOpenPeer(peerID) }
+            .accessibilityIdentifier("\(identifier)-open-peer")
+        }
+      }
+      if isExpanded {
+        details().dsLeading().padding(.horizontal, DS.Space.m).padding(.bottom, DS.Space.m)
+          .contentShape(Rectangle()).onTapGesture(perform: onToggle)
+      }
+    }
+    .frame(maxWidth: DS.Metric.contentColumn(for: widthClass), alignment: .leading)
+    .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: onToggle).accessibilityHidden(true) }
+    .dsContentSurface(DS.Radius.card)
+    .animation(DS.Motion.enter(reduceMotion: reduceMotion), value: isExpanded)
+  }
+}
+
 struct SubagentThreadView: View {
   let thread: SubagentThread
   let isExpanded: Bool
   let notice: String?
   var isKnownRunning: Bool = false
+  var onOpenPeer: ((String) -> Void)?
   let onToggle: () -> Void
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.widthClass) private var widthClass
+  @Environment(AppModel.self) private var model
   private static let textInset = DS.Metric.statusSlot + DS.Space.s
   private static let childInset = textInset - DS.Space.m
+  private var title: String { subagentTitle(thread.childID, in: model.store, label: thread.label) }
   var body: some View {
-    VStack(alignment: .leading, spacing: DS.Space.s) {
-      Button(action: onToggle) { header }
-        .buttonStyle(.plain).accessibilityLabel(accessibilityLabel)
-        .accessibilityHint(
-          isExpanded
-            ? String(localized: "Closes this subagent run")
-            : String(localized: "Opens this run's session"))
-        .accessibilityIdentifier("subagent-run-\(thread.childID)")
-      if let notice, !notice.isEmpty {
-        DSMarkdown(notice, level: .l4)
-          .foregroundStyle(DSColor.secondaryLabel).padding(.leading, Self.textInset)
-      }
-      if isExpanded {
-        rows
-          .transition(bodyTransition)
-      }
-    }
-    .animation(DS.Motion.enter(reduceMotion: reduceMotion), value: isExpanded).padding(DS.Space.m)
-    .frame(maxWidth: DS.Metric.contentColumn(for: widthClass), alignment: .leading).dsContentSurface(DS.Radius.card)
-  }
-  private var bodyTransition: AnyTransition { reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity) }
-  private var header: some View {
-    HStack(alignment: .center, spacing: 0) {
+    SubagentDisclosure(
+      isExpanded: isExpanded, identifier: "subagent-run-\(thread.childID)",
+      peerID: thread.childID, onOpenPeer: onOpenPeer, onToggle: onToggle
+    ) {
       VStack(alignment: .leading, spacing: DS.Space.xxs) {
         HStack(alignment: .firstTextBaseline, spacing: DS.Space.s) {
           markSlot(DSGlyph(.group, size: 13) .foregroundStyle(DSColor.tertiaryLabel))
           .dsOpticalMark(.l2)
           Text("Subagent run").font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).lineLimit(1)
-          Text(thread.title).font(DS.Typography.l2)
+          Text(title).font(DS.Typography.l2)
             .foregroundStyle(thread.state == .failed ? DSColor.danger : DSColor.supporting).lineLimit(1).truncationMode(.middle)
             .layoutPriority(1).dsLeading()
         }
@@ -415,12 +440,14 @@ struct SubagentThreadView: View {
           Text(summaryLine)
         }
         .font(DS.Typography.l4).foregroundStyle(DSColor.tertiaryLabel).lineLimit(1).dsLeading()
+        if let notice, !notice.isEmpty {
+          DSMarkdown(notice, level: .l4).foregroundStyle(DSColor.secondaryLabel).padding(.leading, Self.textInset)
+        }
       }
-      DSGlyph(.navArrowRight, size: 13).foregroundStyle(DSColor.accent).rotationEffect(.degrees(isExpanded ? 90 : 0))
-        .animation(DS.Motion.stateChange(reduceMotion: reduceMotion), value: isExpanded).accessibilityHidden(true)
-        .padding(.leading, DS.Space.xs)
+      .accessibilityElement(children: .combine).accessibilityLabel(accessibilityLabel)
+    } details: {
+      rows
     }
-    .contentShape(Rectangle())
   }
   private func markSlot<Content: View>(_ content: Content) -> some View {
     content
@@ -473,10 +500,11 @@ struct SubagentThreadView: View {
     }
   }
   private var accessibilityLabel: String {
-    var parts = [String(localized: "Subagent run"), thread.title]
+    var parts = [String(localized: "Subagent run"), title]
     if let mode = thread.mode, !mode.isEmpty { parts.append(mode) }
     parts.append(NSLocalizedString(thread.state.rawValue, comment: ""))
     parts.append(summaryLine)
+    if let notice, !notice.isEmpty { parts.append(notice) }
     return parts.joined(separator: ", ")
   }
 }

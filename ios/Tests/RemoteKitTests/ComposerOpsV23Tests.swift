@@ -103,6 +103,25 @@ private final class PromptPayloadBox: SessionPromptTransport, @unchecked Sendabl
 }
 
 @Suite("file staging, receipt prompt and snapshot reconciliation") @MainActor struct FileStageAndReconcileTests {
+  @Test("a carrier-size refusal keeps the image in the draft without a second error banner")
+  func oversizedImagesStayEditable() async {
+    struct SizeRefusal: SessionPromptTransport {
+      func sendPrompt(_ payload: JSONValue) async throws -> JSONValue {
+        throw BridgeRequestFailure.refused(BridgeFailure(code: ProtocolV1.Code.frameTooLarge, message: "Too large"))
+      }
+    }
+    let store = makeTestStore(promptTransport: SizeRefusal(), topicThreadDefaults: scratchDefaults("large-images"))
+    store.armLinkForAutomation(.live(paired: true), capabilities: [])
+    await store.open(sessionID: "s1")
+    let image = DraftAttachment(mediaType: "image/jpeg", data: Data([1, 2, 3]))
+    store.addAttachment(image)
+    #expect(await store.send("review") == false)
+    #expect(store.pendingAttachments == [image])
+    #expect(!store.transcript.contains { $0.text == "review" })
+    #expect(store.composerError == AttachmentRejection(attachment: nil, reason: .overFrameLimit).localizedDescription)
+    #expect(store.errorMessage == nil)
+  }
+
   @Test("non-image file stages once and prompt sends receipt; user-message files render and claim row") func fileStagePromptAndEcho() async {
     let ops = OpsCallRecorder { method, _ in
       if method == ProtocolV1.Method.sessionFileStage {
@@ -248,6 +267,26 @@ private final class PromptPayloadBox: SessionPromptTransport, @unchecked Sendabl
     #expect(store.transcript.first(where: { $0.id == secondRowID })?.delivery == nil)
     #expect(store.transcript.first(where: { $0.id == firstRowID })?.delivery == .queued)
     #expect(prompt.payloads.isEmpty)
+  }
+
+  @Test("only user queue entries are editable and the corresponding echo retires just one")
+  func contextIsNotAQueuedPrompt() async {
+    let text = "background job demo finished"
+    let ops = QueueSessionOpsBox(hostQueuePayload(items: [
+      .object(["itemId": .string("system"), "placement": .string("context"), "text": .string(text)]),
+      hostQueueItem(id: "q1", text: text), hostQueueItem(id: "q2", text: text, rpcId: "r2"),
+      .object(["itemId": .string("steer"), "placement": .string("steering"), "text": .string(text)]),
+    ]))
+    let store = makeTestStore(topicThreadDefaults: scratchDefaults("queue-context"), opsTransport: ops)
+    await store.open(sessionID: "s1")
+    store.armLinkForAutomation(.live(paired: true), capabilities: [ProtocolV1.queueCapability])
+    _ = await store.refreshSessionQueue(sessionID: "s1")
+    #expect(store.sessionQueue?.items.map { $0.itemID } == ["q1", "q2", "steer"])
+    store.apply(seq: 1, topic: ProtocolV1.Topic.sessionDelta, payload: .object([
+      "sessionId": .string("s1"), "kind": .string(ProtocolV1.DeltaKind.userMessage),
+      "messageId": .string("actual"), "optimisticId": .string("r2"), "text": .string(text),
+    ]))
+    #expect(store.sessionQueue?.items.map { $0.itemID } == ["q1", "steer"])
   }
 
   @Test("First paired link establishes follow without fetching the queue; a reconnect restores it once")

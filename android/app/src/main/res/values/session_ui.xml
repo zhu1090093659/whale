@@ -494,5 +494,6 @@
     <string name="connection_clear_log">Clear</string>
     <string name="connection_log_copied">Copied</string>
     <string name="connection_no_log_records">No diagnostic log records yet.</string>
-    <string name="session_subagent_fallback_title">Subagent session</string>
+    <string name="session_subagent_short_title">Subagent · %1$s</string>
+    <string name="session_images_too_large">These images are too large to send together. Send fewer or smaller images.</string>
 </resources>

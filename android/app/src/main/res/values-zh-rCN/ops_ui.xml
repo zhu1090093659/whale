@@ -312,8 +312,6 @@
     <string name="ops_workspace_files_read_only">工作区文件（只读）</string>
     <string name="ops_menu_terminals">终端</string>
     <string name="ops_menu_scheduled_tasks">定时任务</string>
-    <string name="ops_collapse_closing_message">收起结束消息</string>
-    <string name="ops_expand_closing_message">展开结束消息</string>
     <string name="session_attachment_stage_failed">无法暂存 %1$s</string>
     <string name="session_share_file_unreadable">“%1$s”无法从分享容器中读取。</string>
     <string name="session_share_file_unsupported">“%1$s”不是受支持的图片。请添加 PNG、JPEG、WebP 或 GIF 图片。</string>

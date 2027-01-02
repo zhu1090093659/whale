@@ -22,7 +22,7 @@ enum SessionWorkPanel: Identifiable, Equatable {
 
 struct SessionChecklist: View {
   let steps: [PlanStep]
-  @State private var expanded = true
+  @State private var expanded = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     let count = steps.count { $0.status == "completed" }
@@ -72,43 +72,51 @@ struct SessionChecklist: View {
   }
 }
 
-/// Keep short runs at their natural height. Only the reader, not growing content, stops tail following.
+/// Single thoughts stream downwards; step lists put new steps at the top. Follow only the live edge.
 struct ActivityWindow<Content: View>: View {
   let running: Bool
   @Binding var follows: ScrollFollow
+  var newestStepID: UUID? = nil
   @ViewBuilder var content: () -> Content
   @Environment(\.widthClass) private var widthClass
-  @Namespace private var tail
+  @Namespace private var liveEdge
   @State private var contentHeight: CGFloat?
-  @State private var atTail = true
+  @State private var atLiveEdge = true
   @State private var operatorMoving = false
 
   var body: some View {
     let limit = DS.Metric.liveThoughtHeight(for: widthClass)
+    let newestFirst = newestStepID != nil
+    let anchor: UnitPoint = newestFirst ? .top : .bottom
     ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
+          if newestFirst { Color.clear.frame(height: DS.Space.xxs).id(liveEdge) }
           content()
-          Color.clear.frame(height: DS.Space.xxs).id(tail)
+          if !newestFirst { Color.clear.frame(height: DS.Space.xxs).id(liveEdge) }
         }
       }
       .frame(height: min(limit, contentHeight ?? limit))
       .scrollBounceBehavior(.basedOnSize)
-      .defaultScrollAnchor(running ? .bottom : .top, for: .initialOffset)
+      .defaultScrollAnchor(running ? anchor : .top, for: .initialOffset)
       .onScrollGeometryChange(for: Bool.self) { geometry in
-        geometry.contentOffset.y >= geometry.contentSize.height - geometry.containerSize.height - 16
+        if newestFirst { return geometry.contentOffset.y + geometry.contentInsets.top <= 16 }
+        return geometry.contentOffset.y >= geometry.contentSize.height - geometry.containerSize.height - 16
       } action: { _, value in
-        atTail = value
+        atLiveEdge = value
         follows.reconcile(atTail: value, operatorMoving: operatorMoving)
       }
       .onScrollPhaseChange { _, phase in
         operatorMoving = phase == .interacting || phase == .decelerating
-        follows.reconcile(atTail: atTail, operatorMoving: operatorMoving)
+        follows.reconcile(atTail: atLiveEdge, operatorMoving: operatorMoving)
+      }
+      .onChange(of: newestStepID) {
+        if running && follows.followsTail && !operatorMoving { proxy.scrollTo(liveEdge, anchor: anchor) }
       }
       .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
         guard height > 0 else { return }
         contentHeight = height
-        if running && follows.followsTail && !operatorMoving { proxy.scrollTo(tail, anchor: .bottom) }
+        if running && follows.followsTail && !operatorMoving { proxy.scrollTo(liveEdge, anchor: anchor) }
       }
     }
   }
@@ -173,13 +181,14 @@ struct ActivitySummary: View {
         )
       }
       if expanded {
-        ActivityWindow(running: activity.isRunning, follows: $follows) {
+        ActivityWindow(running: activity.isRunning, follows: $follows,
+                       newestStepID: singleThought == nil ? activity.members.last?.id : nil) {
           if let thought = singleThought {
             DSMarkdown(thought.text, level: .l2).dsLeading()
           } else {
-            ForEach(activity.members) { item in
+            ForEach(activity.members.reversed()) { item in
               ActivityStep(
-                item: item, sessionID: sessionID, last: item.id == activity.members.last?.id,
+                item: item, sessionID: sessionID, last: item.id == activity.members.first?.id,
                 active: activity.liveIDs.contains(item.id), singleInlineStep: activity.members.count == 1,
                 keepOpen: {
                   follows.leave()
@@ -210,8 +219,8 @@ struct ActivitySheet: View {
     NavigationStack {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
-          ForEach(activity.members) { item in
-            ActivityStep(item: item, sessionID: sessionID, last: item.id == activity.members.last?.id,
+          ForEach(activity.members.reversed()) { item in
+            ActivityStep(item: item, sessionID: sessionID, last: item.id == activity.members.first?.id,
                          active: activity.liveIDs.contains(item.id))
               .contextMenu {
                 if let seq = item.seq {
@@ -222,6 +231,7 @@ struct ActivitySheet: View {
         }
         .padding(.horizontal, DS.Metric.contentInset)
       }
+      .defaultScrollAnchor(.top, for: .initialOffset)
       .navigationTitle("Turn activity").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
     }

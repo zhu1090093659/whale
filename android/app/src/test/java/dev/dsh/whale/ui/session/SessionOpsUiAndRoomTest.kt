@@ -4,13 +4,12 @@ import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
@@ -26,6 +25,8 @@ import dev.dsh.whale.session.cache.RoomSessionCache
 import dev.dsh.whale.session.cache.SessionCacheDatabase
 import dev.dsh.whale.session.model.ApprovalPrompt
 import dev.dsh.whale.session.model.MessageAttachment
+import dev.dsh.whale.session.model.TaskMessage
+import dev.dsh.whale.session.model.TranscriptItem
 import dev.dsh.whale.session.model.WireSize
 import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.CoroutineScope
@@ -34,7 +35,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -86,37 +86,22 @@ class SessionOpsUiTest {
         var openedSession: String? = null
         rule.setContent {
             WhaleTheme {
-                SubagentStoppedCard(
-                    fullText = longMarkdown,
-                    time = 1700000000000.0,
-                    peerSessionId = "child-42",
-                    onOpenSession = { openedSession = it },
-                )
+                val task = TaskMessage(TaskMessage.Kind.NOTICE, peerSessionId = "child-42")
+                TaskMessageCard(TranscriptItem(TranscriptItem.Kind.NOTICE, longMarkdown, task = task), task, null) { openedSession = it }
             }
         }
-        rule.onNodeWithTag("subagent-closing-preview").assertIsDisplayed()
-        rule.onNodeWithTag("subagent-closing-expanded").assertDoesNotExist()
-        val previewText = rule.onNodeWithTag("subagent-closing-preview").fetchSemanticsNode()
-            .config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text }.orEmpty()
-        val onlyBody = previewText.removeSuffix("Tap to expand").trim()
-        assertTrue("preview should be bounded, got " + onlyBody.length, onlyBody.isNotEmpty() && onlyBody.length <= 160)
-        assertFalse(previewText.contains(longTail))
-        assertFalse(previewText.contains("**"))
-        assertTrue(rule.onAllNodes(hasText(longTail, substring = true)).fetchSemanticsNodes().isEmpty())
-
+        fun header() = rule.onNodeWithText(rule.activity.getString(R.string.session_task_subagent_stopped))
+        header().assertIsDisplayed()
+        rule.onNodeWithText("Subagent report", substring = true).assertDoesNotExist()
+        rule.onNodeWithText(longTail, substring = true).assertDoesNotExist()
         val openLabel = rule.activity.getString(R.string.session_open_peer_session)
-        rule.onNodeWithText(openLabel).assertIsDisplayed().performClick()
+        rule.onNodeWithContentDescription(openLabel).assertIsDisplayed().performClick()
         assertEquals("child-42", openedSession)
-
-        rule.onNodeWithTag("subagent-closing-preview").performClick()
-        rule.onNodeWithTag("subagent-closing-expanded").assertIsDisplayed()
-        rule.onNodeWithTag("subagent-closing-preview").assertDoesNotExist()
+        rule.onNodeWithText(longTail, substring = true).assertDoesNotExist()
+        header().performClick()
         rule.waitUntil(timeoutMillis = 3_000) { rule.onAllNodes(hasText(longTail, substring = true)).fetchSemanticsNodes().isNotEmpty() }
-
-        // Collapse again via header click: full Markdown disappears from semantics.
-        rule.onNodeWithText(rule.activity.getString(R.string.session_task_subagent_stopped)).performClick()
-        rule.onNodeWithTag("subagent-closing-preview").assertIsDisplayed()
-        rule.onNodeWithTag("subagent-closing-expanded").assertDoesNotExist()
+        header().performClick()
+        rule.onNodeWithText(longTail, substring = true).assertDoesNotExist()
     }
 
     @Test fun approvalCardsRenderAllWithContextAndResolveExactClickedId() {

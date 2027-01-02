@@ -384,13 +384,15 @@ object AttachmentLimits {
             }
             perAttachmentRefusal(attachment)?.let { throw it }
         }
-        val frame = SessionPromptRequest.payload("", text, "", attachments)
-        val encoded = frame.toString().toByteArray(Charsets.UTF_8).size
+        // Measure metadata only: base64 contributes one ASCII byte per character.
+        val metadata = attachments.map { it.copy(data = byteArrayOf()) }
+        val frame = SessionPromptRequest.payload("", text, "", metadata)
+        val encoded = frame.toString().toByteArray(Charsets.UTF_8).size + attachments.sumOf { it.base64Bytes.toLong() }
         if (encoded > MAX_FRAME_BYTES) {
             throw AttachmentRejection(
                 AttachmentRejectionReason.OVER_FRAME_LIMIT,
                 attachments.maxByOrNull { it.base64Bytes },
-                frameBytes = encoded,
+                frameBytes = encoded.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
             )
         }
     }

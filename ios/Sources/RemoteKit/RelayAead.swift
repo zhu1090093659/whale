@@ -98,6 +98,13 @@ struct AeadReplayWindow {
 }
 
 public final class BridgeAeadSession {
+  // A single carrier message must fit the sealed envelope and optional W1 sequence and tag.
+  static func wireBytes(plainBytes: Int, bonded: Bool) -> Int {
+    let outer = #"{"t":"aead","d":""}"#.utf8.count
+    let bond = bonded ? "W1.d.\(Int.max)..".utf8.count + 43 : 0
+    return outer + bond + ((plainBytes + 9 + 16) * 4 + 2) / 3
+  }
+
   static let label = Data("dsh-remote-bridge/aead/v1".utf8)
   static let routingSalt = Data("dsh-remote-bridge/aead/v1/routing".utf8)
   static let routingInfo = Data("routing-id".utf8)

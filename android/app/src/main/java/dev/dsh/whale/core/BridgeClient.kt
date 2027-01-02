@@ -50,6 +50,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import okio.utf8Size
 
 sealed class BridgeRequestFailure(message: String, cause: Throwable? = null) : Exception(message, cause) {
     data class Refused(val failure: BridgeFailure) : BridgeRequestFailure(failure.message, failure)
@@ -647,6 +648,15 @@ class BridgeClient(
         if (connection.closed.isCompleted || !connection.open) throw BridgeRequestFailure.NotConnected
         requireSendAllowedLocked(connection, method, waiter)
         val frame = Envelope.request(id, method, payload)
+        if (method == ProtocolV1.Method.SESSION_PROMPT) {
+            val bytes = frame.utf8Size()
+            val singleSealed = connection.useAead && !connection.scheduleEnabled && !connection.secureActive
+            if (bytes > ProtocolV1.MAX_FRAME_BYTES ||
+                (singleSealed && AeadCrypto.wireBytes(bytes, connection.bond != null) > ProtocolV1.MAX_FRAME_BYTES)
+            ) {
+                throw BridgeRequestFailure.Refused(BridgeFailure(ProtocolV1.Code.FRAME_TOO_LARGE, "Message too large for this connection"))
+            }
+        }
         if (connection.scheduleEnabled && method !in PRE_AUTH_METHODS) {
             pending[id] = waiter
             try {

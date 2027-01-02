@@ -26,7 +26,8 @@ public struct SessionQueueSnapshot: Sendable, Equatable {
     guard let sessionID = payload.nonEmpty("sessionId") else { return nil }
     var items: [SessionQueueItem] = []
     for row in payload.array("items") {
-      guard items.count < 500, let itemID = row.nonEmpty("itemId") else { continue }
+      // The host also queues next-step context such as background-job completion notices.
+      guard row.string("placement") != "context", items.count < 500, let itemID = row.nonEmpty("itemId") else { continue }
       let blocks = row.array("content")
       let fallbackText = blocks.compactMap { $0.string("text") }.joined(separator: "\n")
       items.append(SessionQueueItem(

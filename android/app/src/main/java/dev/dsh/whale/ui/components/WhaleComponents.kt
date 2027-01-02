@@ -183,6 +183,7 @@ internal fun ListRow(
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     subtitleMaxLines: Int = 3,
+    titleMaxLines: Int = Int.MAX_VALUE,
 ) {
     val colors = WhaleTheme.colors
     val ink = when { !enabled -> colors.textFaint; danger -> colors.danger; else -> colors.text }
@@ -194,7 +195,8 @@ internal fun ListRow(
     ) {
         if (icon != null) Icon(icon, contentDescription = null, tint = iconHue ?: if (danger) colors.danger else colors.textMuted, modifier = Modifier.size(20.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = ink)
+            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = ink,
+                maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) Text(
                 subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textFaint,
                 fontFamily = if (monoSubtitle) FontFamily.Monospace else null,

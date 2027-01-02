@@ -395,11 +395,13 @@ class SessionStore(
                 askedApprovalList = false
             }
             transcript.onLinkDown()
+            queueRequestGen.incrementAndGet()
             _state.update { s ->
                 val retain = s.paired && !s.authBroken && (linkState is LinkState.Retrying || linkState == LinkState.Connecting)
                 s.copy(
                     link = linkState,
                     hostCapabilities = emptySet(),
+                    queueItems = emptyList(), queueLoading = false, queueError = null,
                     withdrawnCapabilities = emptySet(),
                     workspaces = s.workspaces.takeIf { retain },
                     workspaceFailure = null,
@@ -678,10 +680,13 @@ class SessionStore(
     }
 
     private suspend fun fetchTitlesChunk(chunk: List<String>): Map<String, String> {
+        val epoch = _state.value.liveEpoch
         return try {
             val payload = wire.sessionTitles(chunk)
+            if (_state.value.liveEpoch != epoch || !_state.value.isLive) return emptyMap()
             val answered = SessionTitles.parse(payload)
-            val usable = answered.filterValues { it.isNotEmpty() }
+            val requested = chunk.toSet()
+            val usable = answered.filter { (id, title) -> id in requested && title.isNotBlank() }
             if (usable.isNotEmpty()) _state.update { s -> s.copy(titles = s.titles + usable) }
             answered
         } catch (ce: CancellationException) {
@@ -734,6 +739,7 @@ class SessionStore(
     private suspend fun openSessionNow(sessionId: String) {
         usageDetailSession = null
         pendingBalanceSession = null
+        queueRequestGen.incrementAndGet()
         transcript.resetForNewSession(sessionId)
         _state.update { s ->
             s.copy(
@@ -744,6 +750,7 @@ class SessionStore(
                 fileReferencesQuery = null,
                 fileReferencesError = null,
                 queueItems = emptyList(),
+                queueLoading = false,
                 queueError = null,
                 focusedApprovalId = null,
                 focusedQuestionKey = null,
@@ -903,6 +910,10 @@ class SessionStore(
             throw ce
         } catch (e: Throwable) {
             transcript.rollbackOnlinePrompt(row, trimmed, behindTurn)
+            if (attachments.isNotEmpty() && e.bridgeCodeOrNull() == ProtocolV1.Code.FRAME_TOO_LARGE) {
+                _state.update { it.copy(composerError = SessionStrings.ATTACHMENT_FRAME_TOO_LARGE) }
+                return false
+            }
             _state.update { it.copy(composerError = actionError("session.prompt", e)) }
             reportFailure(e, "session.prompt")
             false
@@ -1989,6 +2000,10 @@ class SessionStore(
         if (!quiet) _state.update { it.copy(queueLoading = true, queueError = null) }
         return try {
             val reply = wire.sessionQueue(sid)
+            if (reply.string("sessionId")?.let { it != sid } == true) {
+                if (gen == queueRequestGen.get()) _state.update { it.copy(queueLoading = false) }
+                return false
+            }
             val items = QueueItem.parseList(reply)
             if (gen == queueRequestGen.get() && _state.value.selectedSessionId == sid) {
                 _state.update { s -> s.copy(queueItems = items, queueRunning = reply.bool("running") == true, queueLoading = false, queueError = null) }

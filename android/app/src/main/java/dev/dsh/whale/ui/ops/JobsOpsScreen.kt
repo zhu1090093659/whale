@@ -2,6 +2,7 @@ package dev.dsh.whale.ui.ops
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,7 +44,9 @@ import dev.dsh.whale.ops.JobOpsStore
 import dev.dsh.whale.ops.OpsAvailability
 import dev.dsh.whale.ops.SessionScopeOption
 import dev.dsh.whale.session.model.JobScope
+import dev.dsh.whale.session.model.JobView
 import dev.dsh.whale.ui.components.ButtonTone
+import dev.dsh.whale.ui.components.CodeSection
 import dev.dsh.whale.ui.components.EmptyState
 import dev.dsh.whale.ui.components.FilterPill
 import dev.dsh.whale.ui.components.ListRow
@@ -53,8 +56,20 @@ import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.SegmentedTabs
 import dev.dsh.whale.ui.components.StatusPill
 import dev.dsh.whale.ui.components.WhaleIcons
+import dev.dsh.whale.ui.session.FoldChevron
 import dev.dsh.whale.ui.theme.WhaleTheme
 import kotlinx.coroutines.launch
+
+internal fun jobSummary(title: String): String {
+    val compact = title.replace(Regex("""\s+"""), " ")
+    return if (compact.length <= 160) compact else compact.take(160).trimEnd { it.isHighSurrogate() } + "…"
+}
+
+@Composable
+internal fun JobLabelDetail(job: JobView) {
+    CodeSection(code = job.label.ifBlank { job.title }, wrap = true, maxHeight = 112.dp,
+        title = stringResource(if (job.kind == "command") R.string.ops_command else R.string.session_background_job_label))
+}
 
 @Composable
 fun JobOpsSheet(store: JobOpsStore, fixedSessionId: String? = null, onDismiss: () -> Unit) {
@@ -99,12 +114,18 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
     BackHandler(enabled = selected != null) { store.closeOutput() }
 
     if (selected != null) {
+        var expanded by remember(selected.id) { mutableStateOf(true) }
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuietButton(onClick = { store.closeOutput() }) { Text(stringResource(R.string.ops_jobs)) }
-                Text(selected.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Row(Modifier.weight(1f).clickable { expanded = !expanded }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(remember(selected.title) { jobSummary(selected.title) }, style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    FoldChevron(expanded, stringResource(if (expanded) R.string.session_code_show_less else R.string.ops_tap_to_expand))
+                }
                 StatusPill(operationStatus(selected.status.word), statusHue(selected.status.word), live = selected.isActive)
             }
+            if (expanded) JobLabelDetail(selected)
             val canStop = selected.isActive && !state.outputSessionId.isNullOrBlank() && !state.killAvailability.isUnavailable
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!state.outputEof && !state.outputAvailability.isUnavailable) {
@@ -191,7 +212,7 @@ internal fun JobOpsBody(store: JobOpsStore, fixedSessionId: String? = null) {
                     items(state.jobs, key = { it.id }) { job ->
                         SectionCard(onClick = { scope.launch { store.openJob(job, sessionId) } }) {
                             ListRow(
-                                title = job.title,
+                                title = remember(job.title) { jobSummary(job.title) }, titleMaxLines = 2,
                                 subtitle = when (job.kind) {
                                     "command" -> stringResource(R.string.ops_command)
                                     else -> job.kind.takeIf { it != job.title }

@@ -752,6 +752,7 @@
 "Open it on the Mac instead." = "请在 Mac 上打开。";
 "Open subtask %@" = "打开子任务 %@";
 "Open the event log" = "打开事件日志";
+"Open the other session" = "打开对方会话";
 "Open the question" = "打开提问";
 "Open the run's session" = "打开该次运行的会话";
 "Open the session that started it" = "打开发起它的会话";
@@ -1061,6 +1062,7 @@
 "Stopping…" = "正在停止…";
 "Storage" = "存储";
 "Subagent" = "子代理";
+"Subagent · %@" = "子代理 · %@";
 "Subagent run" = "子代理运行";
 "Subagent runs" = "子代理运行";
 "Subagent runs (%lld)" = "子代理运行（%lld）";
@@ -1200,6 +1202,7 @@
 "The turn didn't stop" = "回合没有停下";
 "The turn was accepted and nothing has come back for %@." = "回合已被接受，但 %@ 内没有任何回音。";
 "These cards are subtasks" = "这些卡都是子任务";
+"These images are too large to send together. Send fewer or smaller images." = "这些图片一起发送太大，请减少图片数量或选择更小的图片。";
 "Thinking" = "推理力度";
 "Thinking effort" = "推理力度";
 "This board allows %lld level of subtask, and this card is already one. Its subtasks belong to its parent." = "这个任务板只允许 %lld 层子任务，而这张卡片本身已经是子任务。它的子任务属于它的父卡片。";

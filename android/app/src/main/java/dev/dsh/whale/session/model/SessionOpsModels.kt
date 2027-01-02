@@ -93,6 +93,8 @@ data class QueueItem(val itemId: String, val placement: String, val text: String
     companion object {
         fun parseList(payload: JsonObject): List<QueueItem> = payload.array("items").orEmpty().mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
+            // Non-user next-step context (e.g. job completion) is not an editable prompt.
+            if (obj.string("placement") == "context") return@mapNotNull null
             val id = obj.string("itemId")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             QueueItem(
                 itemId = id,

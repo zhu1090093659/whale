@@ -374,6 +374,61 @@ class SessionStoreSyncTest {
         } finally { h.close() }
     }
 
+    @Test fun cancelledHistoryFetchCanRetryTheSameCursorWhileLiveRowsArrive() = runTest {
+        val h = StoreHarness(this)
+        val deep = ProtocolV1.Method.SESSION_HISTORY_DEEP
+        val gate = CompletableDeferred<Unit>()
+        try {
+            h.goLive(caps = setOf(ProtocolV1.Capability.DEEP_HISTORY))
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, snapshotPayload(30, listOf(userEntry(22, "latest")), hasMore = true))
+            h.store.open("s1")
+            h.bridge.beforeRespond = { method, _ -> if (method == deep) gate.await() }
+            val page = launch { h.store.loadOlderHistory() }
+            runCurrent()
+            assertTrue(h.store.state.value.loadingOlderHistory)
+            page.cancel()
+            page.join()
+            assertFalse(h.store.state.value.loadingOlderHistory)
+            assertTrue(h.store.state.value.canLoadOlderHistory)
+            h.bridge.beforeRespond = null
+            h.bridge.emitEvent(1, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                put("sessionId", "s1"); put("kind", "user-message"); put("messageId", "m-new"); put("text", "live")
+            })
+            h.settle()
+            h.bridge.enqueue(deep, snapshotPayload(21, listOf(userEntry(10, "earlier"))))
+            h.store.loadEntireHistory()
+            assertEquals(listOf(22L, 22L), h.bridge.callsTo(deep).map { it.payload.long("before") })
+            assertEquals(listOf("earlier", "latest", "live"), h.store.state.value.transcript.map { it.text })
+            assertFalse(h.store.state.value.canLoadOlderHistory)
+        } finally { h.close() }
+    }
+
+    @Test fun earlierCatalogPageRestoresNamesAndAnchorsEvenWithoutVisibleRowsOrRoster() = runTest {
+        val h = StoreHarness(this)
+        val deep = ProtocolV1.Method.SESSION_HISTORY_DEEP
+        try {
+            h.goLive(caps = setOf(ProtocolV1.Capability.DEEP_HISTORY))
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, snapshotPayload(99, listOf(userEntry(90, "latest")), hasMore = true))
+            h.store.open("s1")
+            h.settle()
+            h.bridge.enqueue(deep, snapshotPayload(89, listOf(entry(42, "subagent/catalog", buildJsonObject {
+                put("childId", "child-1"); put("callId", "spawn"); put("label", "Review")
+            })), hasMore = true, extra = buildJsonObject { put("nextBefore", 42) }))
+            h.bridge.enqueue(deep, snapshotPayload(41, listOf(userEntry(8, "first"))))
+            h.store.loadEntireHistory()
+            val restored = h.store.state.value.subagentRuns("s1").single()
+            assertEquals("spawn", restored.callId)
+            assertEquals("Review", restored.title)
+            assertEquals(listOf("first", "latest"), h.store.state.value.transcript.map { it.text })
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_TITLES, buildJsonObject {
+                put("titles", buildJsonObject { put("child-1", "Renamed"); put("unasked", "Ignore") })
+            })
+            h.store.loadTitles(listOf("child-1"))
+            assertEquals("Renamed", h.store.state.value.subagentRuns("s1").single().title)
+            assertNull(h.store.state.value.titles["unasked"])
+        } finally { h.close() }
+    }
+
     @Test fun lostConnectionDoesNotStackRosterAndOlderPageErrors() = runTest {
         val h = StoreHarness(this)
         val gate = CompletableDeferred<Unit>()

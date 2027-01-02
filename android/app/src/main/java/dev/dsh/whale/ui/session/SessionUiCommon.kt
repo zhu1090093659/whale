@@ -111,7 +111,9 @@ internal fun SessionBanner(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) = NoticeBanner(
-    text = text,
+    text = if (isError && text == SessionStrings.ATTACHMENT_FRAME_TOO_LARGE) {
+        stringResource(R.string.session_images_too_large)
+    } else text,
     modifier = modifier,
     tone = if (isError) NoticeTone.Error else NoticeTone.Neutral,
     actionLabel = actionLabel,

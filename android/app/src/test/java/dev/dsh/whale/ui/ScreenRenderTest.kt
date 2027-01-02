@@ -87,6 +87,8 @@ import dev.dsh.whale.session.SessionStore
 import dev.dsh.whale.session.model.ApprovalPrompt
 import dev.dsh.whale.session.model.ComposerSupport
 import dev.dsh.whale.session.model.HistoryStatus
+import dev.dsh.whale.session.model.JobStatus
+import dev.dsh.whale.session.model.JobView
 import dev.dsh.whale.session.model.ModelCatalog
 import dev.dsh.whale.session.model.ModelChoice
 import dev.dsh.whale.session.model.ModelProviderGroup
@@ -99,6 +101,8 @@ import dev.dsh.whale.session.model.ReasoningEffort
 import dev.dsh.whale.session.model.RemoteQuestion
 import dev.dsh.whale.session.model.RemoteSession
 import dev.dsh.whale.session.model.SessionPermissions
+import dev.dsh.whale.session.model.SubagentThreads
+import dev.dsh.whale.session.model.TaskMessage
 import dev.dsh.whale.session.model.ToolCallInput
 import dev.dsh.whale.session.model.ToolPresenters
 import dev.dsh.whale.session.model.TranscriptItem
@@ -120,16 +124,19 @@ import dev.dsh.whale.ui.ops.JobOpsScreen
 import dev.dsh.whale.ui.ops.OpsPageFrame
 import dev.dsh.whale.ui.ops.ScopeHeader
 import dev.dsh.whale.ui.ops.TerminalOpsScreen
+import dev.dsh.whale.ui.ops.jobSummary
 import dev.dsh.whale.ui.orchestration.BoardRoute
 import dev.dsh.whale.ui.orchestration.SquadsRoute
 import dev.dsh.whale.ui.session.ContextBlockMode
 import dev.dsh.whale.ui.session.HostSwitcherSheet
+import dev.dsh.whale.ui.session.JobSummaryRow
 import dev.dsh.whale.ui.session.ModelSheet
 import dev.dsh.whale.ui.session.NewSessionSheet
 import dev.dsh.whale.ui.session.SessionDetailPane
 import dev.dsh.whale.ui.session.SessionRosterFilter
 import dev.dsh.whale.ui.session.SessionRosterPane
 import dev.dsh.whale.ui.session.ThreadsSheet
+import dev.dsh.whale.ui.session.TranscriptItemCard
 import dev.dsh.whale.ui.settings.NotificationOptions
 import dev.dsh.whale.ui.settings.FrameLogDialog
 import dev.dsh.whale.ui.settings.SettingsHome
@@ -723,8 +730,20 @@ class ScreenRenderTest(private val dark: Boolean) {
             call("r1", "read", """{"file_path":"/project/README.md"}"""), edit, call("p1", "todo_write", todos),
             TranscriptItem(TranscriptItem.Kind.ASSISTANT, "历史已经到顶，不再显示加载入口。", id = "answer"),
         ))
-        awaitText("1/3"); shoot("session-plan")
-        tapText("任务进度"); rule.waitForIdle()
+        fun assertCollapsed() {
+            rule.onNode(hasText("1/3")).assertIsDisplayed()
+            rule.onNode(hasText("更新文件预览和会话详情")).assertIsDisplayed()
+            rule.onNode(hasText("任务进度")).assertDoesNotExist()
+            rule.onNode(hasText("核对会话列表和历史加载条件")).assertDoesNotExist()
+            rule.onNode(hasText("运行回归测试")).assertDoesNotExist()
+        }
+        awaitText("1/3"); assertCollapsed(); shoot("session-plan-collapsed")
+        tapText("1/3")
+        listOf("任务进度", "核对会话列表和历史加载条件", "更新文件预览和会话详情", "运行回归测试").forEach {
+            rule.onNode(hasText(it)).assertIsDisplayed()
+        }
+        shoot("session-plan")
+        tapText("1/3"); assertCollapsed()
         assertTrue(rule.onAllNodes(hasText("运行回归测试")).fetchSemanticsNodes().isEmpty())
         tap("会话文件：2"); awaitText("README.md"); shoot("session-files")
         tapText("查看改动"); awaitText("val count = items.size"); shoot("session-changes")
@@ -734,6 +753,63 @@ class ScreenRenderTest(private val dark: Boolean) {
         rule.onAllNodes(hasText("筛选文件")).onFirst().performTextReplacement("README")
         rule.waitForIdle()
         assertTrue(rule.onAllNodes(hasText("SessionList.kt")).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test fun jobAndSubagentCardsInChinese() = renderJobAndSubagentCards(chinese = true)
+
+    @Test
+    @Config(qualifiers = "en-rUS-w400dp-h860dp-xhdpi")
+    fun jobAndSubagentCardsInEnglish() = renderJobAndSubagentCards(chinese = false)
+
+    private fun renderJobAndSubagentCards(chinese: Boolean) {
+        val language = if (chinese) "zh" else "en"
+        val command = "./gradlew testDebugUnitTest --tests dev.dsh.whale.ui.session.TranscriptTimelineTest " +
+            "--tests dev.dsh.whale.ui.session.SubagentThreadTitleTest --tests dev.dsh.whale.ui.session.RosterGroupingTest --offline"
+        val job = JobView("build", "command", command, JobStatus.Running, startedAt = (now - minute).toDouble())
+        val reviewer = if (chinese) "检查会话历史" else "Review session history"
+        val tester = if (chinese) "运行界面测试" else "Run UI tests"
+        val writer = if (chinese) "整理发布说明" else "Prepare release notes"
+        val state = conversation.copy(
+            titles = mapOf("tester" to tester),
+            sessions = listOf(
+                session("reviewer", reviewer, 1, whale, parent = "s1").copy(origin = "subagent"),
+                session("tester", "Old title", 1, whale, parent = "s1").copy(origin = "subagent"),
+            ),
+            threads = SubagentThreads().catalog("reviewer", label = "Original label", restored = true)
+                .catalog("writer", label = writer, restored = true),
+        )
+        val output = "Agent host sent a message: " + if (chinese) "历史记录已恢复。空白页会继续加载，直到出现较早的消息。"
+            else "History restored. Empty pages now advance until earlier messages appear."
+        val messages = listOf(
+            TranscriptItem(TranscriptItem.Kind.USER, output, task = TaskMessage(TaskMessage.Kind.RELAY, "reviewer")),
+            TranscriptItem(TranscriptItem.Kind.TOOL_CALL, if (chinese) "请检查深浅色下的界面。" else "Check both themes.",
+                task = TaskMessage(TaskMessage.Kind.SENT, "tester")),
+            TranscriptItem(TranscriptItem.Kind.NOTICE, if (chinese) "发布说明已更新。" else "Release notes updated.",
+                task = TaskMessage(TaskMessage.Kind.NOTICE, "writer")),
+        )
+        page(0, bar = false) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                JobSummaryRow(job, now)
+                messages.forEach { item ->
+                    TranscriptItemCard(item, sessionStore, state, "s1", ContextBlockMode.FOLDED,
+                        onOpenSession = {}, onOpenQuestions = {}, onForkFromRow = {})
+                }
+            }
+        }
+        val summary = jobSummary(command)
+        listOf(summary, reviewer, tester, writer).forEach { rule.onNode(hasText(it)).assertIsDisplayed() }
+        rule.onNode(hasText(command)).assertDoesNotExist()
+        messages.forEach { rule.onNode(hasText(it.text)).assertDoesNotExist() }
+        shoot("session-cards-$language-collapsed")
+        tapText(summary)
+        tapText(reviewer)
+        rule.onNode(hasText(command)).assertIsDisplayed()
+        rule.onNode(hasText(output)).assertIsDisplayed()
+        shoot("session-cards-$language-expanded")
+        tapText(reviewer)
+        tapText(summary)
+        rule.onNode(hasText(output)).assertDoesNotExist()
+        rule.onNode(hasText(command)).assertDoesNotExist()
     }
 
     private val modelPickerPreview = conversation.copy(

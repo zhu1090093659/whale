@@ -312,8 +312,6 @@
     <string name="ops_workspace_files_read_only">Workspace files (read-only)</string>
     <string name="ops_menu_terminals">Terminals</string>
     <string name="ops_menu_scheduled_tasks">Scheduled tasks</string>
-    <string name="ops_collapse_closing_message">Collapse closing message</string>
-    <string name="ops_expand_closing_message">Expand closing message</string>
     <string name="session_attachment_stage_failed">Could not stage %1$s</string>
     <string name="session_share_file_unreadable">“%1$s” could not be read from the share container.</string>
     <string name="session_share_file_unsupported">“%1$s” isn\'t a supported image. Attach a PNG, JPEG, WebP or GIF image.</string>

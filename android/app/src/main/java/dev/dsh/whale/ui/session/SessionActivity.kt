@@ -5,6 +5,7 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
@@ -97,7 +98,7 @@ private fun ActivityWindow(
     keepOpen: () -> Unit,
     content: @Composable (TimelineItem.Row, RunEdge) -> Unit,
 ) {
-    val list = rememberLazyListState()
+    val list = rememberActivityList(group)
     var following by remember { mutableStateOf(true) }
     val dragged by list.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(list) {
@@ -105,8 +106,9 @@ private fun ActivityWindow(
             if (!more) following = true else if (byHand) following = false
         }
     }
-    LaunchedEffect(list, group.running) {
-        if (!group.running) return@LaunchedEffect
+    // Only a single streaming thought grows downward. Process steps arrive at the top.
+    LaunchedEffect(list, group.running, thought != null) {
+        if (!group.running || thought == null) return@LaunchedEffect
         snapshotFlow {
             val info = list.layoutInfo
             info.totalItemsCount to info.visibleItemsInfo.lastOrNull()?.let { it.offset + it.size }
@@ -128,8 +130,20 @@ private fun ActivityWindow(
     }
 }
 
+@Composable
+private fun rememberActivityList(group: ToolRunGroup): LazyListState {
+    val list = rememberLazyListState()
+    val newest = group.members.last().key
+    // Keep the reader’s anchor when inspecting older steps, but follow new work at the top.
+    val atTop = remember(list, newest) { !list.canScrollBackward && !list.isScrollInProgress }
+    LaunchedEffect(list, newest) {
+        if (atTop) list.scrollToItem(0)
+    }
+    return list
+}
+
 private fun LazyListScope.activitySteps(group: ToolRunGroup, content: @Composable (TimelineItem.Row, RunEdge) -> Unit) {
-    itemsIndexed(group.members, key = { _, row -> row.key }) { index, row ->
+    itemsIndexed(group.members.asReversed(), key = { _, row -> row.key }) { index, row ->
         val edge = when (index) {
             0 -> if (group.members.size == 1) RunEdge.SINGLE else RunEdge.FIRST
             group.members.lastIndex -> RunEdge.LAST
@@ -150,7 +164,8 @@ internal fun TurnActivitySheet(
     WhaleSheet(onDismissRequest = onDismiss, allowPartial = true) {
         SessionSheetTitle(stringResource(R.string.session_turn_activity), onDismiss)
         HorizontalDivider(color = WhaleTheme.colors.hairline)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(vertical = 12.dp)) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = rememberActivityList(group),
+            contentPadding = PaddingValues(vertical = 12.dp)) {
             activitySteps(group, content)
         }
     }
@@ -203,13 +218,11 @@ internal fun ActivityStep(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SessionChecklist(steps: List<PlanStep>, sessionId: String) {
     val colors = WhaleTheme.colors
     val completed = steps.count { it.status == "completed" }
-    val keyboard = WindowInsets.isImeVisible
-    var expanded by remember(sessionId, keyboard) { mutableStateOf(!keyboard) }
+    var expanded by remember(sessionId) { mutableStateOf(false) }
     val active = steps.firstOrNull { it.status == "in_progress" }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }

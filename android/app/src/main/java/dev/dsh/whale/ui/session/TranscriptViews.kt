@@ -43,11 +43,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -109,6 +109,7 @@ import dev.dsh.whale.ui.components.MenuCaption
 import dev.dsh.whale.ui.components.PrimaryButton
 import dev.dsh.whale.ui.components.QuietButton
 import dev.dsh.whale.ui.components.SecondaryButton
+import dev.dsh.whale.ui.components.SectionCard
 import dev.dsh.whale.ui.components.WhaleIcons
 import dev.dsh.whale.ui.components.WhaleSelectionContainer
 import dev.dsh.whale.ui.components.WhaleSelectionDismissArea
@@ -136,7 +137,9 @@ fun TranscriptTimeline(
     modifier: Modifier = Modifier,
     jumpRowId: String? = null,
     jumpNonce: Int = 0,
+    runs: List<SubagentThread> = state.subagentRuns(sessionId),
 ) {
+    val runsById = remember(runs) { runs.associateBy { it.childId } }
     val rememberedSurfaces = remember(sessionId) {
         androidx.compose.runtime.mutableStateMapOf<String, UISurface>()
     }
@@ -219,9 +222,7 @@ fun TranscriptTimeline(
     val lazyItemCount = headerItemCount + contentItemCount
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    // layoutInfo changes on every measure pass; reading it in composition would remeasure, and so loop forever.
     val hasRows = state.transcript.isNotEmpty()
-    val viewportCount by remember(listState) { derivedStateOf { listState.layoutInfo.visibleItemsInfo.size } }
     var atTail by remember(sessionId) { mutableStateOf(true) }
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     // Only the reader's finger stops the list from following; content that merely grew does not.
@@ -265,10 +266,18 @@ fun TranscriptTimeline(
         }
     }
 
-    val atHistoryStart by remember(listState) { derivedStateOf { !listState.canScrollBackward } }
-    LaunchedEffect(atHistoryStart, state.canLoadOlderHistory, state.loadingOlderHistory, state.historyPageEpoch, viewportCount) {
-        if (EarlierHistory.shouldAutoLoad(state.canLoadOlderHistory, state.loadingOlderHistory, !atHistoryStart)) {
-            sessionStore.loadOlderHistory()
+    // A page changes its own loading flag. Observe it without cancelling the in-flight request.
+    val latest by rememberUpdatedState(state)
+    LaunchedEffect(sessionStore, sessionId, listState) {
+        snapshotFlow {
+            val s = latest
+            val ready = s.selectedSessionId == sessionId && s.isLiveAndPaired && s.snapshotErrorCode == null &&
+                s.olderHistoryNote == null && !s.loadingEntireHistory && listState.layoutInfo.visibleItemsInfo.isNotEmpty() &&
+                EarlierHistory.shouldAutoLoad(s.canLoadOlderHistory, s.loadingOlderHistory, listState.canScrollBackward)
+            // A page of bookkeeping events moves the cursor without adding visible rows.
+            if (ready) s.historyPageEpoch else null
+        }.collect { epoch ->
+            if (epoch != null) sessionStore.loadOlderHistory()
         }
     }
 
@@ -344,26 +353,31 @@ fun TranscriptTimeline(
                         }
                         Box(modifier = Modifier.padding(top = 14.dp)) { when (entry) {
                             is TimelineItem.Row -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                val inlineSurfaceKey = "$sessionId/${entry.item.callId}"
-                                TranscriptItemCard(
-                                    item = layout.displayItem(entry),
-                                    toolActive = entry.key in layout.liveKeys,
-                                    sessionStore = sessionStore,
-                                    state = state,
-                                    sessionId = sessionId,
-                                    contextMode = contextMode,
-                                    uiSurfaceOverride = state.uiSurfaces[inlineSurfaceKey] ?: rememberedSurfaces[inlineSurfaceKey],
-                                    waitsForTurn = entry.waitsForTurn,
-                                    onOpenSession = onOpenSession,
-                                    onOpenQuestions = onOpenQuestions,
-                                    onForkFromRow = onForkFromRow,
-                                    keepsFooter = spoken || entry.key in footed,
-                                )
-                                FileAttachmentEchoRow(entry.item.fileAttachments)
+                                val nestedCall = entry.thread != null && entry.item.kind == TranscriptItem.Kind.TOOL_CALL
+                                val rowContent: @Composable () -> Unit = {
+                                    val inlineSurfaceKey = "$sessionId/${entry.item.callId}"
+                                    TranscriptItemCard(
+                                        item = layout.displayItem(entry),
+                                        toolActive = entry.key in layout.liveKeys,
+                                        sessionStore = sessionStore,
+                                        state = state,
+                                        sessionId = sessionId,
+                                        contextMode = contextMode,
+                                        uiSurfaceOverride = state.uiSurfaces[inlineSurfaceKey] ?: rememberedSurfaces[inlineSurfaceKey],
+                                        waitsForTurn = entry.waitsForTurn,
+                                        onOpenSession = onOpenSession,
+                                        onOpenQuestions = onOpenQuestions,
+                                        onForkFromRow = onForkFromRow,
+                                        keepsFooter = spoken || entry.key in footed,
+                                    )
+                                    FileAttachmentEchoRow(entry.item.fileAttachments)
+                                }
+                                if (!nestedCall) rowContent()
                                 entry.thread?.let { thread ->
                                     SubagentThreadCard(
-                                        thread = thread,
+                                        thread = runsById[thread.childId] ?: thread,
                                         isExpanded = entry.threadExpanded,
+                                        call = if (nestedCall) rowContent else null,
                                         notice = entry.threadNotice,
                                         sessionStore = sessionStore,
                                         state = state,
@@ -379,7 +393,7 @@ fun TranscriptTimeline(
                                 onOpen = { onOpenSession(entry.placement.thread.id) },
                             )
                             is TimelineItem.Subagent -> SubagentThreadCard(
-                                thread = entry.thread,
+                                thread = runsById[entry.thread.childId] ?: entry.thread,
                                 isExpanded = entry.expanded,
                                 notice = entry.notice,
                                 sessionStore = sessionStore,
@@ -551,8 +565,15 @@ fun TranscriptItemCard(
     val jobNotice = item.jobNotice
     val toolCardOrNull = item.card
     when {
-        task?.kind == TaskMessage.Kind.NOTICE -> SubagentStoppedCard(item.text, item.time, task.peerSessionId, onOpenSession)
-        task != null -> TaskMessageCard(task = task, text = item.text, time = item.time, onOpenSession = onOpenSession)
+        task != null -> {
+            val peer = task.peerSessionId
+            val title = remember(peer, state.titles, state.sessions, state.threads.threads) {
+                if (peer.isNullOrBlank()) null else state.titles[peer]?.takeIf { it.isNotBlank() }
+                    ?: state.sessions.firstOrNull { it.id == peer }?.title?.takeIf { it.isNotBlank() }
+                    ?: state.threads.thread(peer)?.label
+            }
+            TaskMessageCard(item, task, title, onOpenSession)
+        }
         jobNotice != null -> JobNoticeCard(notice = jobNotice, time = item.time)
         toolCardOrNull != null -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val surface = uiSurfaceOverride ?: state.uiSurfaces["$sessionId/${item.callId}"]
@@ -639,7 +660,7 @@ private fun ProseItemCard(
         }
     }
     // Not clickable(): that merges the whole message into one spoken button and hides its links and paragraphs.
-    val reveal = Modifier.pointerInput(item.id) { detectTapGestures(onTap = { revealed = !revealed }) }
+    val reveal = if (compact) Modifier else Modifier.pointerInput(item.id) { detectTapGestures(onTap = { revealed = !revealed }) }
     when {
         isPerson -> Column(modifier = Modifier.fillMaxWidth().padding(start = 48.dp, top = 4.dp), horizontalAlignment = Alignment.End) {
             Surface(
@@ -1207,6 +1228,7 @@ private fun SubagentThreadCard(
     onOpenSession: (String) -> Unit,
     onOpenQuestions: () -> Unit,
     onForkFromRow: (TranscriptItem) -> Unit,
+    call: (@Composable () -> Unit)? = null,
 ) {
     val elapsed = thread.elapsedMillis(System.currentTimeMillis())
     val eventsPart = if (thread.eventCount == 1) stringResource(R.string.session_event_one) else stringResource(R.string.session_events_count, thread.eventCount)
@@ -1225,7 +1247,7 @@ private fun SubagentThreadCard(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().subagentToggle(onToggle).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1262,6 +1284,7 @@ private fun SubagentThreadCard(
             }
             if (isExpanded) {
                 HorizontalDivider()
+                call?.invoke()
                 when {
                     thread.isLoaded -> {
                         val rows = remember(thread.process) { thread.process.map { TimelineItem.Row(it) }.let { it.zip(runEdges(it)) } }
@@ -1303,34 +1326,45 @@ private fun SubagentThreadCard(
     }
 }
 
+// Keep the header accessible as a button without merging the whole Markdown body into it.
+// Unconsumed taps (including padding) toggle the card; links and explicit actions keep priority.
 @Composable
-private fun TaskMessageCard(task: TaskMessage, text: String, time: Double?, onOpenSession: (String) -> Unit) {
+private fun Modifier.subagentToggle(onToggle: () -> Unit): Modifier {
+    val toggle by rememberUpdatedState(onToggle)
+    return pointerInput(Unit) { detectTapGestures { toggle() } }
+}
+
+@Composable
+internal fun TaskMessageCard(
+    item: TranscriptItem, task: TaskMessage, peerTitle: String?, onOpenSession: (String) -> Unit,
+) {
+    var expanded by remember(item.id) { mutableStateOf(false) }
+    val toggle = { expanded = !expanded }
     val direction = when (task.kind) {
         TaskMessage.Kind.RELAY -> stringResource(R.string.session_task_from_subagent)
         TaskMessage.Kind.SENT -> stringResource(R.string.session_task_to_subagent)
         TaskMessage.Kind.NOTICE -> stringResource(R.string.session_task_subagent_stopped)
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(direction, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                if (!task.peerSessionId.isNullOrBlank()) {
-                    QuietButton(onClick = { task.peerSessionId?.let(onOpenSession) }) { Text(stringResource(R.string.session_open_peer_session)) }
+    val peer = task.peerSessionId?.takeIf { it.isNotBlank() }
+    val meta = listOfNotNull(
+        peer?.let { subagentTitle(it, peerTitle) },
+        if (task.isMerged) stringResource(R.string.session_messages_count, task.count) else null,
+        formatClock(item.time),
+    ).joinToString(" · ")
+    SectionCard {
+        Column(Modifier.fillMaxWidth().subagentToggle(toggle).padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Row(Modifier.fillMaxWidth().clickable(onClick = toggle).heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(WhaleIcons.Agent, null, Modifier.size(17.dp), tint = WhaleTheme.colors.textMuted)
+                Column(Modifier.weight(1f)) {
+                    Text(direction, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    if (meta.isNotEmpty()) RowMetaText(meta)
                 }
+                if (peer != null) IconAction(WhaleIcons.External, stringResource(R.string.session_open_peer_session),
+                    onClick = { onOpenSession(peer) }, iconSize = 17.dp)
+                FoldChevron(expanded, stringResource(if (expanded) R.string.session_code_show_less else R.string.ops_tap_to_expand))
             }
-            if (text.isNotBlank()) MarkdownText(markdown = text)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (task.isMerged) {
-                    Text(stringResource(R.string.session_messages_count, task.count), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Spacer(Modifier.weight(1f))
-                formatClock(time)?.let { RowMetaText(it) }
-            }
+            if (expanded && item.text.isNotBlank()) MarkdownText(item.text, Modifier.fillMaxWidth().padding(vertical = 8.dp))
         }
     }
 }

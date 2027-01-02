@@ -235,6 +235,8 @@ class BridgeAeadTest {
             for (frameEl in c2sList) {
                 val frame = frameEl as JsonObject
                 assertTrue(session.sendInner(frame.string("plaintext")!!))
+                val bytes = frame.string("plaintext")!!.toByteArray().size.toLong()
+                assertEquals(AeadCrypto.wireBytes(bytes, bonded = false), sent.last().length.toLong())
             }
             assertEquals(2 + c2sList.size, sent.size)
             c2sList.forEachIndexed { index, el ->

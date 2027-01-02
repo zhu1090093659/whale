@@ -8,7 +8,11 @@ import dev.dsh.whale.session.model.SubagentThread
 
 @Composable
 internal fun subagentThreadTitle(thread: SubagentThread): String =
-    thread.label?.takeIf { it.isNotBlank() } ?: stringResource(R.string.session_subagent_fallback_title)
+    subagentTitle(thread.childId, thread.label)
+
+@Composable
+internal fun subagentTitle(id: String, label: String?): String =
+    label?.takeIf { it.isNotBlank() } ?: stringResource(R.string.session_subagent_short_title, id.takeLast(8))
 
 // Domain objects keep stable English values for protocol and JVM tests. Compose resolves the copy shown to people.
 @Composable

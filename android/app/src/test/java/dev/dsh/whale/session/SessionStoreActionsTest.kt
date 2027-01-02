@@ -229,6 +229,24 @@ class SessionStoreActionsTest {
         }
     }
 
+    @Test fun oversizedSealedPromptKeepsImagesAndReportsOnceWithoutBreakingPairing() = runTest {
+        val h = StoreHarness(this)
+        try {
+            h.goLive(true, emptySet())
+            h.store.open("s1")
+            h.settle()
+            h.store.addAttachment(DraftAttachment(mediaType = "image/png", data = byteArrayOf(1, 2, 3)))
+            h.bridge.refuse(ProtocolV1.Method.SESSION_PROMPT, ProtocolV1.Code.FRAME_TOO_LARGE)
+            assertFalse(h.store.send("review"))
+            val state = h.store.state.value
+            assertTrue(state.isLiveAndPaired)
+            assertEquals(1, state.pendingAttachments.size)
+            assertTrue(state.transcript.none { it.text == "review" })
+            assertEquals(SessionStrings.ATTACHMENT_FRAME_TOO_LARGE, state.composerError)
+            assertNull(state.errorMessage)
+        } finally { h.close() }
+    }
+
     @Test fun promptFailureRollsBackOptimisticRowCancelsEchoAndKeepsDraftAttachments() = runTest {
         val h = StoreHarness(this)
         try {

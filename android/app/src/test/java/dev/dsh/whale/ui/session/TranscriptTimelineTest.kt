@@ -4,6 +4,7 @@ import android.app.Application
 import android.widget.Magnifier
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -38,11 +39,18 @@ import dev.dsh.whale.core.ProtocolV1
 import dev.dsh.whale.session.FakeSessionBridge
 import dev.dsh.whale.session.SessionStore
 import dev.dsh.whale.session.model.HistoryStatus
+import dev.dsh.whale.session.model.JobStatus
+import dev.dsh.whale.session.model.JobView
+import dev.dsh.whale.session.model.SessionStrings
+import dev.dsh.whale.session.model.TaskMessage
 import dev.dsh.whale.session.model.ToolCallInput
 import dev.dsh.whale.session.model.ToolCard
 import dev.dsh.whale.session.model.ToolPresenters
 import dev.dsh.whale.session.model.TranscriptItem
 import dev.dsh.whale.session.store.SessionState
+import dev.dsh.whale.ui.ops.jobSummary
+import dev.dsh.whale.ui.theme.WhaleTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,6 +62,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -126,6 +135,42 @@ class TranscriptTimelineTest {
         rule.waitUntil(5_000) { toolbar.status == TextToolbarStatus.Hidden }
     }
 
+    @Test fun suspendedPageSurvivesRecompositionAndAFailureWaitsForExplicitRetry() {
+        val bridge = FakeSessionBridge()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val localStore = SessionStore(bridge = bridge, scope = scope)
+        val deep = ProtocolV1.Method.SESSION_HISTORY_DEEP
+        val release = CompletableDeferred<Unit>()
+        try {
+            bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, historyPage(100, "latest", hasMore = true))
+            bridge.enqueueError(deep, IllegalStateException("temporarily unavailable"))
+            bridge.enqueue(deep, historyPage(90, "retried page", hasMore = false))
+            bridge.beforeRespond = { method, _ -> if (method == deep) release.await() }
+            bridge.goLive(true, setOf(ProtocolV1.Capability.DEEP_HISTORY))
+            runBlocking { localStore.open("s") }
+            rule.setContent {
+                val state by localStore.state.collectAsState()
+                TranscriptTimeline(localStore, state, "s", ContextBlockMode.FOLDED, {}, {}, {})
+            }
+            rule.waitUntil(5_000) { bridge.callsTo(deep).isNotEmpty() }
+            rule.waitForIdle()
+            assertEquals(1, bridge.callsTo(deep).size)
+            assertTrue(localStore.state.value.loadingOlderHistory)
+            rule.runOnIdle { release.complete(Unit) }
+            rule.waitUntil(5_000) { localStore.state.value.olderHistoryFailed }
+            rule.waitForIdle()
+            assertEquals(1, bridge.callsTo(deep).size)
+            rule.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.session_try_again)).performClick()
+            awaitText("retried page")
+            assertEquals(2, bridge.callsTo(deep).size)
+            assertFalse(localStore.state.value.canLoadOlderHistory)
+        } finally {
+            release.cancel()
+            localStore.stop()
+            scope.cancel()
+        }
+    }
+
     @Test fun emptyHistoryPagesContinuePastTheOldFivePageLimit() {
         val bridge = FakeSessionBridge()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -166,6 +211,7 @@ class TranscriptTimelineTest {
         val entries = if (text == null) emptyList() else listOf(buildJsonObject {
             put("seq", seq)
             put("type", "user/message")
+            put("actor", buildJsonObject { put("kind", "human"); put("sourceKind", "user") })
             put("data", buildJsonObject { put("text", text); put("id", "message-$seq") })
         })
         put("turns", if (entries.isEmpty()) JsonArray(emptyList()) else JsonArray(listOf(buildJsonObject {
@@ -200,6 +246,115 @@ class TranscriptTimelineTest {
             card = tool?.let { ToolPresenters.card(ToolCallInput(it, "{}", "ok", false, true, null)) },
         ),
     )
+
+    @Config(qualifiers = "zh-rCN-w400dp-h800dp-mdpi")
+    @Test fun oversizedImageBannerIsLocalized() {
+        rule.setContent { WhaleTheme { SessionBanner(SessionStrings.ATTACHMENT_FRAME_TOO_LARGE, isError = true) } }
+        rule.onNodeWithText("这些图片一起发送太大，请减少图片数量或选择更小的图片。").assertIsDisplayed()
+    }
+
+    @Test fun anchoredRunOwnsItsToolAndLoadedBodyTapClosesTheWholeCard() {
+        val bridge = FakeSessionBridge()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val localStore = SessionStore(bridge = bridge, scope = scope)
+        try {
+            val call = buildJsonObject {
+                put("seq", 1); put("type", "tool/call")
+                put("data", buildJsonObject {
+                    put("callId", "spawn"); put("name", "subagent")
+                    put("arguments", buildJsonObject { put("description", "child work") }.toString())
+                })
+            }
+            val catalog = buildJsonObject {
+                put("seq", 2); put("type", "subagent/catalog")
+                put("data", buildJsonObject { put("callId", "spawn"); put("childId", "child"); put("label", "Worker") })
+            }
+            bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, buildJsonObject {
+                put("lastSeq", 2); put("hasMore", false)
+                put("turns", JsonArray(listOf(buildJsonObject { put("seq", 1); put("entries", JsonArray(listOf(call, catalog))) })))
+            })
+            bridge.enqueue(ProtocolV1.Method.SESSION_SNAPSHOT, historyPage(3, "child output", hasMore = false))
+            bridge.goLive(true)
+            runBlocking { localStore.open("parent") }
+            rule.setContent {
+                val state by localStore.state.collectAsState()
+                TranscriptTimeline(localStore, state, "parent", ContextBlockMode.FOLDED, {}, {}, {})
+            }
+            rule.onNodeWithText("child work").assertDoesNotExist()
+            rule.onNodeWithText("child output").assertDoesNotExist()
+            rule.onNodeWithText("Worker").performClick()
+            awaitText("child output")
+            rule.onNodeWithText("child work").assertIsDisplayed()
+            rule.onNodeWithText("child output").performTouchInput { click() }
+            rule.onNodeWithText("child output").assertDoesNotExist()
+            rule.onNodeWithText("child work").assertDoesNotExist()
+            assertFalse(localStore.state.value.threads.isExpanded("child"))
+        } finally {
+            localStore.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test fun planStartsClosedAndPreservesManualChoiceAcrossUpdates() {
+        var steps by mutableStateOf(listOf(PlanStep("first", "completed"), PlanStep("working", "in_progress")))
+        var session by mutableStateOf("one")
+        rule.setContent { SessionChecklist(steps, session) }
+        rule.onNodeWithText("1/2").assertIsDisplayed()
+        rule.onNodeWithText("first").assertDoesNotExist()
+        rule.runOnIdle { steps = steps + PlanStep("later", "pending") }
+        rule.onNodeWithText("later").assertDoesNotExist()
+        rule.onNodeWithText("1/3").performClick()
+        rule.onNodeWithText("later").assertIsDisplayed()
+        rule.runOnIdle { steps = steps + PlanStep("next", "pending") }
+        rule.onNodeWithText("next").assertIsDisplayed()
+        rule.onNodeWithText("1/4").performClick()
+        rule.runOnIdle { steps = steps.dropLast(1) }
+        rule.onNodeWithText("later").assertDoesNotExist()
+        rule.onNodeWithText("1/3").performClick()
+        rule.runOnIdle { session = "two" }
+        rule.onNodeWithText("first").assertDoesNotExist()
+    }
+
+    @Test fun jobSummaryExpandsToTheVerbatimCommandAndCollapses() {
+        val command = "bash -c    echo\n" + "a ".repeat(100) + "RAW_END"
+        val job = JobView("job", "command", command, JobStatus.Running)
+        val summary = jobSummary(command)
+        assertTrue(summary.startsWith("bash -c echo a ") && summary.endsWith("…"))
+        rule.setContent { WhaleTheme { JobSummaryRow(job, 1000) } }
+        rule.onNodeWithText("RAW_END", substring = true).assertDoesNotExist()
+        rule.onNodeWithText(summary).performClick()
+        rule.onNodeWithText(command).assertIsDisplayed()
+        rule.onNodeWithText(summary).performClick()
+        rule.onNodeWithText(command).assertDoesNotExist()
+    }
+
+    @Test fun onlyStructuredAgentMessagesFoldAndBodyAndPaddingDismissThem() {
+        val peer = "child-42"
+        val body = "Agent host sent a message: relay payload"
+        val relay = TranscriptItem(TranscriptItem.Kind.USER, body, task = TaskMessage(TaskMessage.Kind.RELAY, peer))
+        val normal = TranscriptItem(TranscriptItem.Kind.USER, "Agent host sent a message: literal", fromPerson = true)
+        val answer = TranscriptItem(TranscriptItem.Kind.ASSISTANT, "normal answer")
+        val sent = TranscriptItem(TranscriptItem.Kind.TOOL_CALL, "outgoing payload", task = TaskMessage(TaskMessage.Kind.SENT, peer))
+        val state = reply(1, "").copy(transcript = listOf(normal, relay, sent, answer))
+        var opened: String? = null
+        rule.setContent { WhaleTheme { TranscriptTimeline(store, state, "s", ContextBlockMode.FOLDED, { opened = it }, {}, {}) } }
+        val context = RuntimeEnvironment.getApplication()
+        val header = rule.onNodeWithText(context.getString(R.string.session_task_from_subagent))
+        rule.onAllNodesWithText(context.getString(R.string.session_subagent_short_title, peer.takeLast(8))).assertCountEquals(2)
+        rule.onNodeWithText(normal.text).assertIsDisplayed()
+        rule.onNodeWithText(answer.text).assertIsDisplayed()
+        rule.onNodeWithText(body).assertDoesNotExist()
+        rule.onNodeWithText(sent.text).assertDoesNotExist()
+        header.performClick()
+        rule.onNodeWithText(body).assertIsDisplayed().performTouchInput { click() }
+        rule.onNodeWithText(body).assertDoesNotExist()
+        header.performClick()
+        rule.onNodeWithText(body).performTouchInput { click(Offset(width - 2f, height - 2f)) }
+        rule.onNodeWithText(body).assertDoesNotExist()
+        rule.onNodeWithText(context.getString(R.string.session_task_to_subagent)).performClick()
+        rule.onNodeWithText(sent.text).assertIsDisplayed()
+        assertEquals(null, opened)
+    }
 
     @Test fun historyActionsDisappearTogetherWhenThereIsNoCursor() {
         val context = RuntimeEnvironment.getApplication()
@@ -269,7 +424,7 @@ class TranscriptTimelineTest {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun scrollingUpPausesTheActivityWindowUntilTheReaderReturnsToItsTail() {
+    @Test fun scrollingToOlderActivityPausesUpdatesUntilTheReaderReturnsToTheTop() {
         fun steps(count: Int) = reply(1, "").copy(
             selectedSessionId = "s", turnRunning = true,
             transcript = (1..count).map { number ->
@@ -281,15 +436,31 @@ class TranscriptTimelineTest {
         rule.setContent { TranscriptTimeline(store, state, "s", ContextBlockMode.FOLDED, {}, {}, {}) }
         val window = rule.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasScrollToIndexAction()))
         rule.onNodeWithText("step 8").assertIsDisplayed()
-        window.performTouchInput { swipeDown() }
+        window.performTouchInput { swipeUp() }
         rule.onNodeWithText("step 1").assertIsDisplayed()
         rule.runOnIdle { state = steps(9) }
         rule.onNodeWithText("step 1").assertIsDisplayed()
         rule.onNodeWithText("step 9").assertIsNotDisplayed()
-        window.performTouchInput { swipeUp() }
+        window.performTouchInput { swipeDown() }
         rule.onNodeWithText("step 9").assertIsDisplayed()
         rule.runOnIdle { state = steps(10) }
         rule.onNodeWithText("step 10").assertIsDisplayed()
+    }
+
+    @Test fun activitySheetStartsWithNewestAndKeepsNewStepsAtTop() {
+        fun group(size: Int) = ToolRunGroup("first", (1..size).map { row("step$it", TranscriptItem.Kind.REASONING) }, true)
+        var current by mutableStateOf(group(18))
+        rule.setContent {
+            TurnActivitySheet(current, onDismiss = {}) { row, edge ->
+                Text("${row.item.id} $edge", modifier = Modifier.size(100.dp, 60.dp))
+            }
+        }
+        rule.onNodeWithText("step18 FIRST").assertIsDisplayed()
+        rule.onNodeWithText("step1 LAST").assertIsNotDisplayed()
+        rule.runOnIdle { current = group(19) }
+        rule.onNodeWithText("step19 FIRST").assertIsDisplayed()
+        rule.onNodeWithText("step18 MIDDLE").assertIsDisplayed()
+        assertEquals("step1", current.members.first().item.id)
     }
 
     @Test fun openingALiveThoughtByHandOutlivesCompletionButNotChangingSession() {

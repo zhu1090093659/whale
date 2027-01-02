@@ -47,12 +47,10 @@ import dev.dsh.whale.session.model.FileReferenceItem
 import dev.dsh.whale.session.model.MessageAttachment
 import dev.dsh.whale.session.model.QueueItem
 import dev.dsh.whale.session.model.StagedFileAttachment
-import dev.dsh.whale.session.model.SubagentClosingPreview
 import dev.dsh.whale.session.model.WireSize
 import dev.dsh.whale.session.store.SessionState
 import dev.dsh.whale.ui.components.ButtonLabel
 import dev.dsh.whale.ui.components.IconAction
-import dev.dsh.whale.ui.components.MarkdownText
 import dev.dsh.whale.ui.components.MetaTag
 import dev.dsh.whale.ui.components.PrimaryButton
 import dev.dsh.whale.ui.components.QuietButton
@@ -366,62 +364,6 @@ internal fun FileAttachmentEchoRow(files: List<MessageAttachment>) {
                         Text(file.name ?: "file", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         file.byteSize?.let { Text(WireSize.text(it), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun SubagentStoppedCard(
-    fullText: String,
-    time: Double?,
-    peerSessionId: String?,
-    onOpenSession: (String) -> Unit,
-) {
-    var expanded by remember(fullText) { mutableStateOf(false) }
-    val preview = remember(fullText) { SubagentClosingPreview.of(fullText) }
-    Surface(
-        modifier = Modifier.fillMaxWidth().testTag("subagent-closing-card"),
-        shape = RoundedCornerShape(14.dp),
-        color = WhaleTheme.colors.card,
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    stringResource(R.string.session_task_subagent_stopped),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
-                )
-                StatusPill(stringResource(R.string.session_settled), WhaleTheme.colors.success)
-                FoldChevron(open = expanded, contentDescription = stringResource(if (expanded) R.string.ops_collapse_closing_message else R.string.ops_expand_closing_message))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                formatClock(time)?.let { RowMetaText(it) }
-                Spacer(Modifier.weight(1f))
-                if (!peerSessionId.isNullOrBlank()) {
-                    QuietButton(onClick = { onOpenSession(peerSessionId) }) { Text(stringResource(R.string.session_open_peer_session)) }
-                }
-            }
-            if (expanded) {
-                Column(modifier = Modifier.fillMaxWidth().clickable { expanded = false }.testTag("subagent-closing-expanded")) {
-                    MarkdownText(markdown = fullText)
-                }
-            } else {
-                Column(modifier = Modifier.fillMaxWidth().testTag("subagent-closing-preview").clickable { expanded = true }) {
-                    Text(
-                        preview,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(stringResource(R.string.ops_tap_to_expand), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

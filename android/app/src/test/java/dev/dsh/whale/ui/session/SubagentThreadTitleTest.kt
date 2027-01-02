@@ -19,17 +19,20 @@ import org.robolectric.annotation.Config
 class SubagentThreadTitleTest {
     @get:Rule val rule = createComposeRule()
 
-    @Test fun missingTitleNeverFallsBackToAnEightCharacterSessionId() {
+    @Test fun restoredRunsKeepKnownTitlesAndDistinguishMissingOnesWithoutShowingRawIds() {
         val context = RuntimeEnvironment.getApplication()
         rule.setContent {
             WhaleTheme {
                 ThreadsSheet(
-                    threads = listOf(SubagentThread(childId = "16a161f1"), SubagentThread(childId = "b4c13fba", label = "Research the parser")),
+                    threads = listOf(SubagentThread(childId = "hidden-16a161f1"), SubagentThread(childId = "second-f40ea1a0", label = " "),
+                        SubagentThread(childId = "b4c13fba", label = "Research the parser")),
                     onOpenSession = {}, onDismiss = {},
                 )
             }
         }
-        rule.onNodeWithText(context.getString(R.string.session_subagent_fallback_title)).assertIsDisplayed()
+        rule.onNodeWithText(context.getString(R.string.session_subagent_short_title, "16a161f1")).assertIsDisplayed()
+        rule.onNodeWithText(context.getString(R.string.session_subagent_short_title, "f40ea1a0")).assertIsDisplayed()
+        rule.onNodeWithText("hidden-16a161f1").assertDoesNotExist()
         rule.onNodeWithText("Research the parser").assertIsDisplayed()
         rule.onNodeWithText("16a161f1").assertDoesNotExist()
         rule.onNodeWithText("b4c13fba").assertDoesNotExist()

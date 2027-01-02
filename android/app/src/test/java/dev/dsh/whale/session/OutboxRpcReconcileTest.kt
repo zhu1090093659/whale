@@ -39,6 +39,29 @@ class OutboxRpcReconcileTest {
         assertTrue(stateOutbox.none { it.id == id })
     }
 
+    @Test fun contextDoesNotBecomeAUserPromptAndAnEchoOnlyRemovesItsOwnQueueItem() = runTest {
+        val h = StoreHarness(this)
+        val same = "background job demo finished"
+        try {
+            h.goLive(caps = setOf(ProtocolV1.Capability.QUEUE))
+            h.store.openSession("s1")
+            h.settle()
+            h.bridge.enqueue(ProtocolV1.Method.SESSION_QUEUE, queueReply(listOf(
+                buildJsonObject { put("itemId", "system"); put("placement", "context"); put("text", same) },
+                queueItem("q1", same), queueItem("q2", same, "r2"),
+                buildJsonObject { put("itemId", "steer"); put("placement", "steering"); put("text", same) },
+            )))
+            assertTrue(h.store.refreshQueue())
+            assertEquals(listOf("q1", "q2", "steer"), h.store.state.value.queueItems.map { it.itemId })
+            h.bridge.emitEvent(1, ProtocolV1.Topic.SESSION_DELTA, buildJsonObject {
+                put("sessionId", "s1"); put("kind", "user-message"); put("messageId", "actual"); put("optimisticId", "r2"); put("text", same)
+            })
+            h.settle()
+            assertEquals(listOf("q1", "steer"), h.store.state.value.queueItems.map { it.itemId })
+            assertTrue(h.bridge.callsTo(ProtocolV1.Method.SESSION_QUEUE_UPDATE).isEmpty())
+        } finally { h.close() }
+    }
+
     @Test fun queueItemParsesOptionalNonEmptyRpcId() {
         val items = QueueItem.parseList(buildJsonObject {
             put("items", buildJsonArray {

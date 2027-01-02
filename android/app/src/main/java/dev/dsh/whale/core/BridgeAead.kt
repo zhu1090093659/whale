@@ -58,6 +58,13 @@ object AeadCrypto {
     const val DIRECTION_C2S = 1
     const val DIRECTION_S2C = 2
 
+    // A single carrier message must fit the sealed envelope and optional W1 sequence and tag.
+    internal fun wireBytes(plainBytes: Long, bonded: Boolean): Long {
+        val outer = """{"t":"aead","d":""}""".length
+        val bond = if (bonded) "W1.d.${Long.MAX_VALUE}..".length + 43 else 0
+        return outer + bond + ((plainBytes + MIN_FRAME_BYTES) * 4 + 2) / 3
+    }
+
     val labelBytes: ByteArray get() = PROTOCOL_LABEL.toByteArray(StandardCharsets.UTF_8)
 
     private val hexChars = "0123456789abcdef".toCharArray()

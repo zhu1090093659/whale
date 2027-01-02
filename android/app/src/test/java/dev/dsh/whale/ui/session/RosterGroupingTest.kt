@@ -40,7 +40,7 @@ class RosterGroupingTest {
         val state = SessionState(selectedSessionId = "root", sessions = listOf(
             session("run", title = "Worker", parentId = "root", origin = "subagent", running = true),
             session("idle", parentId = "root", origin = "subagent"),
-            session("done", parentId = "root", origin = "subagent", running = true),
+            session("done", title = "", parentId = "root", origin = "subagent", running = true),
             session("live", parentId = "root", origin = "subagent"),
             session("nested", parentId = "run", origin = "subagent"),
             session("branch", parentId = "root"),
@@ -51,6 +51,12 @@ class RosterGroupingTest {
         assertEquals("Worker", runs.single { it.childId == "run" }.title)
         assertEquals(SubagentThread.State.RESTORED, runs.single { it.childId == "idle" }.state)
         assertEquals(state.threads.thread("done"), runs.single { it.childId == "done" })
+        val named = state.copy(sessions = state.sessions.map { if (it.id == "done") it.copy(title = "Renamed") else it })
+        assertEquals(state.threads.thread("done")?.copy(label = "Renamed"), named.subagentRuns("root").single { it.childId == "done" })
+        val fetched = named.copy(titles = mapOf("done" to "Fetched", "idle" to "Specific"))
+        assertEquals("Fetched", fetched.subagentRuns("root").single { it.childId == "done" }.title)
+        assertEquals("Specific", fetched.subagentRuns("root").single { it.childId == "idle" }.title)
+        assertEquals("Fetched", fetched.copy(sessions = emptyList()).subagentRuns("root").single { it.childId == "done" }.title)
         assertEquals(listOf("nested"), state.subagentRuns("run").map { it.childId })
         assertTrue(state.subagentRuns("other").isEmpty())
     }

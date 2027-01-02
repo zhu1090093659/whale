@@ -407,11 +407,24 @@ class BridgeClientStandaloneTest {
             withTimeout(8_000) { client.link.first { it is LinkState.Live } }
             assertFalse(client.route.value?.scheduleActive == true)
             assertEquals("standalone-v1", client.route.value?.relayProvider)
+            // Two individually valid images fit the inner JSON budget but not one sealed carrier message.
+            val data = "A".repeat(4 * 1024 * 1024)
+            val oversized = buildJsonObject {
+                put("text", "review")
+                putJsonArray("attachments") {
+                    repeat(2) { add(buildJsonObject { put("mediaType", "image/jpeg"); put("data", data) }) }
+                }
+            }
+            val failure = runCatching { client.request(ProtocolV1.Method.SESSION_PROMPT, oversized) }.exceptionOrNull()
+            assertEquals(ProtocolV1.Code.FRAME_TOO_LARGE, (failure as? BridgeRequestFailure.Refused)?.failure?.code)
+            assertTrue(relay.bigPromptLengths.isEmpty())
             val promptText = "q".repeat(150_000)
             val reply = withTimeout(10_000) {
                 client.request(ProtocolV1.Method.SESSION_PROMPT, buildJsonObject { put("text", promptText) })
             }
             assertEquals(promptText.length.toLong(), reply.long("received"))
+            assertEquals(1, relay.upgrades.size)
+            assertEquals(listOf(promptText.length), relay.bigPromptLengths.toList())
             assertTrue("no pkt frames may be sent when schedule not echoed",
                 relay.rawInnerFrames.none { it.startsWith("{\"t\":\"pkt\"") })
             assertTrue(relay.helloCapsSeen.poll(1, TimeUnit.SECONDS)!!.contains(ProtocolV1.Capability.RELAY_SCHEDULE))

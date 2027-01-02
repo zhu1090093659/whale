@@ -829,6 +829,7 @@ object SessionHistory {
         val nextBefore: JsonElement?,
         val hasMore: Boolean,
         val unknownTypes: List<String>,
+        val threads: List<SubagentThread> = emptyList(),
     )
 
     fun page(payload: JsonObject): Page {
@@ -836,7 +837,11 @@ object SessionHistory {
         val cursor = payload["nextBefore"]?.takeIf { it != JsonNull }
         val hostHasMore = payload.bool("hasMore") ?: false
         val usable = hostHasMore && cursor != null
-        return Page(rendered.items, if (usable) cursor else null, usable, rendered.unknownTypes)
+        // An isolated reply on an older page does not establish that the child is still running.
+        val threads = rendered.threads.threads.map { thread ->
+            if (thread.state == SubagentThread.State.RUNNING) thread.copy(state = SubagentThread.State.RESTORED) else thread
+        }
+        return Page(rendered.items, if (usable) cursor else null, usable, rendered.unknownTypes, threads)
     }
 
     fun isUnsupported(error: Throwable): Boolean = when (bridgeCode(error)) {

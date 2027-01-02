@@ -1,12 +1,28 @@
 import RemoteKit
 import SwiftUI
+
+// Hidden children miss normal roster paging. Match all naming sources by child, not by list position.
+@MainActor func subagentTitle(_ childID: String, in store: SessionStore, label: String? = nil) -> String {
+  func usable(_ value: String?) -> String? {
+    guard let name = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !name.isEmpty, name != childID, name != SessionHeader.untitled,
+          name != SessionHeader.untitledSubagent else { return nil }
+    return name
+  }
+  if let name = usable(store.titles[childID]) { return name }
+  if let title = usable(store.sessions.first { $0.id == childID }?.title) { return title }
+  if let label = usable(label ?? store.threads.thread(childID: childID)?.label) { return label }
+  return String(localized: "Subagent · \(String(childID.suffix(8)))")
+}
+
 struct ThreadsSheet: View {
   @Environment(AppModel.self) private var model
   let sessionID: String
   let onOpen: (String) -> Void
   var body: some View {
     let runningIDs = model.sessionRun.runningIDs
-    let threads = model.store.threads.threads.sorted { lhs, rhs in
+    let children = model.store.selectedSessionID == sessionID ? model.store.threads.threads : []
+    let threads = children.sorted { lhs, rhs in
       let left = lhs.state == .running || runningIDs.contains(lhs.childID)
       let right = rhs.state == .running || runningIDs.contains(rhs.childID)
       return left && !right
@@ -37,10 +53,16 @@ struct ThreadsSheet: View {
         .padding(.horizontal, DS.Metric.contentInset).padding(.vertical, DS.Space.l).dsLeading()
       }
       .dsCanvas()
+      .task {
+        let store = model.store
+        guard store.selectedSessionID == sessionID, store.link.isLive else { return }
+        await store.loadTitles(store.threads.threads.map(\.childID))
+      }
     }
   }
 }
 private struct ThreadRow: View {
+  @Environment(AppModel.self) private var model
   let thread: SubagentThread
   let isKnownRunning: Bool
   var body: some View {
@@ -48,7 +70,8 @@ private struct ThreadRow: View {
       VStack(alignment: .leading, spacing: DS.Space.xs) {
         HStack(alignment: .firstTextBaseline, spacing: DS.Space.s) {
           RunStateDot(state: thread.state, isKnownRunning: isKnownRunning).dsOpticalMark(.l1Title)
-          Text(thread.title).font(DS.Typography.l1Title).foregroundStyle(DSColor.onSurface).lineLimit(2)
+          Text(subagentTitle(thread.childID, in: model.store, label: thread.label))
+            .font(DS.Typography.l1Title).foregroundStyle(DSColor.onSurface).lineLimit(2)
         }
         DSMetaLine {
           Text(NSLocalizedString(thread.state.rawValue, comment: ""))
@@ -107,18 +130,13 @@ struct JobsSheet: View {
             } else {
               VStack(spacing: DS.Space.s) {
                 ForEach(model.jobs.jobs) { job in
-                  if model.jobs.opsTransport != nil {
-                    NavigationLink {
-                      JobOpsDetailView(job: job, scope: scope, sessionID: sessionID)
-                    } label: {
-                      JobRow(job: job)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("job-row-\(job.id)")
-                  } else {
+                  NavigationLink {
+                    JobOpsDetailView(job: job, scope: scope, sessionID: sessionID)
+                  } label: {
                     JobRow(job: job)
-                      .accessibilityIdentifier("job-row-\(job.id)")
                   }
+                  .buttonStyle(.plain)
+                  .accessibilityIdentifier("job-row-\(job.id)")
                 }
               }
             }
@@ -183,7 +201,11 @@ private struct JobRow: View {
   let job: JobView
   var body: some View {
     VStack(alignment: .leading, spacing: DS.Space.xs) {
-      Text(job.title).font(DS.Typography.l1Title).foregroundStyle(DSColor.onSurface).lineLimit(2).dsMultiline()
+      HStack(spacing: DS.Space.s) {
+        Text(job.title.split(whereSeparator: { $0.isWhitespace }).joined(separator: " "))
+          .font(DS.Typography.l1Title).foregroundStyle(DSColor.onSurface).lineLimit(2).truncationMode(.tail).dsLeading()
+        DSListAccessory(kind: .disclosure)
+      }
       DSMetaLine {
         DSStatusDot(
           role: job.status.statusRole,
@@ -251,6 +273,9 @@ struct JobOpsDetailView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: DS.Space.m) {
+        Text(verbatim: job.label.isEmpty ? job.title : job.label)
+          .font(DS.Typography.l2.monospaced()).foregroundStyle(DSColor.onSurface)
+          .textSelection(.enabled).dsMultiline().dsLeading().accessibilityIdentifier("job-full-label")
         if let store {
           content(store)
         } else {
@@ -264,7 +289,7 @@ struct JobOpsDetailView: View {
       .padding(.horizontal, DS.Metric.contentInset).padding(.vertical, DS.Space.l).dsLeading()
     }
     .dsCanvas()
-    .navigationTitle(job.title)
+    .navigationTitle("Background job")
     .navigationBarTitleDisplayMode(.inline)
     .task(id: ObjectIdentifier(model.jobs)) { await prepareStore() }
     .onDisappear { store?.stop() }

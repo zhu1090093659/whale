@@ -82,6 +82,7 @@ internal class TranscriptController(
     private var pager = HistoryPager.initial(null, false)
     private var historyCheck: Job? = null
     private var historySessionId: String? = null
+    private var historyRequest = 0L
     private var heldBaseline: HeldBaseline? = null
     private var paintedPrefix: List<TranscriptItem> = emptyList()
     private var lastCachedRowCount = -1
@@ -163,6 +164,7 @@ internal class TranscriptController(
             streamBuffer.clear()
             cancelHistoryCheckLocked()
             pager = HistoryPager.initial(null, false, HistoryMethod.DEEP)
+            historyRequest++
             historySessionId = sessionId
             heldBaseline = null
             unconfirmedRequestIds.clear()
@@ -393,6 +395,13 @@ internal class TranscriptController(
 
     private fun applyUserMessageLocked(eventSeq: Long, message: UserMessageDelta) {
         val current = readState()
+        if (current.queueItems.isNotEmpty()) {
+            updateState { s ->
+                s.copy(queueItems = s.queueItems.filterNot { item ->
+                    item.itemId == message.messageId || (!item.rpcId.isNullOrEmpty() && item.rpcId == message.optimisticId)
+                })
+            }
+        }
         var threads = current.threads
         val actor = message.actor
         if (actor != null && actor.sessionId != null && actor.kind == dev.dsh.whale.session.model.MessageActor.Kind.AGENT) {
@@ -902,23 +911,25 @@ internal class TranscriptController(
         val sessionId = readState().selectedSessionId ?: return
         var cursor: JsonElement? = null
         val epoch: Long
+        val request: Long
         synchronized(lock) {
             epoch = socketEpoch
             if (readState().loadingOlderHistory || readState().selectedSessionId != sessionId) return
-            updateState { it.copy(loadingOlderHistory = true) }
             val (nextPager, nextCursor) = pager.beginNextPage()
             pager = nextPager
             cursor = nextCursor
             historySessionId = sessionId
-            updateState { it.copy(canLoadOlderHistory = pager.hasMore && !pager.unsupported) }
-            if (cursor == null) {
-                updateState { it.copy(loadingOlderHistory = false) }
-                return
-            }
+            updateState { it.copy(loadingOlderHistory = cursor != null, canLoadOlderHistory = pager.hasMore && !pager.unsupported) }
+            if (cursor == null) return
+            request = ++historyRequest
         }
+        fun current() = epoch == socketEpoch && request == historyRequest && readState().selectedSessionId == sessionId && historySessionId == sessionId
         try {
             while (true) {
-                val method = synchronized(lock) { pager.method }
+                val method = synchronized(lock) {
+                    if (!current()) return
+                    pager.method
+                }
                 val isDeep = method == HistoryMethod.DEEP
                 val currentCursor = cursor
                 try {
@@ -927,7 +938,7 @@ internal class TranscriptController(
                     val page = SessionHistory.page(payload)
                     val olderRows: List<TranscriptItem>
                     synchronized(lock) {
-                        if (epoch != socketEpoch || readState().selectedSessionId != sessionId || historySessionId != sessionId) return
+                        if (!current()) return
                         val (nextPager, items) = pager.accept(page)
                         pager = nextPager
                         val existingIds = readState().transcript.map { it.id }.toHashSet()
@@ -949,6 +960,7 @@ internal class TranscriptController(
                         }
                         updateState { s ->
                             s.copy(
+                                threads = s.threads.merge(page.threads),
                                 olderHistoryNote = null,
                                 historyPageEpoch = s.historyPageEpoch + 1,
                                 canLoadOlderHistory = pager.hasMore && !pager.unsupported,
@@ -960,12 +972,11 @@ internal class TranscriptController(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    if (readState().selectedSessionId != sessionId || historySessionId != sessionId) return
                     val unsupported = SessionHistory.isUnsupported(e)
                     var retryCursor: JsonElement? = null
                     var switchedToLegacy = false
                     synchronized(lock) {
-                        if (epoch != socketEpoch || readState().selectedSessionId != sessionId || historySessionId != sessionId) return
+                        if (!current()) return
                         pager = pager.fail(unsupported)
                         if (unsupported && method == HistoryMethod.DEEP) {
                             legacyHistorySessions.add(sessionId)
@@ -998,7 +1009,9 @@ internal class TranscriptController(
             }
         } finally {
             synchronized(lock) {
-                if (epoch == socketEpoch && readState().selectedSessionId == sessionId) {
+                if (current()) {
+                    // Cancellation can leave the same page visible. Release both the in-flight flag and cursor reservation.
+                    if (pager.inFlight) pager = pager.fail()
                     updateState { it.copy(loadingOlderHistory = false, canLoadOlderHistory = pager.hasMore && !pager.unsupported) }
                 }
             }

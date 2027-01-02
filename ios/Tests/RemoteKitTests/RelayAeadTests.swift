@@ -129,6 +129,7 @@ struct RelayAeadTests {
         let plain = try #require(item["plaintext"]?.stringValue)
         let expectedD = try #require(item["d"]?.stringValue)
         let wire = try session.sealInner(plain)
+        #expect(BridgeAeadSession.wireBytes(plainBytes: plain.utf8.count, bonded: false) == wire.utf8.count)
         let wireJSON = try parseJSON(wire)
         #expect(wireJSON["t"]?.stringValue == "aead")
         #expect(wireJSON["d"]?.stringValue == expectedD)

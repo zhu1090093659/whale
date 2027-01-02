@@ -327,6 +327,7 @@
 - 桥把它转成 harness 的 image content part（`{type:'image', mediaType, data, name?}`）与 `text` 一起提交同一条 prompt。
 - **上限**：每个附件的 base64 文本 **≤ 6 MiB**（约 4.5 MiB 原始字节），且整条 prompt 帧仍须满足 §1 的 10 MiB。超限回 `invalid-args`，`msg` 里必须带该附件的名字与字节数。
 - **失败语义**：任何附件被拒不意味着"部分发送"——**整条 prompt 不提交**，不静默丢弃，客户端必须保留草稿并明确报错。
+- **发送前检查**：协议的 10 MiB 内帧预算不变。没有协商上行分片、且承载只允许单条 10 MiB 消息时，客户端还要核对完整请求密封后的实际占用（含可选 W1 前缀）。超出时本地拒绝，保留图片和草稿；不拆成多条提问，也不改变 §1 的接收语义。
 
 新方法 `session.attachment`（只读，供客户端渲染缩略图）：
 
@@ -1448,7 +1449,7 @@ permessage-deflate 在本仓不可用，两条独立的理由：客户端侧 `UR
 
 ### 26.2 桥怎么填
 
-- `session.list` 的 `title`：**先读该行自带的 `projections.values.title`**（非空字符串才算），取不到再退到桥自己的活会话标题缓存；两者都没有才是 `""`。
+- `session.list` 的 `title`：**先读该行自带的 `projections.values.title`**（非空字符串才算），取不到再退到桥自己的活会话标题缓存。两者都缺失时，只有 `origin == "subagent"` 且带父链接的行才继续取 `projections.values.subagent.label`，或在该父会话 `projections.values.subagentCatalog` 中按子 ID 取 `label`、`name`。其余无名行仍为 `""`。
 - 不新增宿主调用、不逐会话读投影：`session/projections` 是单会话接口，冷会话要折叠整条日志，847 行逐个调不可行——同一份数据已经在 `session.list` 的响应里。
 - 代价：全量名册帧约 +16%（实测均值 39.3 B/名），声明 `frame.deflate.v1` 的连接线上字节远小于此。
 
@@ -3308,7 +3309,7 @@ Android 使用 Firebase HTTP v1 的 **data-only** 消息，不使用会由系统
 | `schedule.create` | `{title, prompt, timing, target?}` | 宿主 `schedule/create` `ScheduleCatalogEntry` | `title` 非空且 ≤120 字符；`prompt` 非空且 ≤65536 字符；`timing` 为宿主 snake_case 输入（`after_seconds` / `every_seconds` / `time_zone` / `daily` / `weekly` / `cron` / `rrule` 等 kind），宿主 schema 为最终裁决 |
 | `schedule.edit` | `{id, action, patch?, expectedUpdatedAt?}` | 宿主 `schedule/edit` 结果 | `action` 为 `update` 或 `delete`；`update` 必须带 `patch` 对象；`expectedUpdatedAt` 为 string 或 null（CAS）。冲突可能出现在 RPC 错误码或成功响应正文的 `code`（`schedule_conflict`），客户端两处都要识别，冲突后先 `schedule.view` 重读，只有用户显式确认才用新 `updatedAt` 重提交一次 |
 | `schedule.run` | `{id}` | 宿主 `schedule/run` 结果 | 立即执行一次；单次不盲重试 |
-| `session.queue` | `{sessionId}` | `{sessionId, running, cursor, items:[{itemId, rpcId?, placement, text, content:[{type:"text", text}]}]}` | 映射宿主 `session/state` 的 pending inbox；最多投影 500 项；`itemId` 取宿主 `raw.id`，可选 `rpcId` 仅在宿主 `raw.rpcId` 为非空白字符串且 ≤200 字符（`OPS_ID_MAX_CHARS`）时透传，否则省略该键；未挂载回 `queue-unavailable` |
+| `session.queue` | `{sessionId}` | `{sessionId, running, cursor, items:[{itemId, rpcId?, placement, text, content:[{type:"text", text}]}]}` | 映射宿主 `session/state` 的 pending inbox；`placement=context` 是宿主注入的上下文，客户端不计入用户队列，不展示编辑或移除操作；最多投影 500 项；`itemId` 取宿主 `raw.id`，可选 `rpcId` 仅在宿主 `raw.rpcId` 为非空白字符串且 ≤200 字符（`OPS_ID_MAX_CHARS`）时透传，否则省略该键；未挂载回 `queue-unavailable` |
 | `session.queue.update` | `{sessionId, itemId, action, text?}`（亦兼容 `id` 别名与 `action:{kind, text|content}` 对象形） | 宿主 `session/updateQueue` `{accepted:true}` | `action` 为 `edit`/`remove`/`steer`；`edit` 要求非空白文本且 UTF-8 ≤64 KiB；单次调用 |
 | `session.queue.resume` | `{sessionId}` | 宿主 `session/resumeQueue` `{accepted:true}` | 单次调用；只恢复既有队列，不插入消息 |
 | `search.global` | `{query, archived?, expanded?, limit?, cursor?}` | `{items, hasMore, available, complete, nextCursor?}` | `query` 非空白且 ≤512 字符；`archived` 取 `exclude`/`include`/`only`（不是布尔值）；`limit` 1–200（默认 50）；`cursor` 为不透明 base64url（内编码 `seen` `sessionId` 集合与宿主游标）；单帧读取上限 15 s；未挂载回 `search-unavailable` |

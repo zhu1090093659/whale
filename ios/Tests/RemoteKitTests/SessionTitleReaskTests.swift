@@ -18,6 +18,17 @@ import Testing
     #expect(await titles.frames.last == ["A"])
     #expect(store.titles["A"] == "Livermore story")
   }
+  @Test("hidden run titles refresh in distinct, bounded batches without accepting unrelated IDs")
+  func hiddenChildTitles() async {
+    let titles = TitleWire([["c0": "Review", "other": "Unasked"], ["c100": "Build"], ["c0": "  "]])
+    let store = makeStore(titles: titles)
+    store.armLinkForAutomation(.live(paired: true), capabilities: [])
+    let ids = (0...100).map { "c" + String($0) }
+    await store.loadTitles([""] + ids + ["c0"])
+    await store.loadTitles(["c0"])
+    #expect(await titles.frames == [Array(ids.prefix(100)), ["c100"], ["c0"]])
+    #expect(store.titles == ["c0": "Review", "c100": "Build"])
+  }
   @Test("an empty answer stays out of the titles table") func emptyAnswerIsNotAName() async {
     let titles = TitleWire([["A": ""], ["A": ""]])
     let store = makeStore(titles: titles)

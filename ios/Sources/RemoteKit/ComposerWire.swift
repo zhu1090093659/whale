@@ -456,8 +456,10 @@ public enum AttachmentLimits {
       guard !attachment.data.isEmpty else { throw AttachmentRejection(attachment: attachment, reason: .emptyFile) }
       if let refusal = perAttachmentRefusal(attachment) { throw refusal }
     }
-    let frame = SessionPromptRequest.payload(sessionID: "", text: text, requestID: "", attachments: attachments)
-    let encoded = (try? JSONEncoder().encode(frame))?.count ?? 0
+    // Count base64 without encoding the images twice or escaping slashes the wire leaves intact.
+    let metadata = attachments.map { DraftAttachment(id: $0.id, mediaType: $0.mediaType, data: Data(), name: $0.name) }
+    let frame = SessionPromptRequest.payload(sessionID: "", text: text, requestID: "", attachments: metadata)
+    let encoded = try Envelope.encode(frame).utf8.count + attachments.reduce(0) { $0 + $1.base64Bytes }
     guard encoded <= maxFrameBytes else {
       throw AttachmentRejection(attachment: attachments.max { $0.base64Bytes < $1.base64Bytes }, reason: .overFrameLimit, frameBytes: encoded)
     }
@@ -479,7 +481,7 @@ public struct AttachmentRejection: Error, Sendable, Equatable, LocalizedError {
     case .unsupportedMediaType: return "“\(name)” isn't a supported image. Attach a PNG, JPEG, WebP or GIF image."
     case .emptyFile: return "“\(name)” is empty. Pick another image."
     case .overPerAttachmentLimit: return "“\(name)” is too large to send. Remove it or pick a smaller image."
-    case .overFrameLimit: return "These images are too large to send together. Send fewer or smaller images."
+    case .overFrameLimit: return String(localized: "These images are too large to send together. Send fewer or smaller images.")
     }
   }
 }

@@ -753,6 +753,13 @@ public actor BridgeClient {
     }
     let id = nextRequestID; nextRequestID += 1
     let text = try Envelope.request(id: id, method: method, payload: payload)
+    if method == ProtocolV1.Method.sessionPrompt {
+      let bytes = text.utf8.count
+      let singleSealed = aeadSession != nil && !isSecureActive(generation: generation) && !isUplinkScheduleActive(for: generation)
+      if bytes > ProtocolV1.maxFrameBytes || (singleSealed && BridgeAeadSession.wireBytes(plainBytes: bytes, bonded: bond != nil) > Self.transportMessageBytes) {
+        throw BridgeRequestFailure.refused(BridgeFailure(code: ProtocolV1.Code.frameTooLarge, message: "Message too large for this connection"))
+      }
+    }
     let businessWrite = Self.isBusinessWrite(method)
     let outcome = await withCheckedContinuation { (c: CheckedContinuation<Result<WireAnswer, BridgeRequestFailure>, Never>) in
       pending[id] = c
