@@ -4,6 +4,13 @@ import Security
 import Testing
 @testable import RemoteKit
 
+private extension PairingInputClassification {
+  var isInvalid: Bool {
+    if case .invalidStandalone = self { return true }
+    return false
+  }
+}
+
 private let srRouteA = "AAAAAAAAAAAAAAAAAAAAAA" // 22 base64url chars, 16 bytes 'zero'
 private let srRouteB = Base64URL.encode(Data(repeating: 0x11, count: 16))
 private let srRouteC = "CCCCCCCCCCCCCCCCCCCCCC"
@@ -330,7 +337,7 @@ struct StandaloneRelayTests {
       #expect(parsedStandalone.routeId == route)
       #expect(parsedStandalone.publicOrigin == "wss://relay.example.org:8848")
     } else {
-      #expect(BootstrapToken.classifyPairingInput(encodedKeyFull).isInvalid, "should parse as strict standalone")
+      Issue.record("The encoded route key must parse as a standalone pairing code")
     }
 
     // Bad percent escape or bad port alongside a standalone marker never reaches bare-token branch.

@@ -368,7 +368,8 @@ struct RelayUplinkSchedulerTests {
     #expect(pieces.count >= 3 && pieces.count <= 256)
     #expect(lastFinishedFlags.last == true)
     #expect(lastFinishedFlags.dropLast().allSatisfy { !$0 })
-    #expect(scheduler.next() == nil)
+    let dequeued = scheduler.next()
+    #expect(dequeued == nil)
 
     let assembler = FramePacketAssembler()
     var completed: [String] = []
@@ -395,7 +396,8 @@ struct RelayUplinkSchedulerTests {
     let shortFrame = scheduler.next()
     #expect(shortFrame?.text == short)
     #expect(shortFrame?.finishedItem == true)
-    #expect(scheduler.next() == nil)
+    let dequeuedShort = scheduler.next()
+    #expect(dequeuedShort == nil)
   }
 
   @Test func atMostOneFragmentStreamActiveAndMaxBudgetFitsLimits() throws {
@@ -550,7 +552,8 @@ struct RelayUplinkSchedulerTests {
     var shortsCompleted = 0
     var framesUntilBulkDone = 0
     while !bulkDone {
-      let frame = try #require(scheduler.next())
+      let dequeued = scheduler.next()
+      let frame = try #require(dequeued)
       framesUntilBulkDone += 1
       if let complete = try assembler.accept(frame.text) {
         if complete == bulkText { bulkDone = true }
@@ -589,7 +592,8 @@ struct RelayUplinkSchedulerTests {
     }
     var laneSeq: [Character] = []
     for _ in 0..<16 {
-      let f = try #require(scheduler.next())
+      let dequeued = scheduler.next()
+      let f = try #require(dequeued)
       laneSeq.append(f.text.hasPrefix("i2-") ? "I" : "B")
     }
     #expect(laneSeq.contains("B") && laneSeq.contains("I"))
@@ -609,7 +613,8 @@ struct RelayUplinkSchedulerTests {
       payload: .object([:]), isBusinessWrite: false)
     var bArrivedWithin = 0
     for step in 1...10 {
-      let f = try #require(scheduler.next())
+      let dequeued = scheduler.next()
+      let f = try #require(dequeued)
       if f.ticketID == bWake { bArrivedWithin = step; break }
     }
     #expect(bArrivedWithin > 0 && bArrivedWithin <= 9)
@@ -636,7 +641,8 @@ struct RelayUplinkSchedulerTests {
     }
     var laneChars: [String] = []
     for _ in 0..<160 {
-      let frame = try #require(scheduler.next())
+      let dequeued = scheduler.next()
+      let frame = try #require(dequeued)
       laneChars.append(String(frame.text.first ?? "?"))
     }
     let first16 = Dictionary(grouping: laneChars.prefix(16), by: { $0 })
