@@ -625,7 +625,7 @@ struct RelayUplinkSchedulerTests {
     // Short unfragmented items across all four non-control lanes exercise WRR weights.
     var scheduler = RelayUplinkScheduler(
       packetizeCharThreshold: 1_000, chunkByteBudget: 20, makePacketID: makeIDGenerator())
-    for i in 0..<20 {
+    for i in 0..<80 {
       try scheduler.enqueue(
         text: String(repeating: "I", count: 20), method: "session.prompt",
         payload: .object(["sessionId": .string("i-\(i)")]), isBusinessWrite: true)
@@ -737,7 +737,9 @@ struct BridgeClientStandaloneTests {
 
     await client.reconnectNow(reason: "test standalone epoch")
     let twoHellos = await waitUntil {
-      hub.snapshotMethods().filter { $0 == ProtocolV1.Method.hello }.count >= 2
+      guard hub.snapshotMethods().filter({ $0 == ProtocolV1.Method.hello }).count >= 2 else { return false }
+      if case .live(let paired) = await client.state() { return paired }
+      return false
     }
     #expect(twoHellos)
     for req in hub.snapshotRequests() {

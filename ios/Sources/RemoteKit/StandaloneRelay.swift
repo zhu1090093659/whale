@@ -647,8 +647,11 @@ extension BootstrapToken {
     for segment in segments {
       guard !segment.isEmpty else { throw StandaloneRelayError.malformedFragment }
       let pair = segment.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-      guard pair.count == 2, !pair[1].contains("=") else { throw StandaloneRelayError.malformedFragment }
+      guard pair.count == 2 else { throw StandaloneRelayError.malformedFragment }
       let key = try decodeComponent(String(pair[0]))
+      if pair[1].contains("=") {
+        throw key == "route" ? StandaloneRelayError.invalidRoute : StandaloneRelayError.malformedFragment
+      }
       let value = try decodeComponent(String(pair[1]))
       guard allowed.contains(key) else { throw StandaloneRelayError.unknownField }
       guard fields[key] == nil else { throw StandaloneRelayError.duplicateField }
@@ -657,10 +660,11 @@ extension BootstrapToken {
     }
     guard let relay = fields["relay"] else { throw StandaloneRelayError.missingField }
     guard relay == StandaloneRelay.provider else { throw StandaloneRelayError.unsupportedVersion }
-    guard let token = fields["token"], StandaloneRelay.isValidToken(token) else {
+    guard let token = fields["token"], let route = fields["route"] else { throw StandaloneRelayError.missingField }
+    guard StandaloneRelay.isValidToken(token) else {
       throw StandaloneRelayError.invalidToken
     }
-    guard let route = fields["route"], StandaloneRelay.isValidRouteId(route) else {
+    guard StandaloneRelay.isValidRouteId(route) else {
       throw StandaloneRelayError.invalidRoute
     }
     guard let publicOriginURL = URL(string: publicOrigin) else { throw StandaloneRelayError.invalidOrigin }

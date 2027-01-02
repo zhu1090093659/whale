@@ -115,6 +115,7 @@ public struct BootstrapToken: Sendable, Equatable {
     }
     if let url = URL(string: text), let scheme = url.scheme?.lowercased(),
        ["ws", "wss", "http", "https"].contains(scheme) {
+      if let port = url.port, !(1...65535).contains(port) { return nil }
       let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
       if let token = components?.queryItems?.first(where: { $0.name == "token" && !($0.value ?? "").isEmpty })?.value {
         return BootstrapToken(token: token, origin: origin(of: text))

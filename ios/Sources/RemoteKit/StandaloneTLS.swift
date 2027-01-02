@@ -128,7 +128,8 @@ public enum StandaloneTLSVerifier {
           spkiChildren[0].full == p256AlgorithmDER,
           spkiChildren[1].tag == 0x03, spkiChildren[1].value.count == 66,
           spkiChildren[1].value[0] == 0, spkiChildren[1].value[1] == 0x04 else { return nil }
-    let point = Data(spkiChildren[1].value.dropFirst(2))
+    // Skip only the unused-bit count; X9.63 includes the uncompressed point marker 0x04.
+    let point = Data(spkiChildren[1].value.dropFirst())
     guard (try? P256.Signing.PublicKey(x963Representation: point)) != nil else { return nil }
 
     var ipSANs: [[UInt8]] = []

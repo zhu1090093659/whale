@@ -220,14 +220,14 @@ struct StandaloneRelayTests {
       ("wss://relay.example.org:8848/ios/v1#token=a&relay=standalone-v1&route=\(route)&lan=ws%3A%2F%2F192.168.01.2%3A1234", .invalidLANHint),
       ("wss://relay.example.org:8848/ios/v1#token=%ZZ&relay=standalone-v1&route=\(route)", .malformedFragment),
       ("wss://relay.example.org:8848/ios/v1#token=a=b&relay=standalone-v1&route=\(route)", .malformedFragment),
-      ("wss://relay.example.org:8848/ios/v1#token=a%20b&relay=standalone-v1&route=\(route)", .invalidToken),
+      ("wss://relay.example.org:8848/ios/v1#token=sensitive-fixture%20value&relay=standalone-v1&route=\(route)", .invalidToken),
       ("wss://relay.example.org:8848/ios/v1#token=a&relay=standalone-v1&route=BBBBBBBBBBBBBBBBBBBBBB", .invalidRoute)
     ]
     for (code, expected) in badCodes {
       #expect(BootstrapToken.parse(code) == nil, "unexpectedly parsed: \(code)")
       if case .invalidStandalone(let error) = BootstrapToken.classifyPairingInput(code) {
         #expect(error == expected, "\(code): got \(error), expected \(expected)")
-        #expect(!(error.errorDescription ?? "").contains("tok")) // no token echoed
+        #expect(!(error.errorDescription ?? "").contains("sensitive-fixture"))
       } else {
         Issue.record("expected invalidStandalone for \(code)")
       }
@@ -583,14 +583,16 @@ struct StandaloneRelayTests {
     #expect(ledger.host(id: second.id)?.securePinned == true)
 
     try ledger.setActive(second.id)
+    #expect(try ledger.token(for: first.id) == "token-first")
+    #expect(try ledger.token(for: second.id) == "token-second")
     #expect(ledger.activeID == second.id)
     // Legacy add defaults to activating; explicit activate: false leaves activeID alone.
     try ledger.add(first, token: "token-first-default", activate: true)
     #expect(ledger.activeID == first.id)
     try ledger.add(second, token: "token-second-reactivated", activate: false)
     #expect(ledger.activeID == first.id)
-    #expect(try ledger.token(for: second.id) == "token-second")
-    #expect(try ledger.token(for: first.id) == "token-first")
+    #expect(try ledger.token(for: second.id) == "token-second-reactivated")
+    #expect(try ledger.token(for: first.id) == "token-first-default")
   }
 
   @Test func standaloneSwitchAndCommitGatePredicates() {

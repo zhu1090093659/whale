@@ -948,13 +948,14 @@ public actor BridgeClient {
     } else {
       failure = classified
     }
-    if configuration.standalone != nil, !failure.kind.isAddressFault {
+    // A locally cancelled live socket is an intentional epoch change, not a peer refusal.
+    let forced = skipBackoffArmed; skipBackoffArmed = false
+    if !forced, configuration.standalone != nil, !failure.kind.isAddressFault {
       emit(.linkFailure(failure))
       log.write("LINK", "standalone link stopped on non-address failure (\(failure.kind.rawValue)); no other relay or route guessed")
       setState(.failed(failure.summary)); gaveUp = true; runLoop = nil
       return false
     }
-    let forced = skipBackoffArmed; skipBackoffArmed = false
     if !forced {
       emit(.linkFailure(failure))
       switch walk.step(after: failure.kind) {
